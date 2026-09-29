@@ -28,7 +28,6 @@ namespace GVFS.Service
         private RepoRegistry repoRegistry;
         private WindowsRequestHandler requestHandler;
         private INotificationHandler notificationHandler;
-        private PendingUpgradeMonitor pendingUpgradeMonitor;
         private DeferredTelemetryAttacher telemetryAttacher;
 
         public GVFSService(JsonTracer tracer)
@@ -49,8 +48,7 @@ namespace GVFS.Service
                 this.tracer.RelatedEvent(EventLevel.Informational, $"{nameof(GVFSService)}_{nameof(this.Run)}", metadata);
 
                 // Set up deferred telemetry pipe attachment FIRST, before any
-                // telemetry-emitting work (particularly PendingUpgradeHandler,
-                // whose Deferred/Complete events we want to capture).
+                // telemetry-emitting work.
                 //
                 // The service runs as SYSTEM and can't read the user's global
                 // git config (where gvfs.telemetry-pipe is configured) at
@@ -86,18 +84,6 @@ namespace GVFS.Service
                     // SessionLogon events also won't fire for sessions that
                     // were already established before the service started.
                     this.TryAttachTelemetryPipeForAnySessions();
-                }
-
-                // Check for a staged upgrade before doing anything else.
-                // If no GVFS.Mount processes are running (typical at boot or after
-                // unmount-all), copy staged files in-place and proceed normally.
-                // If mounts ARE running, start a monitor that will apply the
-                // upgrade when all mount processes exit.
-                UpgradeResult upgradeResult = PendingUpgradeHandler.TryApplyPendingUpgrade(this.tracer);
-                if (upgradeResult == UpgradeResult.DeferredMountsRunning)
-                {
-                    this.pendingUpgradeMonitor = new PendingUpgradeMonitor(this.tracer);
-                    this.pendingUpgradeMonitor.Start();
                 }
 
                 this.repoRegistry = new RepoRegistry(
@@ -154,12 +140,6 @@ namespace GVFS.Service
                 {
                     this.telemetryAttacher.Dispose();
                     this.telemetryAttacher = null;
-                }
-
-                if (this.pendingUpgradeMonitor != null)
-                {
-                    this.pendingUpgradeMonitor.Dispose();
-                    this.pendingUpgradeMonitor = null;
                 }
 
                 if (this.serviceStopped != null)

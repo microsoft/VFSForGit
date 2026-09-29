@@ -21,11 +21,11 @@ namespace GVFS.Common.FileSystem
 
         static HooksInstaller()
         {
-            // Environment.ProcessPath can be null in NativeAOT or certain hosting scenarios.
-            string processPath = Environment.ProcessPath;
-            ExecutingDirectory = !string.IsNullOrEmpty(processPath)
-                ? Path.GetDirectoryName(processPath)
-                : AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            // Hooks are pinned to the version this process was loaded from, not to
+            // {app}\Current. A mount keeps running after an upgrade retargets
+            // Current, and git commands in its enlistment must keep running hooks
+            // that match it.
+            ExecutingDirectory = ProcessHelper.GetCurrentProcessLocation();
         }
 
         public static string MergeHooksData(string[] defaultHooksLines, string filename, string hookName)

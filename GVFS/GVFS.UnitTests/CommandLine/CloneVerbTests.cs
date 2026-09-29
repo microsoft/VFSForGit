@@ -133,7 +133,7 @@ namespace GVFS.UnitTests.CommandLine
                     startInfo =>
                     {
                         ++launches;
-                        Assert.That(startInfo.FileName, Is.EqualTo(Environment.ProcessPath));
+                        Assert.That(startInfo.FileName, Is.EqualTo(ProcessHelper.GetCurrentProcessExecutablePath()));
                         Assert.That(startInfo.Arguments, Is.EqualTo("prefetch --commits"));
                         Assert.That(startInfo.WorkingDirectory, Is.EqualTo(TestRoot));
                         Assert.That(startInfo.UseShellExecute, Is.True);

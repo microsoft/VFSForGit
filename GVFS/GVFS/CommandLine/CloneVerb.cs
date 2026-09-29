@@ -441,7 +441,7 @@ namespace GVFS.CommandLine
             try
             {
                 startProcess(new ProcessStartInfo(
-                    fileName: Environment.ProcessPath,
+                    fileName: ProcessHelper.GetCurrentProcessExecutablePath(),
                     arguments: "prefetch --commits")
                     {
                         UseShellExecute = true,

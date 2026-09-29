@@ -1,6 +1,7 @@
 ﻿using GVFS.Common;
 using GVFS.Common.Tracing;
 using GVFS.PlatformLoader;
+using Microsoft.Win32;
 using System;
 using System.Diagnostics;
 using System.Linq;
@@ -12,6 +13,8 @@ namespace GVFS.Service
     public static class Program
     {
         private const string ConsoleFlag = "--console";
+        private const string SetCurrentVersionFlag = "--set-current-version";
+        private const string RemoveFlatInstallFlag = "--remove-flat-install";
 
         public static void Main(string[] args)
         {
@@ -19,7 +22,19 @@ namespace GVFS.Service
 
             AppDomain.CurrentDomain.UnhandledException += UnhandledExceptionHandler;
 
-            if (args.Any(arg => arg.Equals(ConsoleFlag, StringComparison.OrdinalIgnoreCase)))
+            int setCurrentVersionIndex = Array.FindIndex(
+                args,
+                arg => arg.Equals(SetCurrentVersionFlag, StringComparison.OrdinalIgnoreCase));
+
+            if (setCurrentVersionIndex >= 0)
+            {
+                Environment.Exit(SetCurrentVersion(args, setCurrentVersionIndex));
+            }
+            else if (args.Any(arg => arg.Equals(RemoveFlatInstallFlag, StringComparison.OrdinalIgnoreCase)))
+            {
+                Environment.Exit(RemoveFlatInstall());
+            }
+            else if (args.Any(arg => arg.Equals(ConsoleFlag, StringComparison.OrdinalIgnoreCase)))
             {
                 RunAsConsoleApp(args);
             }
@@ -34,6 +49,102 @@ namespace GVFS.Service
                         ServiceBase.Run(service);
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Applies the versioned install layout for the installer: copy a flat
+        /// install into its version directory, then point <c>{app}\Current</c> at
+        /// the given version. The flat install is left in place until the installer
+        /// has moved the service registration off it; see
+        /// <see cref="RemoveFlatInstall"/>.
+        /// </summary>
+        /// <returns>0 on success, 1 on failure.</returns>
+        private static int SetCurrentVersion(string[] args, int flagIndex)
+        {
+            if (flagIndex + 1 >= args.Length)
+            {
+                Console.Error.WriteLine($"{SetCurrentVersionFlag} requires a version.");
+                return 1;
+            }
+
+            string version = args[flagIndex + 1];
+
+            if (!InstallLayout.IsValidVersionDirectoryName(version))
+            {
+                Console.Error.WriteLine($"'{version}' is not a valid version.");
+                return 1;
+            }
+
+            // This mode retargets the junction that PATH and the service resolve
+            // GVFS binaries through, so it is only for the elevated installer.
+            if (!GVFSPlatform.Instance.IsElevated())
+            {
+                Console.Error.WriteLine($"{SetCurrentVersionFlag} must be run elevated.");
+                return 1;
+            }
+
+            string installRoot = InstallLayout.GetInstallRoot(Configuration.AssemblyPath);
+
+            Console.WriteLine($"Applying install layout for version {version} in '{installRoot}'");
+
+            if (!InstallLayout.TryApplyLayout(installRoot, version, Console.WriteLine, out string errorMessage))
+            {
+                Console.Error.WriteLine($"Could not apply the install layout: {errorMessage}");
+                return 1;
+            }
+
+            Console.WriteLine("Install layout applied.");
+            return 0;
+        }
+
+        /// <summary>
+        /// Deletes the payload of a legacy flat install that
+        /// <see cref="SetCurrentVersion"/> already copied into its version
+        /// directory. The installer runs this after the service registration points
+        /// at a version directory. Deletion is best effort, so this mode fails only
+        /// when it cannot run at all.
+        /// </summary>
+        /// <returns>0 when the removal ran, 1 when it could not run.</returns>
+        private static int RemoveFlatInstall()
+        {
+            if (!GVFSPlatform.Instance.IsElevated())
+            {
+                Console.Error.WriteLine($"{RemoveFlatInstallFlag} must be run elevated.");
+                return 1;
+            }
+
+            string installRoot = InstallLayout.GetInstallRoot(Configuration.AssemblyPath);
+            Console.WriteLine($"Removing the flat install in '{installRoot}'");
+            FlatInstallMigration.RemoveFlatInstall(installRoot, GetRegisteredServiceImagePath(), Console.WriteLine);
+            return 0;
+        }
+
+        /// <summary>
+        /// Returns the binary that the service control manager starts for the GVFS
+        /// service, or <c>null</c> when it cannot be read.
+        /// </summary>
+        private static string GetRegisteredServiceImagePath()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Services\{GVFSConstants.Service.ServiceName}"))
+                {
+                    string imagePath = key?.GetValue("ImagePath") as string;
+                    if (string.IsNullOrWhiteSpace(imagePath))
+                    {
+                        return null;
+                    }
+
+                    // The installer registers the quoted path of the binary with no
+                    // arguments.
+                    return Environment.ExpandEnvironmentVariables(imagePath.Trim().Trim('"'));
+                }
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"Could not read the service registration: {e.Message}");
+                return null;
             }
         }
 

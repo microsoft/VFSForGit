@@ -17,6 +17,9 @@ namespace GVFS.Common
 
         private const int ReparseDataPathBufferLength = 1000;
 
+        // Maximum length of an extended-length path, in characters.
+        private const int MaxLongPath = 32767;
+
         private const int ERROR_FILE_NOT_FOUND = 0x2;
         private const int ERROR_PATH_NOT_FOUND = 0x3;
 
@@ -202,6 +205,22 @@ namespace GVFS.Common
             return DateTime.Now - uptime;
         }
 
+        /// <summary>
+        /// Returns the image path of the current process, with junctions and
+        /// symbolic links resolved, or <c>null</c> when it cannot be read.
+        /// </summary>
+        public static string GetCurrentProcessImagePath()
+        {
+            char[] buffer = new char[MaxLongPath];
+            uint size = (uint)buffer.Length;
+            if (!QueryFullProcessImageName(GetCurrentProcess(), 0, buffer, ref size))
+            {
+                return null;
+            }
+
+            return new string(buffer, 0, (int)size);
+        }
+
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool MoveFileEx(
             string existingFileName,
@@ -246,6 +265,16 @@ namespace GVFS.Common
 
         [DllImport("kernel32.dll")]
         private static extern ulong GetTickCount64();
+
+        [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(
+            IntPtr process,
+            uint flags,
+            [Out] char[] exeName,
+            ref uint size);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
 
         [DllImport("kernel32.dll")]
         private static extern int WTSGetActiveConsoleSessionId();
