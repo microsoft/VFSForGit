@@ -9,6 +9,7 @@ namespace GVFS.Common
 {
     public static class ProcessHelper
     {
+        private static readonly Lazy<string> CurrentProcessPath = new Lazy<string>(GetCurrentProcessPath);
         private static string currentProcessVersion = null;
         private static string currentProcessArchitecture = null;
 
@@ -31,10 +32,15 @@ namespace GVFS.Common
             return RunWithArguments(new ProcessStartInfo(programName), args, redirectOutput);
         }
 
+        /// <summary>
+        /// Returns the directory of the running executable, with junctions
+        /// resolved. A process started through <c>{app}\Current</c> gets the
+        /// version directory it was loaded from, so it keeps finding its own
+        /// version's siblings after <c>Current</c> is retargeted.
+        /// </summary>
         public static string GetCurrentProcessLocation()
         {
-            // Environment.ProcessPath can be null in NativeAOT or certain hosting scenarios.
-            string processPath = Environment.ProcessPath;
+            string processPath = CurrentProcessPath.Value;
             if (!string.IsNullOrEmpty(processPath))
             {
                 return Path.GetDirectoryName(processPath);
@@ -65,7 +71,7 @@ namespace GVFS.Common
         {
             if (currentProcessVersion == null)
             {
-                string processPath = Environment.ProcessPath;
+                string processPath = CurrentProcessPath.Value;
                 if (!string.IsNullOrEmpty(processPath))
                 {
                     FileVersionInfo fileVersionInfo = FileVersionInfo.GetVersionInfo(processPath);
@@ -172,6 +178,26 @@ namespace GVFS.Common
 
                 return new ProcessResult(output.ToString(), errors.ToString(), executingProcess.ExitCode);
             }
+        }
+
+        /// <summary>
+        /// Returns the path of the running executable with junctions resolved.
+        /// <see cref="Environment.ProcessPath"/> reports the path that the process
+        /// was started with, so for a process started through <c>{app}\Current</c>
+        /// it names whichever version the junction points at now. The image name
+        /// that Windows records for the process is the resolved path of the file
+        /// that was actually loaded.
+        /// </summary>
+        private static string GetCurrentProcessPath()
+        {
+            string imagePath = NativeMethods.GetCurrentProcessImagePath();
+            if (!string.IsNullOrEmpty(imagePath))
+            {
+                return imagePath;
+            }
+
+            // Environment.ProcessPath can be null in NativeAOT or certain hosting scenarios.
+            return Environment.ProcessPath;
         }
 
         private static ProcessResult RunWithArguments(ProcessStartInfo processInfo, string args, bool redirectOutput)

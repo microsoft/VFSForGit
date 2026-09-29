@@ -10,10 +10,11 @@ namespace GVFS.FunctionalTests.Tools
         private const string ProjFSServiceName = "prjflt";
         private const string OptionalFeatureName = "Client-ProjFS";
         private const string GVFSInstallPath = @"C:\Program Files\VFS for Git";
-        private const string NativeProjFSLibInstallLocation = GVFSInstallPath + @"\ProjFS\ProjectedFSLib.dll";
+        private const string GVFSCurrentPath = GVFSInstallPath + @"\Current";
+        private const string NativeProjFSLibInstallLocation = GVFSCurrentPath + @"\ProjFS\ProjectedFSLib.dll";
 
         private const string PrjfltInfName = "prjflt.inf";
-        private const string PrjfltInfInstallFolder = GVFSInstallPath + @"\Filter";
+        private const string PrjfltInfInstallFolder = GVFSCurrentPath + @"\Filter";
 
         private const string PrjfltSysName = "prjflt.sys";
         private const string System32DriversPath = @"C:\Windows\System32\drivers";
@@ -85,7 +86,7 @@ namespace GVFS.FunctionalTests.Tools
         private static void InstallProjFSViaINF()
         {
             File.Exists(NativeProjFSLibInstallLocation).ShouldBeTrue($"{NativeProjFSLibInstallLocation} missing");
-            File.Copy(NativeProjFSLibInstallLocation, GVFSInstallPath + @"\ProjectedFSLib.dll", overwrite: true);
+            File.Copy(NativeProjFSLibInstallLocation, GVFSCurrentPath + @"\ProjectedFSLib.dll", overwrite: true);
 
             string prjfltInfInstallLocation = Path.Combine(PrjfltInfInstallFolder, PrjfltInfName);
             File.Exists(prjfltInfInstallLocation).ShouldBeTrue($"{prjfltInfInstallLocation} missing");
