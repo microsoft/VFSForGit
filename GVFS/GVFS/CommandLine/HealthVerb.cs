@@ -68,7 +68,8 @@ namespace GVFS.CommandLine
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Health),
                     EventLevel.Informational,
-                    Keywords.Any);
+                    Keywords.Any,
+                    logRotationConfig: enlistment.CreateGitProcess());
 
                 Guid commandId = Guid.NewGuid();
                 this.ExecuteWithCompletion(enlistment, tracer, commandId);
