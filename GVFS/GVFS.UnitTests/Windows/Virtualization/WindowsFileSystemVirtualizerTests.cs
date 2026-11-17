@@ -21,6 +21,8 @@ using GVFS.Common.Git;
 using GVFS.UnitTests.Mock.Virtualization.BlobSize;
 using GVFS.Virtualization.Projection;
 using System.Reflection;
+using GVFS.Virtualization.Background;
+using GVFS.Common.Sparse;
 
 namespace GVFS.UnitTests.Windows.Virtualization
 {
@@ -711,6 +713,64 @@ namespace GVFS.UnitTests.Windows.Virtualization
                 created = false;
                 projection.TryCreatePlaceholder(oldGeneration, () => created = true).ShouldBeFalse();
                 created.ShouldBeFalse();
+            }
+        }
+
+        [TestCase]
+        public void ProjectionInvalidatedAtLockReleaseIsBuiltBeforeTheLockIsFree()
+        {
+            using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo))
+            {
+                tester.MockSparseDb.Setup(sparse => sparse.GetAll()).Returns(new HashSet<string>());
+                using GitIndexProjection projection = new GitIndexProjection(
+                    this.Repo.Context, this.Repo.GitObjects, new MockBlobSizes(), RepoMetadata.Instance,
+                    tester.Virtualizer, tester.MockPlaceholderDb.Object, tester.MockSparseDb.Object, null);
+                ManualResetEventSlim parsed = (ManualResetEventSlim)typeof(GitIndexProjection)
+                    .GetField("projectionParseComplete", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(projection);
+                parsed.Set();
+                typeof(GitIndexProjection).GetMethod("ClearUpdatePlaceholderErrors", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(projection, null);
+                string backupPath = Path.Combine(this.Repo.Context.Enlistment.DotGVFSRoot, GitIndexProjection.ProjectionIndexBackupName);
+                long generation = projection.ProjectionGeneration;
+                RepoMetadata.Instance.SetProjectionInvalid(false);
+                try
+                {
+                    this.Repo.FileSystem.RootDirectory.CreateFile(backupPath, string.Empty, createDirectories: true);
+                    this.HoldCheckoutLock();
+                    projection.InvalidateProjectionAtLockRelease();
+
+                    // Nothing changes while the Git command holds the lock, but a new mount builds
+                    // the projection again.
+                    projection.ProjectionGeneration.ShouldEqual(generation);
+                    projection.IsProjectionParseComplete().ShouldBeTrue();
+                    RepoMetadata.Instance.GetProjectionInvalid().ShouldBeTrue();
+
+                    // The test has no parse thread, so the release waits until the test sets the
+                    // event of a complete parse.
+                    Task<NamedPipeMessages.ReleaseLock.Response> release = Task.Run(() => projection.TryReleaseExternalLock(1234));
+                    SpinWait.SpinUntil(() => projection.ProjectionGeneration == generation + 1, 10000).ShouldBeTrue();
+                    release.Wait(250).ShouldBeFalse();
+                    this.Repo.Repository.GVFSLock.GetExternalHolder().ShouldNotBeNull();
+                    parsed.Set();
+                    release.Wait(10000).ShouldBeTrue();
+                    release.Result.Result.ShouldEqual(NamedPipeMessages.ReleaseLock.SuccessResult);
+                    this.Repo.Repository.GVFSLock.GetExternalHolder().ShouldBeNull();
+
+                    // A build after the request reads the index of the request, so the release
+                    // has nothing to build.
+                    this.HoldCheckoutLock();
+                    projection.InvalidateProjectionAtLockRelease();
+                    this.Repo.FileSystem.RootDirectory.CreateFile(backupPath, string.Empty, createDirectories: true);
+                    projection.InvalidateProjection();
+                    parsed.Set();
+                    projection.TryReleaseExternalLock(1234).Result.ShouldEqual(NamedPipeMessages.ReleaseLock.SuccessResult);
+                    projection.ProjectionGeneration.ShouldEqual(generation + 2);
+                }
+                finally
+                {
+                    this.Repo.Repository.GVFSLock.ReleaseLockHeldByExternalProcess(1234);
+                    RepoMetadata.Instance.SetProjectionInvalid(false);
+                    RepoMetadata.Instance.SetPlaceholdersNeedUpdate(false);
+                }
             }
         }
 
@@ -1612,6 +1672,29 @@ namespace GVFS.UnitTests.Windows.Virtualization
                     e => e.Contains("Failed to find active enumeration ID") && e.Contains("\"EnumerationFailureReason\":\"NeverSeen\"")).ShouldBeTrue();
                 mockTracker.RelatedErrorEvents.Any(
                     e => e.Contains("Failed to find active enumeration ID") && e.Contains("\"EnumerationFailureReason\":\"EndedRecently\"")).ShouldBeFalse();
+            }
+        }
+
+        [TestCase]
+        public void ConversionToFullOfADehydratedFileThatIsNotProjectedMakesItAModifiedPath()
+        {
+            const string HelloSha = "ce013625030ba8dba906f756967f9e9ca394464a";
+            using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo))
+            {
+                // Git sets the skip-worktree bit, and the projection gets the file, only after
+                // the dehydrate.
+                this.Repo.Context.FileSystem.WriteAllText(Path.Combine(this.Repo.Context.Enlistment.WorkingDirectoryBackingRoot, "dehydrated.txt"), "hello\n");
+                tester.MockPlaceholderDb.Setup(x => x.AddFile("dehydrated.txt", HelloSha));
+                tester.MockPlaceholderDb.Setup(x => x.Remove("dehydrated.txt"));
+                tester.FileSystemCallbacks.TryRestoreModifiedPath("dehydrated.txt").ShouldBeTrue();
+                tester.FileSystemCallbacks.TryDehydrateCleanFile("dehydrated.txt", new HeadBlob(HelloSha, 6)).ShouldEqual(CleanFileDehydrateResult.Dehydrated);
+
+                tester.MockVirtualization.OnNotifyFilePreConvertToFull("dehydrated.txt", TriggeringProcessId, TriggeringProcessImageFileName);
+                tester.BackgroundTaskShouldBeScheduled("dehydrated.txt", FileSystemTask.OperationType.OnFileConvertedToFull);
+
+                // Another file that the projection does not have is not tracked by Git.
+                tester.MockVirtualization.OnNotifyFilePreConvertToFull("other.txt", TriggeringProcessId, TriggeringProcessImageFileName);
+                tester.BackgroundTaskRunner.Count.ShouldEqual(1);
             }
         }
 

@@ -78,6 +78,10 @@ namespace GVFS.Virtualization.Projection
         private bool acceptSparseDirectoriesWithoutExpansion;
 
         private volatile bool projectionInvalid;
+
+        // 1 when the projection must be built again before the GVFS lock of the external holder
+        // is released (see InvalidateProjectionAtLockRelease)
+        private int invalidateAtLockRelease;
         private long projectionGeneration;
 
         // Number of times that the negative path cache has (potentially) been updated by GVFS preventing
@@ -298,6 +302,23 @@ namespace GVFS.Virtualization.Projection
             this.projectionParseComplete.Wait();
         }
 
+        /// <summary>
+        /// Build the projection again when the external holder of the GVFS lock releases it, and
+        /// before the lock is free. Returns at once.
+        /// </summary>
+        /// <remarks>
+        /// A projection build can delete a folder placeholder that has no projected entry. Git
+        /// can empty such a folder while it writes the working tree, so a build must not run
+        /// while Git writes. Git's post-index-change hook waits for its build, after the writes.
+        /// A build that starts later reads the index of this request, so it clears the request.
+        /// The metadata keeps the request for the next mount.
+        /// </remarks>
+        public virtual void InvalidateProjectionAtLockRelease()
+        {
+            this.repoMetadata.SetProjectionInvalidAndPlaceholdersNeedUpdate();
+            Interlocked.Exchange(ref this.invalidateAtLockRelease, 1);
+        }
+
         public NamedPipeMessages.ReleaseLock.Response TryReleaseExternalLock(int pid)
         {
             NamedPipeMessages.LockData externalHolder = this.context.Repository.GVFSLock.GetExternalHolder();
@@ -309,6 +330,12 @@ namespace GVFS.Virtualization.Projection
 
                 this.context.Tracer.RelatedEvent(EventLevel.Informational, "ReleaseExternalLockRequested", null);
                 this.context.Repository.GVFSLock.Stats.RecordReleaseExternalLockRequested();
+
+                if (Interlocked.Exchange(ref this.invalidateAtLockRelease, 0) != 0)
+                {
+                    this.InvalidateProjection();
+                    this.WaitForProjectionUpdate();
+                }
 
                 this.ClearNegativePathCacheIfPollutedByGit();
 
@@ -460,6 +487,7 @@ namespace GVFS.Virtualization.Projection
         {
             this.context.Tracer.RelatedEvent(EventLevel.Informational, "InvalidateProjection", null);
 
+            Interlocked.Exchange(ref this.invalidateAtLockRelease, 0);
             this.projectionParseComplete.Reset();
             Interlocked.Increment(ref this.projectionGeneration);
 
@@ -679,6 +707,23 @@ namespace GVFS.Virtualization.Projection
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Return true when the projection has a file at <paramref name="virtualPath"/> for the
+        /// blob <paramref name="sha"/>. The projection has a file only when its index entry had
+        /// the skip-worktree bit when the projection was last parsed.
+        /// </summary>
+        public virtual bool IsFileProjectedWithSha(string virtualPath, string sha)
+        {
+            this.GetChildNameAndParentKey(virtualPath, out string fileName, out string parentKey);
+            FolderEntryData data = this.GetProjectedFolderEntryData(
+                blobSizesConnection: null,
+                childName: fileName,
+                parentKey: parentKey);
+
+            return data is FileData fileData &&
+                string.Equals(fileData.ConvertShaToString(), sha, StringComparison.OrdinalIgnoreCase);
         }
 
         public virtual ProjectedFileInfo GetProjectedFileInfo(

@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using GVFS.Common.FileSystem;
 using GVFS.Common.Tracing;
 
@@ -26,6 +27,20 @@ namespace GVFS.Common
             get { return this.modifiedPaths.Count; }
         }
 
+        // Files that GVFS keeps in the modified paths, so that they stay full files.
+        private static readonly string[] AlwaysModifiedPaths = { GVFSConstants.SpecialGitFiles.GitAttributes };
+
+        /// <summary>
+        /// Return true for a file that GVFS keeps in the modified paths, so that it stays a full
+        /// file. <see cref="TryLoadOrCreate"/> adds these files again when the database is empty,
+        /// so such a file must never become a placeholder.
+        /// </summary>
+        /// <param name="path">The path relative to the working-tree root.</param>
+        public static bool IsAlwaysModifiedPath(string path)
+        {
+            return AlwaysModifiedPaths.Any(alwaysModified => alwaysModified.Equals(path, GVFSPlatform.Instance.Constants.PathComparison));
+        }
+
         public static bool TryLoadOrCreate(ITracer tracer, string dataDirectory, PhysicalFileSystem fileSystem, out ModifiedPathsDatabase output, out string error)
         {
             ModifiedPathsDatabase temp = new ModifiedPathsDatabase(tracer, fileSystem, dataDirectory);
@@ -43,8 +58,10 @@ namespace GVFS.Common
 
             if (temp.Count == 0)
             {
-                bool isRetryable;
-                temp.TryAdd(GVFSConstants.SpecialGitFiles.GitAttributes, isFolder: false, isRetryable: out isRetryable);
+                foreach (string path in AlwaysModifiedPaths)
+                {
+                    temp.TryAdd(path, isFolder: false, isRetryable: out _);
+                }
             }
 
             error = null;
