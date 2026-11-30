@@ -56,7 +56,7 @@ namespace GVFS.CommandLine
         {
             this.BlockEmptyCacheServerUrl(this.CacheToSet);
 
-            using (ITracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "CacheVerb"))
+            using (ITracer tracer = new JsonTracer(10702, GVFSConstants.GVFSEtwProviderName, "CacheVerb"))
             {
                 RetryConfig retryConfig = this.GetRetryConfig(
                     tracer, enlistment, TimeSpan.FromMinutes(RetryConfig.FetchAndCloneTimeoutMinutes));

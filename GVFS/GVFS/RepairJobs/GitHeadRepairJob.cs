@@ -45,7 +45,7 @@ namespace GVFS.RepairJobs
             RefLogEntry refLog;
             if (!TryReadLastRefLogEntry(this.Enlistment, GVFSConstants.DotGit.HeadName, out refLog, out error))
             {
-                this.Tracer.RelatedError(error);
+                this.Tracer.RelatedError(10807, error);
                 messages.Add(error);
                 return FixResult.Failure;
             }
@@ -58,11 +58,11 @@ namespace GVFS.RepairJobs
             catch (IOException ex)
             {
                 EventMetadata metadata = new EventMetadata();
-                this.Tracer.RelatedError(metadata, "Failed to write HEAD: " + ex.ToString());
+                this.Tracer.RelatedError(10808, metadata, "Failed to write HEAD: " + ex.ToString());
                 return FixResult.Failure;
             }
 
-            this.Tracer.RelatedEvent(
+            this.Tracer.RelatedEvent(10809,
                 EventLevel.Informational,
                 "MovedHead",
                 new EventMetadata

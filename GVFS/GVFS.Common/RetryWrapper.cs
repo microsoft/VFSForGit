@@ -52,11 +52,11 @@ namespace GVFS.Common
 
                 if (eArgs.WillRetry || forceLogAsWarning)
                 {
-                    tracer.RelatedWarning(metadata, message, Keywords.Network);
+                    tracer.RelatedWarning(10325, metadata, message, Keywords.Network);
                 }
                 else
                 {
-                    tracer.RelatedError(metadata, message, Keywords.Network);
+                    tracer.RelatedError(10326, metadata, message, Keywords.Network);
                 }
             };
         }

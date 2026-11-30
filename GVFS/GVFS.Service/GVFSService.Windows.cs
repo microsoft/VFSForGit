@@ -46,7 +46,7 @@ namespace GVFS.Service
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Version", ProcessHelper.GetCurrentProcessVersion());
                 metadata.Add("Architecture", ProcessHelper.GetCurrentProcessArchitecture());
-                this.tracer.RelatedEvent(EventLevel.Informational, $"{nameof(GVFSService)}_{nameof(this.Run)}", metadata);
+                this.tracer.RelatedEvent(10515, EventLevel.Informational, $"{nameof(GVFSService)}_{nameof(this.Run)}", metadata);
 
                 // Set up deferred telemetry pipe attachment FIRST, before any
                 // telemetry-emitting work (particularly PendingUpgradeHandler,
@@ -110,7 +110,7 @@ namespace GVFS.Service
                 this.requestHandler = new WindowsRequestHandler(this.tracer, EtwArea, this.repoRegistry);
 
                 string pipeName = GVFSPlatform.Instance.GetGVFSServiceNamedPipeName(this.serviceName);
-                this.tracer.RelatedInfo("Starting pipe server with name: " + pipeName);
+                this.tracer.RelatedInfo(10516, "Starting pipe server with name: " + pipeName);
 
                 using (NamedPipeServer pipeServer = NamedPipeServer.StartNewServer(
                     pipeName,
@@ -119,7 +119,7 @@ namespace GVFS.Service
                 {
                     this.CheckEnableGitStatusCacheTokenFile();
 
-                    using (ITracer activity = this.tracer.StartActivity("EnsurePrjFltHealthy", EventLevel.Informational))
+                    using (ITracer activity = this.tracer.StartActivity(10517, "EnsurePrjFltHealthy", EventLevel.Informational))
                     {
                         // Make a best-effort to enable PrjFlt. Continue even if it fails.
                         // This will be tried again when user attempts to mount an enlistment.
@@ -147,7 +147,7 @@ namespace GVFS.Service
             {
                 if (this.tracer != null)
                 {
-                    this.tracer.RelatedInfo("Stopping");
+                    this.tracer.RelatedInfo(10518, "Stopping");
                 }
 
                 if (this.telemetryAttacher != null)
@@ -195,14 +195,14 @@ namespace GVFS.Service
                 {
                     if (changeDescription.Reason == SessionChangeReason.SessionLogon)
                     {
-                        this.tracer.RelatedInfo("SessionLogon detected, sessionId: {0}", changeDescription.SessionId);
+                        this.tracer.RelatedInfo(10519, "SessionLogon detected, sessionId: {0}", changeDescription.SessionId);
 
                         // Attempt to attach the telemetry pipe now that a user
                         // session is available.  Buffered pre-logon events are
                         // replayed.  No-ops if already attached.
                         this.TryAttachTelemetryPipeForSession(changeDescription.SessionId);
 
-                        using (ITracer activity = this.tracer.StartActivity("LogonAutomount", EventLevel.Informational))
+                        using (ITracer activity = this.tracer.StartActivity(10520, "LogonAutomount", EventLevel.Informational))
                         {
                             this.repoRegistry.AutoMountRepos(
                                 GVFSPlatform.Instance.GetUserIdFromLoginSessionId(changeDescription.SessionId, this.tracer),
@@ -212,7 +212,7 @@ namespace GVFS.Service
                     }
                     else if (changeDescription.Reason == SessionChangeReason.SessionLogoff)
                     {
-                        this.tracer.RelatedInfo("SessionLogoff detected");
+                        this.tracer.RelatedInfo(10521, "SessionLogoff detected");
                     }
                 }
             }
@@ -264,7 +264,7 @@ namespace GVFS.Service
             }
             catch (Exception e)
             {
-                this.tracer.RelatedError($"Console mode failed: {e}");
+                this.tracer.RelatedError(10522, $"Console mode failed: {e}");
                 throw;
             }
         }
@@ -360,7 +360,7 @@ namespace GVFS.Service
                 string statusCacheVersionTokenPath = Path.Combine(GVFSPlatform.Instance.GetSecureDataRootForGVFSComponent(GVFSConstants.Service.ServiceName), GVFSConstants.GitStatusCache.EnableGitStatusCacheTokenFile);
                 if (File.Exists(statusCacheVersionTokenPath))
                 {
-                    this.tracer.RelatedInfo($"CheckEnableGitStatusCache: EnableGitStatusCacheToken file already exists at {statusCacheVersionTokenPath}.");
+                    this.tracer.RelatedInfo(10523, $"CheckEnableGitStatusCache: EnableGitStatusCacheToken file already exists at {statusCacheVersionTokenPath}.");
                     return;
                 }
 
@@ -377,24 +377,24 @@ namespace GVFS.Service
                     DateTime installTime = File.GetCreationTime(fileToCheck);
                     if (lastRebootTime > installTime)
                     {
-                        this.tracer.RelatedInfo($"CheckEnableGitStatusCache: Writing out EnableGitStatusCacheToken file. GVFS installation time: {installTime}, last Reboot time: {lastRebootTime}.");
+                        this.tracer.RelatedInfo(10524, $"CheckEnableGitStatusCache: Writing out EnableGitStatusCacheToken file. GVFS installation time: {installTime}, last Reboot time: {lastRebootTime}.");
                         File.WriteAllText(statusCacheVersionTokenPath, string.Empty);
                     }
                     else
                     {
-                        this.tracer.RelatedInfo($"CheckEnableGitStatusCache: Not writing EnableGitStatusCacheToken file - machine has not been rebooted since OnDiskVersion16Capable installation. GVFS installation time: {installTime}, last reboot time: {lastRebootTime}");
+                        this.tracer.RelatedInfo(10525, $"CheckEnableGitStatusCache: Not writing EnableGitStatusCacheToken file - machine has not been rebooted since OnDiskVersion16Capable installation. GVFS installation time: {installTime}, last reboot time: {lastRebootTime}");
                     }
                 }
                 else
                 {
-                    this.tracer.RelatedError($"Unable to determine GVFS installation time: {fileToCheck} does not exist.");
+                    this.tracer.RelatedError(10526, $"Unable to determine GVFS installation time: {fileToCheck} does not exist.");
                 }
             }
             catch (Exception ex)
             {
                 // Do not crash the service if there is an error here. Service is still healthy, but we
                 // might not create file indicating that it is OK to use GitStatusCache.
-                this.tracer.RelatedError($"{nameof(this.CheckEnableGitStatusCacheTokenFile)}: Unable to determine GVFS installation time or write EnableGitStatusCacheToken file due to exception. Exception: {ex.ToString()}");
+                this.tracer.RelatedError(10527, $"{nameof(this.CheckEnableGitStatusCacheTokenFile)}: Unable to determine GVFS installation time or write EnableGitStatusCacheToken file due to exception. Exception: {ex.ToString()}");
             }
         }
 
@@ -403,7 +403,7 @@ namespace GVFS.Service
             EventMetadata metadata = new EventMetadata();
             metadata.Add("Area", EtwArea);
             metadata.Add("Exception", e.ToString());
-            this.tracer.RelatedError(metadata, "Unhandled exception in " + method);
+            this.tracer.RelatedError(10528, metadata, "Unhandled exception in " + method);
             Environment.Exit((int)ReturnCode.GenericError);
         }
 
@@ -439,7 +439,7 @@ namespace GVFS.Service
                 metadata.Add("Area", EtwArea);
                 metadata.Add(nameof(path), path);
                 metadata.Add(nameof(error), error);
-                this.tracer.RelatedWarning(
+                this.tracer.RelatedWarning(10529,
                     metadata,
                     $"{nameof(this.CreateAndConfigureLogDirectory)}: Failed to create logs directory",
                     Keywords.Telemetry);
@@ -466,7 +466,7 @@ namespace GVFS.Service
                 {
                     if (user.Identity == null)
                     {
-                        this.tracer.RelatedWarning("TryAttachTelemetryPipe: Could not get user identity for session {0}", sessionId);
+                        this.tracer.RelatedWarning(10530, "TryAttachTelemetryPipe: Could not get user identity for session {0}", sessionId);
                         return;
                     }
 
@@ -480,7 +480,7 @@ namespace GVFS.Service
 
                     if (string.IsNullOrEmpty(userProfile))
                     {
-                        this.tracer.RelatedWarning("TryAttachTelemetryPipe: Could not resolve user profile for session {0}", sessionId);
+                        this.tracer.RelatedWarning(10531, "TryAttachTelemetryPipe: Could not resolve user profile for session {0}", sessionId);
                         return;
                     }
 
@@ -490,7 +490,7 @@ namespace GVFS.Service
             }
             catch (Exception e)
             {
-                this.tracer.RelatedWarning("TryAttachTelemetryPipe failed: {0}", e.Message);
+                this.tracer.RelatedWarning(10532, "TryAttachTelemetryPipe failed: {0}", e.Message);
             }
         }
 
@@ -517,7 +517,7 @@ namespace GVFS.Service
             List<int> sessionIds = CurrentUser.GetInteractiveSessionIds(this.tracer);
             if (sessionIds.Count == 0)
             {
-                this.tracer.RelatedInfo("TryAttachTelemetryPipeForAnySessions: No interactive sessions found");
+                this.tracer.RelatedInfo(10533, "TryAttachTelemetryPipeForAnySessions: No interactive sessions found");
                 return;
             }
 
@@ -532,7 +532,7 @@ namespace GVFS.Service
 
             if (!this.telemetryAttacher.IsAttached)
             {
-                this.tracer.RelatedWarning(
+                this.tracer.RelatedWarning(10534,
                     "TryAttachTelemetryPipeForAnySessions: Could not attach from any of {0} interactive session(s)",
                     sessionIds.Count);
             }
@@ -543,12 +543,12 @@ namespace GVFS.Service
             DirectorySecurity serviceDataRootSecurity;
             if (Directory.Exists(serviceDataRootPath))
             {
-                this.tracer.RelatedInfo($"{nameof(this.GetServiceDirectorySecurity)}: {serviceDataRootPath} exists, modifying ACLs.");
+                this.tracer.RelatedInfo(10535, $"{nameof(this.GetServiceDirectorySecurity)}: {serviceDataRootPath} exists, modifying ACLs.");
                 serviceDataRootSecurity = new DirectoryInfo(serviceDataRootPath).GetAccessControl();
             }
             else
             {
-                this.tracer.RelatedInfo($"{nameof(this.GetServiceDirectorySecurity)}: {serviceDataRootPath} does not exist, creating new ACLs.");
+                this.tracer.RelatedInfo(10536, $"{nameof(this.GetServiceDirectorySecurity)}: {serviceDataRootPath} does not exist, creating new ACLs.");
                 serviceDataRootSecurity = new DirectorySecurity();
             }
 

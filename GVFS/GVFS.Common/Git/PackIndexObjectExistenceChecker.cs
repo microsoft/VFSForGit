@@ -56,7 +56,7 @@ namespace GVFS.Common.Git
                         midxList.Add(reader);
                         midxPackStems = reader.GetPackStems();
 
-                        tracer.RelatedInfo(
+                        tracer.RelatedInfo(10145,
                             "PackIndexChecker: Loaded MIDX from {0} ({1:N0} objects, {2} packs)",
                             packDir,
                             reader.TotalObjects,
@@ -64,7 +64,7 @@ namespace GVFS.Common.Git
                     }
                     catch (Exception ex) when (ex is InvalidDataException || ex is IOException)
                     {
-                        tracer.RelatedWarning("PackIndexChecker: Failed to load MIDX at {0}: {1}", midxPath, ex.Message);
+                        tracer.RelatedWarning(10146, "PackIndexChecker: Failed to load MIDX at {0}: {1}", midxPath, ex.Message);
                     }
                 }
 
@@ -81,14 +81,14 @@ namespace GVFS.Common.Git
                                 PackIndexReader reader = new PackIndexReader(idxFile);
                                 supplementalList.Add(reader);
 
-                                tracer.RelatedInfo(
+                                tracer.RelatedInfo(10147,
                                     "PackIndexChecker: Loaded supplemental idx {0} ({1:N0} objects)",
                                     Path.GetFileName(idxFile),
                                     reader.TotalObjects);
                             }
                             catch (Exception ex) when (ex is InvalidDataException || ex is IOException)
                             {
-                                tracer.RelatedWarning(
+                                tracer.RelatedWarning(10148,
                                     "PackIndexChecker: Failed to load idx {0}: {1}",
                                     idxFile,
                                     ex.Message);
@@ -105,7 +105,7 @@ namespace GVFS.Common.Git
             this.midxReaders = midxList.ToArray();
             this.supplementalPacks = supplementalList.ToArray();
 
-            tracer.RelatedInfo(
+            tracer.RelatedInfo(10149,
                 "PackIndexChecker: Initialized with {0} MIDX reader(s), {1} supplemental pack(s), {2} object root(s)",
                 this.midxReaders.Length,
                 this.supplementalPacks.Length,

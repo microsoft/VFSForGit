@@ -37,7 +37,7 @@ namespace GVFS.Common
             {
                 if (tracer != null)
                 {
-                    tracer.RelatedError(
+                    tracer.RelatedError(10165,
                         new EventMetadata
                         {
                             { "Area", EtwArea },
@@ -53,7 +53,7 @@ namespace GVFS.Common
 
             if (tracer != null)
             {
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10166,
                     EventLevel.Informational,
                     "GitStatusCacheConfig_Loaded",
                     new EventMetadata

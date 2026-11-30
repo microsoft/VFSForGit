@@ -109,7 +109,7 @@ namespace GVFS.Common
                     return false;
                 }
 
-                tracer?.RelatedEvent(
+                tracer?.RelatedEvent(10322,
                     EventLevel.Informational,
                     "RetryConfig_ReadWithGit",
                     new EventMetadata
@@ -140,7 +140,7 @@ namespace GVFS.Common
 
             if (tracer != null)
             {
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10323,
                     EventLevel.Informational,
                     "RetryConfig_LoadedRetryConfig",
                     new EventMetadata
@@ -192,7 +192,7 @@ namespace GVFS.Common
                 metadata.Add("Exception", readException.ToString());
             }
 
-            tracer?.RelatedWarning(metadata, "The retry setting is invalid or unavailable. VFS for Git uses the default value.", Keywords.Telemetry);
+            tracer?.RelatedWarning(10324, metadata, "The retry setting is invalid or unavailable. VFS for Git uses the default value.", Keywords.Telemetry);
             return defaultValue;
         }
     }

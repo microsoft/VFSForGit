@@ -44,11 +44,11 @@ namespace GVFS.Service.Handlers
                     {
                         if (!this.registry.TryRemoveRepo(repoRoot, out errorMessage))
                         {
-                            this.tracer.RelatedInfo("Removing an invalid repo failed with error: " + response.ErrorMessage);
+                            this.tracer.RelatedInfo(10544, "Removing an invalid repo failed with error: " + response.ErrorMessage);
                         }
                         else
                         {
-                            this.tracer.RelatedInfo("Removed invalid repo entry from registry: " + repoRoot);
+                            this.tracer.RelatedInfo(10545, "Removed invalid repo entry from registry: " + repoRoot);
                         }
                     }
                     else
@@ -61,7 +61,7 @@ namespace GVFS.Service.Handlers
             {
                 response.ErrorMessage = errorMessage;
                 response.State = NamedPipeMessages.CompletionState.Failure;
-                this.tracer.RelatedError("Get active repo list failed with error: " + response.ErrorMessage);
+                this.tracer.RelatedError(10546, "Get active repo list failed with error: " + response.ErrorMessage);
             }
 
             this.WriteToClient(response.ToMessage(), this.connection, this.tracer);
@@ -93,14 +93,14 @@ namespace GVFS.Service.Handlers
                     metadata.Add(nameof(repoRoot), repoRoot);
                     metadata.Add(nameof(gitBinPath), gitBinPath);
                     metadata.Add("Exception", e.ToString());
-                    this.tracer.RelatedInfo(metadata, $"{nameof(this.IsValidRepo)}: Found invalid repo");
+                    this.tracer.RelatedInfo(10547, metadata, $"{nameof(this.IsValidRepo)}: Found invalid repo");
 
                     return false;
                 }
             }
             else
             {
-                this.tracer.RelatedError($"{nameof(this.IsValidRepo)}: {nameof(GVFSPlatform.Instance.TryGetGVFSHooksVersion)} failed. {error}");
+                this.tracer.RelatedError(10548, $"{nameof(this.IsValidRepo)}: {nameof(GVFSPlatform.Instance.TryGetGVFSHooksVersion)} failed. {error}");
                 return false;
             }
 

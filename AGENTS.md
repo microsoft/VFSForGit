@@ -232,6 +232,30 @@ Default new gates to `false` and gate the **runtime entry point** into a
 feature, not its build, so the code still compiles and ships (and keeps
 getting exercised) while its behavior stays off by default.
 
+## Tracepoint coordination
+
+Before adding tracepoint IDs:
+
+1. Fetch the latest target branch.
+2. Inspect open PRs that add tracepoints. Note their IDs or declared ranges.
+3. Check available agent sessions for the authors of those PRs.
+4. If an authoring agent is reachable, agree on non-overlapping ranges before editing.
+5. If no authoring agent is reachable, choose IDs above every observed target-branch and open-PR range.
+6. State the chosen range in the PR description so that other authors can avoid it.
+
+Treat IDs in open PRs as reserved until those PRs merge or close.
+Use direct session messages for agent coordination.
+Do not start new sessions or post PR comments for this purpose.
+The allocation helper reads only the local generated catalog and retired IDs. It does not coordinate with other branches.
+Use its `-MinimumId` and `-Count` parameters for the agreed range.
+Do not use random IDs or renumber existing sites.
+
+Before a push, refresh the target branch. Then run the semantic ID checks.
+If another change claims the same IDs, coordinate a replacement range.
+Change only this PR's new IDs.
+Keep `RetiredTracepointIds.txt` limited to removed sites. Do not check in a generated active-ID inventory.
+See [CONTRIBUTING.md](CONTRIBUTING.md#tracepoint-identity) for the source and build contracts.
+
 ## libgit2 P/Invoke string marshalling (UTF-8, not ANSI)
 
 The libgit2 bindings live in `GVFS.Common/Git/LibGit2Repo.cs` under the

@@ -44,7 +44,7 @@ namespace FastFetch
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("destination", destination);
                 metadata.Add("exception", e.ToString());
-                tracer.RelatedError(metadata, "Error writing file.");
+                tracer.RelatedError(10037, metadata, "Error writing file.");
                 throw;
             }
         }
@@ -83,7 +83,7 @@ namespace FastFetch
                 // If we get a access denied, try reverting the acls to defaults inherited by parent
                 if (Marshal.GetLastWin32Error() == AccessDeniedWin32Error)
                 {
-                    tracer.RelatedEvent(
+                    tracer.RelatedEvent(10038,
                         EventLevel.Warning,
                         "FailedOpenForWrite",
                         new EventMetadata

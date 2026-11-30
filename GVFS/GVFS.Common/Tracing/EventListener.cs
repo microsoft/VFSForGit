@@ -37,7 +37,7 @@ namespace GVFS.Common.Tracing
 
         protected abstract void RecordMessageInternal(TraceEventMessage message);
 
-        protected string GetLogString(string eventName, EventOpcode opcode, string jsonPayload)
+        protected string GetLogString(int tracepointId, string eventName, EventOpcode opcode, string jsonPayload)
         {
             // Make a smarter guess (than 16 characters) about initial size to reduce allocations
             StringBuilder message = new StringBuilder(1024);
@@ -47,6 +47,10 @@ namespace GVFS.Common.Tracing
             {
                 message.Append(" (" + opcode + ")");
             }
+
+            message.Append(" [TracepointId=");
+            message.Append(tracepointId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            message.Append("]");
 
             if (!string.IsNullOrEmpty(jsonPayload))
             {

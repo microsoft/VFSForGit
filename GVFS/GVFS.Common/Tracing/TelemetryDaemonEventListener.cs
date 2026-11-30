@@ -145,6 +145,7 @@ namespace GVFS.Common.Tracing
                 Architecture = this.vfsArchitecture,
                 ProviderName = this.providerName,
                 EventName = message.EventName,
+                TracepointId = message.TracepointId,
                 EventLevel = message.Level,
                 EventOpcode = message.Opcode,
                 Payload = new PipeMessage.PipeMessagePayload
@@ -171,6 +172,8 @@ namespace GVFS.Common.Tracing
             public string ProviderName { get; set; }
             [JsonPropertyName("eventName")]
             public string EventName { get; set; }
+            [JsonPropertyName("tracepointId")]
+            public int TracepointId { get; set; }
             [JsonPropertyName("eventLevel")]
             public EventLevel EventLevel { get; set; }
             [JsonPropertyName("eventOpcode")]

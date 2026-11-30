@@ -12,6 +12,12 @@
   <!-- Include custom MSBuild targets/tasks -->
   <Import Project="$(MSBuildThisFileDirectory)GVFS\GVFS.MSBuild\GVFS.targets" />
 
+  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(MSBuildProjectName)' != 'GVFS.Tracepoints' and '$(MSBuildProjectName)' != 'GVFS.Tracepoints.Tests' and '$(MSBuildProjectName)' != 'GVFS.TracepointCatalog' and '$(MSBuildProjectName)' != 'GVFS.MSBuild'">
+    <ProjectReference Include="$(RepoSrcPath)GVFS\GVFS.Tracepoints\GVFS.Tracepoints.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <AdditionalFiles Include="$(RepoSrcPath)RetiredTracepointIds.txt" />
+  </ItemGroup>
+
   <!-- CI opts into coverage. Release and local publishes omit this package by default. -->
   <PropertyGroup Condition="'$(AotMsCodeCoverageInstrumentation)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>

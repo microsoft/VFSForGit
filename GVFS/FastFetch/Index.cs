@@ -89,7 +89,7 @@ namespace FastFetch
                 throw new InvalidOperationException("Cannot update a readonly index.");
             }
 
-            using (ITracer activity = this.tracer.StartActivity("UpdateFileSizesAndTimes", EventLevel.Informational, Keywords.Telemetry, null))
+            using (ITracer activity = this.tracer.StartActivity(10023, "UpdateFileSizesAndTimes", EventLevel.Informational, Keywords.Telemetry, null))
             {
                 this.Parse();
 
@@ -104,7 +104,7 @@ namespace FastFetch
                     {
                         if (this.IsFastFetchVersionMarkerCurrent())
                         {
-                            using (this.tracer.StartActivity("UpdateFileInformationFromPreviousIndex", EventLevel.Informational, Keywords.Telemetry, null))
+                            using (this.tracer.StartActivity(10024, "UpdateFileInformationFromPreviousIndex", EventLevel.Informational, Keywords.Telemetry, null))
                             {
                                 anyEntriesUpdated |= this.UpdateFileInformationForAllEntries(indexView, sourceIndex, allowUpdateFromWorkingTree);
                             }
@@ -135,7 +135,7 @@ namespace FastFetch
 
         public void Parse()
         {
-            using (ITracer activity = this.tracer.StartActivity("ParseIndex", EventLevel.Informational, Keywords.Telemetry, new EventMetadata() { { "Index", this.indexPath } }))
+            using (ITracer activity = this.tracer.StartActivity(10025, "ParseIndex", EventLevel.Informational, Keywords.Telemetry, new EventMetadata() { { "Index", this.indexPath } }))
             {
                 using (Stream indexStream = new FileStream(this.indexPath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
@@ -163,7 +163,7 @@ namespace FastFetch
         {
             long updatedEntries = 0;
 
-            using (ITracer activity = this.tracer.StartActivity("UpdateFileInformationFromWorkingTree", EventLevel.Informational, Keywords.Telemetry, null))
+            using (ITracer activity = this.tracer.StartActivity(10026, "UpdateFileInformationFromWorkingTree", EventLevel.Informational, Keywords.Telemetry, null))
             {
                 WorkingTree.ForAllFiles(
                     this.repoRoot,
@@ -190,7 +190,7 @@ namespace FastFetch
         private bool UpdateFileInformationFromDiskForFiles(MemoryMappedViewAccessor indexView, BlockingCollection<string> addedOrEditedLocalFiles)
         {
             long updatedEntriesFromDisk = 0;
-            using (ITracer activity = this.tracer.StartActivity("UpdateDownloadedFiles", EventLevel.Informational, Keywords.Telemetry, null))
+            using (ITracer activity = this.tracer.StartActivity(10027, "UpdateDownloadedFiles", EventLevel.Informational, Keywords.Telemetry, null))
             {
                 Parallel.ForEach(
                     addedOrEditedLocalFiles,
@@ -206,13 +206,13 @@ namespace FastFetch
                             }
                             else
                             {
-                                this.tracer.RelatedError($"{nameof(this.UpdateFileInformationFromDiskForFiles)}: Failed to update file information from disk for file {0}", gitPath);
+                                this.tracer.RelatedError(10028, $"{nameof(this.UpdateFileInformationFromDiskForFiles)}: Failed to update file information from disk for file {0}", gitPath);
                             }
                         }
                     });
             }
 
-            this.tracer.RelatedEvent(EventLevel.Informational, "UpdateIndexFileInformation", new EventMetadata() { { "UpdatedFromDisk", updatedEntriesFromDisk } }, Keywords.Telemetry);
+            this.tracer.RelatedEvent(10029, EventLevel.Informational, "UpdateIndexFileInformation", new EventMetadata() { { "UpdatedFromDisk", updatedEntriesFromDisk } }, Keywords.Telemetry);
             return updatedEntriesFromDisk > 0;
         }
 
@@ -266,7 +266,7 @@ namespace FastFetch
                     });
             }
 
-            this.tracer.RelatedEvent(
+            this.tracer.RelatedEvent(10030,
                 EventLevel.Informational,
                 "UpdateIndexFileInformation",
                 new EventMetadata()
@@ -281,7 +281,7 @@ namespace FastFetch
 
         private void SignIndex()
         {
-            using (ITracer activity = this.tracer.StartActivity("SignIndex", EventLevel.Informational, Keywords.Telemetry, metadata: null))
+            using (ITracer activity = this.tracer.StartActivity(10031, "SignIndex", EventLevel.Informational, Keywords.Telemetry, metadata: null))
             {
                 using (FileStream fs = File.Open(this.indexPath, FileMode.Open, FileAccess.ReadWrite))
                 {
@@ -310,7 +310,7 @@ namespace FastFetch
             Directory.CreateDirectory(Path.GetDirectoryName(this.versionMarkerFile));
             File.WriteAllText(this.versionMarkerFile, CurrentFastFetchIndexVersion.ToString(), Encoding.ASCII);
             File.SetAttributes(this.versionMarkerFile, FileAttributes.ReadOnly);
-            this.tracer.RelatedEvent(EventLevel.Informational, "MarkerWritten", new EventMetadata() { { "Version", CurrentFastFetchIndexVersion } });
+            this.tracer.RelatedEvent(10032, EventLevel.Informational, "MarkerWritten", new EventMetadata() { { "Version", CurrentFastFetchIndexVersion } });
         }
 
         private bool IsFastFetchVersionMarkerCurrent()
@@ -320,11 +320,11 @@ namespace FastFetch
                 int version;
                 string marker = File.ReadAllText(this.versionMarkerFile, Encoding.ASCII);
                 bool isMarkerCurrent = int.TryParse(marker, out version) && (version == CurrentFastFetchIndexVersion);
-                this.tracer.RelatedEvent(EventLevel.Informational, "PreviousMarker", new EventMetadata() { { "Content", marker }, { "IsCurrent", isMarkerCurrent } }, Keywords.Telemetry);
+                this.tracer.RelatedEvent(10033, EventLevel.Informational, "PreviousMarker", new EventMetadata() { { "Content", marker }, { "IsCurrent", isMarkerCurrent } }, Keywords.Telemetry);
                 return isMarkerCurrent;
             }
 
-            this.tracer.RelatedEvent(EventLevel.Informational, "NoPreviousMarkerFound", null, Keywords.Telemetry);
+            this.tracer.RelatedEvent(10034, EventLevel.Informational, "NoPreviousMarkerFound", null, Keywords.Telemetry);
             return false;
         }
 
@@ -349,7 +349,7 @@ namespace FastFetch
 
             this.entryCount = this.ReadUInt32(buffer, indexStream);
 
-            this.tracer.RelatedEvent(EventLevel.Informational, "IndexData", new EventMetadata() { { "Index", this.indexPath }, { "Version", this.IndexVersion }, { "entryCount", this.entryCount } }, Keywords.Telemetry);
+            this.tracer.RelatedEvent(10035, EventLevel.Informational, "IndexData", new EventMetadata() { { "Index", this.indexPath }, { "Version", this.IndexVersion }, { "entryCount", this.entryCount } }, Keywords.Telemetry);
 
             this.indexEntryOffsets = new Dictionary<string, long>((int)this.entryCount, GVFSPlatform.Instance.Constants.PathComparer);
 

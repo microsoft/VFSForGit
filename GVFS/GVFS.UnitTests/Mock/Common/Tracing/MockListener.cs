@@ -11,10 +11,12 @@ namespace GVFS.UnitTests.Mock.Common.Tracing
         }
 
         public List<string> EventNamesRead { get; set; } = new List<string>();
+        public List<TraceEventMessage> Messages { get; } = new List<TraceEventMessage>();
 
         protected override void RecordMessageInternal(TraceEventMessage message)
         {
             this.EventNamesRead.Add(message.EventName);
+            this.Messages.Add(message);
         }
     }
 }

@@ -131,7 +131,7 @@ namespace GVFS.Common
                 diagnostics.FinishPhase(HydrationDataState.Failed);
                 CapturePartialCounts(pathData, diagnostics);
 
-                tracer.RelatedWarning(new EventMetadata { ["Exception"] = e.ToString() }, "Hydration summary calculation failed.", Keywords.None);
+                tracer.RelatedWarning(10184, new EventMetadata { ["Exception"] = e.ToString() }, "Hydration summary calculation failed.", Keywords.None);
                 summary.Error = e;
                 summary.InvalidateCounts();
                 return summary;
@@ -140,7 +140,7 @@ namespace GVFS.Common
             {
                 diagnostics.TotalMs = totalStopwatch.ElapsedMilliseconds;
                 diagnostics.IsValid = summary.IsValid;
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10185,
                     diagnostics.Outcome == HydrationSummaryOutcome.Success || diagnostics.Outcome == HydrationSummaryOutcome.Cancelled
                         ? EventLevel.Informational : EventLevel.Warning,
                     "HydrationSummaryDuration",

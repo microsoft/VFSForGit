@@ -98,6 +98,9 @@
     <Compile Include="..\GVFS.Common\Tracing\ITracer.cs">
       <Link>Common\Tracing\ITracer.cs</Link>
     </Compile>
+    <Compile Include="..\GVFS.Common\Tracing\TracepointIdAttribute.cs">
+      <Link>Common\Tracing\TracepointIdAttribute.cs</Link>
+    </Compile>
     <Compile Include="..\GVFS.Common\Tracing\NullTracer.cs">
       <Link>Common\Tracing\ITracer.cs</Link>
     </Compile>

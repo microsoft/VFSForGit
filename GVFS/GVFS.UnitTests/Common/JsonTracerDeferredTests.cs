@@ -75,7 +75,7 @@ namespace GVFS.UnitTests.Common
 
         private static TraceEventMessage CreateTelemetryMessage(string eventName)
         {
-            return new TraceEventMessage
+            return new TraceEventMessage(10603)
             {
                 EventName = eventName,
                 Level = EventLevel.Informational,
@@ -92,7 +92,7 @@ namespace GVFS.UnitTests.Common
         [TestCase]
         public void TryAttach_ReturnsFalseWithNullGitBinRoot()
         {
-            using (JsonTracer tracer = new JsonTracer("Test", "NullGitBinRoot", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10604, "Test", "NullGitBinRoot", disableTelemetry: true))
             using (DeferredTelemetryAttacher attacher = new DeferredTelemetryAttacher(tracer, "Test", null, null))
             {
                 attacher.TryAttach(null).ShouldBeFalse();

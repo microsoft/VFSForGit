@@ -26,7 +26,7 @@ namespace GVFS.Common.Prefetch.Pipeline
             GitObjects gitObjects)
             : base(maxParallel)
         {
-            this.tracer = tracer.StartActivity(AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
+            this.tracer = tracer.StartActivity(10317, AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
             this.availablePacks = availablePacks;
             this.gitObjects = gitObjects;
             this.AvailableBlobs = availableBlobs;
@@ -41,14 +41,14 @@ namespace GVFS.Common.Prefetch.Pipeline
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("RequestId", request.DownloadRequest.RequestId);
-                using (ITracer activity = this.tracer.StartActivity(IndexPackAreaPath, EventLevel.Informational, Keywords.Telemetry, metadata))
+                using (ITracer activity = this.tracer.StartActivity(10318, IndexPackAreaPath, EventLevel.Informational, Keywords.Telemetry, metadata))
                 {
                     GitProcess.Result result = this.gitObjects.IndexTempPackFile(request.TempPackFile);
                     if (result.ExitCodeIsFailure)
                     {
                         EventMetadata errorMetadata = new EventMetadata();
                         errorMetadata.Add("RequestId", request.DownloadRequest.RequestId);
-                        activity.RelatedError(errorMetadata, result.Errors);
+                        activity.RelatedError(10319, errorMetadata, result.Errors);
                         this.HasFailures = true;
                     }
 

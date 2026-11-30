@@ -262,8 +262,8 @@ namespace GVFS.Common
             out string errorMessage,
             Action<string> onProgress = null)
         {
-            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Creating NamedPipeClient for pipe '{pipeName}'");
-            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Connecting to '{pipeName}'");
+            tracer.RelatedInfo(10167, $"{nameof(WaitUntilMounted)}: Creating NamedPipeClient for pipe '{pipeName}'");
+            tracer.RelatedInfo(10168, $"{nameof(WaitUntilMounted)}: Connecting to '{pipeName}'");
 
             errorMessage = null;
             int totalTimeoutMs = unattended ? 300000 : 60000;
@@ -280,7 +280,7 @@ namespace GVFS.Common
 
             using (pipeClient)
             {
-                tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Connected to '{pipeName}'");
+                tracer.RelatedInfo(10169, $"{nameof(WaitUntilMounted)}: Connected to '{pipeName}'");
 
                 while (true)
                 {
@@ -294,7 +294,7 @@ namespace GVFS.Common
 
                         if (getStatusResponse.MountStatus == NamedPipeMessages.GetStatus.Ready)
                         {
-                            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Mount process ready");
+                            tracer.RelatedInfo(10170, $"{nameof(WaitUntilMounted)}: Mount process ready");
                             return true;
                         }
                         else if (getStatusResponse.MountStatus == NamedPipeMessages.GetStatus.MountFailed)
@@ -302,7 +302,7 @@ namespace GVFS.Common
                             errorMessage = !string.IsNullOrWhiteSpace(getStatusResponse.MountError)
                                 ? getStatusResponse.MountError
                                 : string.Format("Failed to mount at {0}", enlistmentRoot);
-                            tracer.RelatedError($"{nameof(WaitUntilMounted)}: Mount failed: {errorMessage}");
+                            tracer.RelatedError(10171, $"{nameof(WaitUntilMounted)}: Mount failed: {errorMessage}");
                             return false;
                         }
                         else
@@ -312,20 +312,20 @@ namespace GVFS.Common
                                 onProgress(getStatusResponse.MountProgress);
                             }
 
-                            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Waiting {MountStatusPollIntervalMs}ms for mount process to be ready");
+                            tracer.RelatedInfo(10172, $"{nameof(WaitUntilMounted)}: Waiting {MountStatusPollIntervalMs}ms for mount process to be ready");
                             Thread.Sleep(MountStatusPollIntervalMs);
                         }
                     }
                     catch (BrokenPipeException e)
                     {
                         errorMessage = string.Format("Could not connect to GVFS.Mount: {0}", e);
-                        tracer.RelatedError($"{nameof(WaitUntilMounted)}: {errorMessage}");
+                        tracer.RelatedError(10173, $"{nameof(WaitUntilMounted)}: {errorMessage}");
                         return false;
                     }
                     catch (JsonException e)
                     {
                         errorMessage = string.Format("Failed to parse response from GVFS.Mount.\n {0}", e);
-                        tracer.RelatedError($"{nameof(WaitUntilMounted)}: {errorMessage}");
+                        tracer.RelatedError(10174, $"{nameof(WaitUntilMounted)}: {errorMessage}");
                         return false;
                     }
                 }
@@ -353,7 +353,7 @@ namespace GVFS.Common
                 }
 
                 pipeClient.Dispose();
-                tracer.RelatedError($"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms");
+                tracer.RelatedError(10175, $"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms");
                 errorMessage = "Unable to mount because the GVFS.Mount process is not responding.";
                 return null;
             }
@@ -371,7 +371,7 @@ namespace GVFS.Common
                         "GVFS.Mount process (Id {0}) exited with code {1} before the named pipe was ready.",
                         snapshot.ProcessId,
                         snapshot.ExitCode);
-                    tracer.RelatedError($"{nameof(WaitUntilMounted)}: {errorMessage}");
+                    tracer.RelatedError(10176, $"{nameof(WaitUntilMounted)}: {errorMessage}");
                     return null;
                 }
 
@@ -385,7 +385,7 @@ namespace GVFS.Common
 
                 if (DateTime.UtcNow >= deadline)
                 {
-                    tracer.RelatedError($"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms (mount process Id {snapshot.ProcessId} still running)");
+                    tracer.RelatedError(10177, $"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms (mount process Id {snapshot.ProcessId} still running)");
                     errorMessage = "Unable to mount because the GVFS.Mount process is not responding.";
                     return null;
                 }

@@ -63,7 +63,7 @@ namespace GVFS.Common.Maintenance
                     {
                         if (!cacheLock.TryAcquireLock())
                         {
-                            this.Context.Tracer.RelatedInfo(this.Area + ": Skipping work since another process holds the lock");
+                            this.Context.Tracer.RelatedInfo(10223, this.Area + ": Skipping work since another process holds the lock");
                             return;
                         }
 
@@ -77,7 +77,7 @@ namespace GVFS.Common.Maintenance
             }
             catch (IOException e)
             {
-                this.Context.Tracer.RelatedWarning(
+                this.Context.Tracer.RelatedWarning(10224,
                     metadata: this.CreateEventMetadata(e),
                     message: "IOException while running action: " + e.Message,
                     keywords: Keywords.Telemetry);
@@ -86,14 +86,14 @@ namespace GVFS.Common.Maintenance
             {
                 if (this.EnlistmentRootReady())
                 {
-                    this.Context.Tracer.RelatedError(
+                    this.Context.Tracer.RelatedError(10225,
                         metadata: this.CreateEventMetadata(e),
                         message: "Exception while running action: " + e.Message,
                         keywords: Keywords.Telemetry);
                 }
                 else
                 {
-                    this.Context.Tracer.RelatedWarning(
+                    this.Context.Tracer.RelatedWarning(10226,
                         metadata: this.CreateEventMetadata(e),
                         message: "Exception while running action inside a repo that's not ready: " + e.Message);
                 }
@@ -114,7 +114,7 @@ namespace GVFS.Common.Maintenance
                 {
                     if (process.TryKillRunningProcess(out string processName, out int exitCode, out string error))
                     {
-                        this.Context.Tracer.RelatedEvent(
+                        this.Context.Tracer.RelatedEvent(10227,
                             EventLevel.Informational,
                             string.Format(
                                 "{0}: killed background process {1} during {2}",
@@ -125,7 +125,7 @@ namespace GVFS.Common.Maintenance
                     }
                     else
                     {
-                        this.Context.Tracer.RelatedEvent(
+                        this.Context.Tracer.RelatedEvent(10228,
                             EventLevel.Informational,
                             string.Format(
                                 "{0}: failed to kill background process {1} during {2}. ExitCode:{3} Error:{4}",
@@ -175,11 +175,11 @@ namespace GVFS.Common.Maintenance
             EventMetadata metadata = this.CreateEventMetadata();
             metadata.Add("gitCommand", gitCommand);
 
-            using (ITracer activity = this.Context.Tracer.StartActivity("RunGitCommand", EventLevel.Informational, metadata))
+            using (ITracer activity = this.Context.Tracer.StartActivity(10229, "RunGitCommand", EventLevel.Informational, metadata))
             {
                 if (this.Stopping)
                 {
-                    this.Context.Tracer.RelatedWarning(
+                    this.Context.Tracer.RelatedWarning(10230,
                         metadata: null,
                         message: $"{this.Area}: Not launching Git process {gitCommand} because the mount is stopping",
                         keywords: Keywords.Telemetry);
@@ -198,7 +198,7 @@ namespace GVFS.Common.Maintenance
                     // stderr was too large to buffer fully and was truncated to avoid an
                     // OutOfMemoryException (e.g. a corrupt packfile producing a flood of errors). This is
                     // safe and non-fatal - record it for diagnostics but do not fail the command for it.
-                    this.Context.Tracer.RelatedWarning(
+                    this.Context.Tracer.RelatedWarning(10231,
                         metadata: null,
                         message: $"{this.Area}: Git process {gitCommand} stderr was truncated to bound memory use",
                         keywords: Keywords.Telemetry);
@@ -213,7 +213,7 @@ namespace GVFS.Common.Maintenance
                         errorMessage = $"beginning: {errorMessage.Substring(0, 500)} ending: {errorMessage.Substring(errorMessage.Length - 500)}";
                     }
 
-                    this.Context.Tracer.RelatedWarning(
+                    this.Context.Tracer.RelatedWarning(10232,
                         metadata: null,
                         message: $"{this.Area}: Git process {gitCommand} failed with errors: {errorMessage}",
                         keywords: Keywords.Telemetry);
@@ -247,7 +247,7 @@ namespace GVFS.Common.Maintenance
             string lastRunTime = this.Context.FileSystem.ReadAllText(this.LastRunTimeFilePath);
             if (!long.TryParse(lastRunTime, out long result))
             {
-                this.Context.Tracer.RelatedError("Failed to parse long: {0}", lastRunTime);
+                this.Context.Tracer.RelatedError(10233, "Failed to parse long: {0}", lastRunTime);
                 return true;
             }
 
@@ -266,7 +266,7 @@ namespace GVFS.Common.Maintenance
                 EpochConverter.ToUnixEpochSeconds(DateTime.UtcNow).ToString(),
                 out Exception handledException))
             {
-                this.Context.Tracer.RelatedError(this.CreateEventMetadata(handledException), "Failed to record run time");
+                this.Context.Tracer.RelatedError(10234, this.CreateEventMetadata(handledException), "Failed to record run time");
             }
         }
 
@@ -279,7 +279,7 @@ namespace GVFS.Common.Maintenance
             GitProcess.Result rewriteResult = this.RunGitCommand((process) => process.WriteMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.WriteMultiPackIndex));
             errorMetadata["RewriteResultExitCode"] = rewriteResult.ExitCode;
 
-            activity.RelatedWarning(errorMetadata, "multi-pack-index is corrupt after write. Deleting and rewriting.", Keywords.Telemetry);
+            activity.RelatedWarning(10235, errorMetadata, "multi-pack-index is corrupt after write. Deleting and rewriting.", Keywords.Telemetry);
         }
 
         protected void LogErrorAndRewriteCommitGraph(ITracer activity, List<string> packs)
@@ -299,7 +299,7 @@ namespace GVFS.Common.Maintenance
             GitProcess.Result rewriteResult = this.RunGitCommand((process) => process.WriteCommitGraph(this.Context.Enlistment.GitObjectsRoot, packs), nameof(GitProcess.WriteCommitGraph));
             errorMetadata["RewriteResultExitCode"] = rewriteResult.ExitCode;
 
-            activity.RelatedWarning(errorMetadata, "commit-graph is corrupt after write. Deleting and rewriting.", Keywords.Telemetry);
+            activity.RelatedWarning(10236, errorMetadata, "commit-graph is corrupt after write. Deleting and rewriting.", Keywords.Telemetry);
         }
 
         private void CreateProcessAndRun()

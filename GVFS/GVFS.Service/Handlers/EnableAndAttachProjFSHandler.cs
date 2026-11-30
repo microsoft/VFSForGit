@@ -64,7 +64,7 @@ namespace GVFS.Service.Handlers
                             error = "Failed to enable ProjFS. Ensure the Windows Projected File System optional feature is enabled. "
                                 + "From an elevated PowerShell prompt, run: "
                                 + "Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS";
-                            tracer.RelatedError($"{nameof(TryEnablePrjFlt)}: {error}");
+                            tracer.RelatedError(10537, $"{nameof(TryEnablePrjFlt)}: {error}");
                         }
 
                         prjFltHealthMetadata.Add(nameof(windowsBuildNumber), windowsBuildNumber);
@@ -84,7 +84,7 @@ namespace GVFS.Service.Handlers
                         {
                             error = string.IsNullOrEmpty(startServiceError) ? "Failed to start prjflt service" : startServiceError;
                             prjFltHealthMetadata.Add(nameof(startFailureReason), startFailureReason.ToString());
-                            tracer.RelatedError($"{nameof(TryEnablePrjFlt)}: {error}");
+                            tracer.RelatedError(10538, $"{nameof(TryEnablePrjFlt)}: {error}");
                         }
                     }
                 }
@@ -98,7 +98,7 @@ namespace GVFS.Service.Handlers
                         + "Ensure the Windows Projected File System optional feature is enabled. "
                         + "From an elevated PowerShell prompt, run: "
                         + "Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS";
-                    tracer.RelatedError($"{nameof(TryEnablePrjFlt)}: {error}");
+                    tracer.RelatedError(10539, $"{nameof(TryEnablePrjFlt)}: {error}");
                 }
 
                 bool isAutoLoggerEnabled = ProjFSFilter.IsAutoLoggerEnabled(tracer);
@@ -112,7 +112,7 @@ namespace GVFS.Service.Handlers
                     }
                     else
                     {
-                        tracer.RelatedError($"{nameof(TryEnablePrjFlt)}: Failed to enable prjflt AutoLogger");
+                        tracer.RelatedError(10540, $"{nameof(TryEnablePrjFlt)}: Failed to enable prjflt AutoLogger");
                     }
                 }
 
@@ -121,7 +121,7 @@ namespace GVFS.Service.Handlers
                 prjFltHealthMetadata.Add(nameof(isPrjfltServiceRunning), isPrjfltServiceRunning);
                 prjFltHealthMetadata.Add(nameof(isNativeProjFSLibInstalled), isNativeProjFSLibInstalled);
                 prjFltHealthMetadata.Add(nameof(isAutoLoggerEnabled), isAutoLoggerEnabled);
-                tracer.RelatedEvent(EventLevel.Informational, $"{nameof(TryEnablePrjFlt)}_Summary", prjFltHealthMetadata, Keywords.Telemetry);
+                tracer.RelatedEvent(10541, EventLevel.Informational, $"{nameof(TryEnablePrjFlt)}_Summary", prjFltHealthMetadata, Keywords.Telemetry);
 
                 return isPrjfltDriverInstalled && isPrjfltServiceInstalled && isPrjfltServiceRunning && isNativeProjFSLibInstalled;
             }
@@ -135,7 +135,7 @@ namespace GVFS.Service.Handlers
             if (!TryEnablePrjFlt(this.tracer, out errorMessage))
             {
                 state = NamedPipeMessages.CompletionState.Failure;
-                this.tracer.RelatedError("Unable to install or enable PrjFlt. Enlistment root: {0} \nError: {1} ", this.request.EnlistmentRoot, errorMessage);
+                this.tracer.RelatedError(10542, "Unable to install or enable PrjFlt. Enlistment root: {0} \nError: {1} ", this.request.EnlistmentRoot, errorMessage);
             }
 
             if (state == NamedPipeMessages.CompletionState.Success
@@ -146,7 +146,7 @@ namespace GVFS.Service.Handlers
                 {
                     state = NamedPipeMessages.CompletionState.Failure;
                     errorMessage = attachError;
-                    this.tracer.RelatedError("Unable to attach filter to volume. Enlistment root: {0} \nError: {1} ", this.request.EnlistmentRoot, attachError);
+                    this.tracer.RelatedError(10543, "Unable to attach filter to volume. Enlistment root: {0} \nError: {1} ", this.request.EnlistmentRoot, attachError);
                 }
             }
 

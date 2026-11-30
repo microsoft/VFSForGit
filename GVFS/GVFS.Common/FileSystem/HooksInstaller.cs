@@ -229,7 +229,7 @@ namespace GVFS.Common.FileSystem
 
                 EventMetadata metadata = CreateHookEventMetadata(installedHookPath, enlistmentHookPath);
                 metadata.Add("HookUpdateResult", "MissingFromEnlistment");
-                context.Tracer.RelatedWarning(metadata, hookName + " not found in enlistment, copying from installation folder", Keywords.Telemetry);
+                context.Tracer.RelatedWarning(10061, metadata, hookName + " not found in enlistment, copying from installation folder", Keywords.Telemetry);
             }
             else
             {
@@ -254,7 +254,7 @@ namespace GVFS.Common.FileSystem
                     EventMetadata metadata = CreateHookEventMetadata(installedHookPath, enlistmentHookPath);
                     metadata.Add("Exception", e.ToString());
                     metadata.Add("HookUpdateResult", "CompareFailed");
-                    context.Tracer.RelatedWarning(metadata, "Failed to compare " + hookName + " version; will attempt to refresh the hook", Keywords.Telemetry);
+                    context.Tracer.RelatedWarning(10062, metadata, "Failed to compare " + hookName + " version; will attempt to refresh the hook", Keywords.Telemetry);
                     copyHook = true;
                 }
             }
@@ -275,7 +275,7 @@ namespace GVFS.Common.FileSystem
                         EventMetadata alreadyCorrect = CreateHookEventMetadata(installedHookPath, enlistmentHookPath);
                         alreadyCorrect.Add("CopyError", copyError);
                         alreadyCorrect.Add("HookUpdateResult", "LockedButAlreadyCorrect");
-                        context.Tracer.RelatedWarning(
+                        context.Tracer.RelatedWarning(10063,
                             alreadyCorrect,
                             hookName + " could not be re-copied but already matches the installed hook; continuing",
                             Keywords.Telemetry);
@@ -287,7 +287,7 @@ namespace GVFS.Common.FileSystem
                     EventMetadata metadata = CreateHookEventMetadata(installedHookPath, enlistmentHookPath);
                     metadata.Add("Exception", copyError);
                     metadata.Add("HookUpdateResult", "CopyFailed");
-                    context.Tracer.RelatedError(metadata, "Failed to copy " + hookName + " to enlistment");
+                    context.Tracer.RelatedError(10064, metadata, "Failed to copy " + hookName + " to enlistment");
                     errorMessage = "Error copying " + hookName + " to enlistment. " + ConsoleHelper.GetGVFSLogMessage(context.Enlistment.WorkingDirectoryRoot);
                     return false;
                 }

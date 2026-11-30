@@ -89,7 +89,7 @@ namespace GVFS.Common.Git
                 { "IndexPath", this.indexPath },
                 { "IsWorktree", this.enlistment is GVFSEnlistment gvfsEnlistment && gvfsEnlistment.IsWorktree },
             };
-            using (ITracer updateIndexActivity = this.tracer.StartActivity("CreateFromHeadTree", EventLevel.Informational, metadata))
+            using (ITracer updateIndexActivity = this.tracer.StartActivity(10079, "CreateFromHeadTree", EventLevel.Informational, metadata))
             {
                 Thread entryWritingThread = new Thread(() => this.WriteAllEntries(indexVersion, isFinal));
                 entryWritingThread.Start();
@@ -103,7 +103,7 @@ namespace GVFS.Common.Git
 
                 if (result.ExitCodeIsFailure)
                 {
-                    this.tracer.RelatedError("LsTree failed during index generation: {0}", result.Errors);
+                    this.tracer.RelatedError(10080, "LsTree failed during index generation: {0}", result.Errors);
                     this.HasFailures = true;
                 }
 
@@ -153,7 +153,7 @@ namespace GVFS.Common.Git
             }
             catch (Exception e)
             {
-                this.tracer.RelatedError("Failed to generate index: {0}", e.ToString());
+                this.tracer.RelatedError(10081, "Failed to generate index: {0}", e.ToString());
                 this.HasFailures = true;
             }
         }

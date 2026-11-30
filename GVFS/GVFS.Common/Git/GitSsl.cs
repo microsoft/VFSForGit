@@ -81,7 +81,7 @@ namespace GVFS.Common.Git
 
             if (result == null)
             {
-                tracer.RelatedError(metadata, $"Certificate {this.certificatePathOrSubjectCommonName} not found");
+                tracer.RelatedError(10125, metadata, $"Certificate {this.certificatePathOrSubjectCommonName} not found");
             }
 
             return result;
@@ -111,13 +111,13 @@ namespace GVFS.Common.Git
             switch (numberOfCertificates)
             {
                 case 0:
-                    tracer.RelatedError(metadata, logMessage);
+                    tracer.RelatedError(10126, metadata, logMessage);
                     break;
                 case 1:
-                    tracer.RelatedInfo(metadata, logMessage);
+                    tracer.RelatedInfo(10127, metadata, logMessage);
                     break;
                 default:
-                    tracer.RelatedWarning(metadata, logMessage);
+                    tracer.RelatedWarning(10128, metadata, logMessage);
                     break;
             }
         }
@@ -148,7 +148,7 @@ namespace GVFS.Common.Git
 
                 if (string.IsNullOrEmpty(certificatePassword))
                 {
-                    tracer.RelatedWarning(
+                    tracer.RelatedWarning(10129,
                         metadata,
                         "Git config indicates, that certificate is password protected, but retrieved password was null or empty!");
                 }
@@ -164,7 +164,7 @@ namespace GVFS.Common.Git
                     X509Certificate2 cert = X509CertificateLoader.LoadPkcs12(certificateContent, certificatePassword);
                     if (this.ShouldVerify && cert != null && !this.certificateVerifier.Verify(cert))
                     {
-                        tracer.RelatedWarning(metadata, "Certficate was found, but is invalid.");
+                        tracer.RelatedWarning(10130, metadata, "Certficate was found, but is invalid.");
                         return null;
                     }
 
@@ -173,7 +173,7 @@ namespace GVFS.Common.Git
                 catch (CryptographicException cryptEx)
                 {
                     metadata.Add("Exception", cryptEx.ToString());
-                    tracer.RelatedError(metadata, "Error, while loading certificate from disk");
+                    tracer.RelatedError(10131, metadata, "Error, while loading certificate from disk");
                     return null;
                 }
             }
@@ -227,7 +227,7 @@ namespace GVFS.Common.Git
             catch (CryptographicException cryptEx)
             {
                 metadata.Add("Exception", cryptEx.ToString());
-                tracer.RelatedError(metadata, "Error, while searching for certificate in store");
+                tracer.RelatedError(10132, metadata, "Error, while searching for certificate in store");
                 return null;
             }
 
