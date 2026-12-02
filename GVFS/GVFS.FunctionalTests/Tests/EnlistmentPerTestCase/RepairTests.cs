@@ -131,7 +131,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                 (current, temp) =>
                 {
                     byte[] currentStartOfIndex = new byte[20];
-                    current.Read(currentStartOfIndex, 0, currentStartOfIndex.Length);
+                    current.ReadExactly(currentStartOfIndex, 0, currentStartOfIndex.Length);
                     temp.Write(currentStartOfIndex, 0, currentStartOfIndex.Length);
                 });
 

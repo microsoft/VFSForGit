@@ -306,6 +306,7 @@ jobs:
       env:
         # The instrumentation tool targets net8.0 but supports newer runtimes.
         DOTNET_ROLL_FORWARD: LatestMajor
+        TreatCompilerWarningsAsErrors: ${{ github.event_name == 'pull_request' }}
       run: src\scripts\Build.bat ${{ matrix.configuration }} 0.2.173.2 minimal ${{ matrix.architecture }}
 
     - name: Test coverage scripts
