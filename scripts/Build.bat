@@ -89,8 +89,13 @@ EXIT /B 1
 
 :FOUND_VCPKG
 ECHO INFO: Using vcpkg at '%VCPKG_EXEC%'
-"%VCPKG_EXEC%" install --triplet %ARCH%-windows-static-aot --x-install-root="%VFS_OUTDIR%\vcpkg_installed\static" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
-"%VCPKG_EXEC%" install --triplet %ARCH%-windows-dynamic --x-install-root="%VFS_OUTDIR%\vcpkg_installed\dynamic" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
+REM Preserve external roots for standalone executables without an installation marker.
+SET "VCPKG_ROOT_ARG="
+FOR %%F IN ("%VCPKG_EXEC%") DO (
+    IF EXIST "%%~dpF.vcpkg-root" SET VCPKG_ROOT_ARG=--vcpkg-root="%%~dpF."
+)
+"%VCPKG_EXEC%" install %VCPKG_ROOT_ARG% --triplet %ARCH%-windows-static-aot --x-install-root="%VFS_OUTDIR%\vcpkg_installed\static" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
+"%VCPKG_EXEC%" install %VCPKG_ROOT_ARG% --triplet %ARCH%-windows-dynamic --x-install-root="%VFS_OUTDIR%\vcpkg_installed\dynamic" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
 :VCPKG_DONE
 
 ECHO ^**************************
