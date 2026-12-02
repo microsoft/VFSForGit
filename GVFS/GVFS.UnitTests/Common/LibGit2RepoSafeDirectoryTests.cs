@@ -198,7 +198,7 @@ namespace GVFS.UnitTests.Common
 
         [TestCase]
         [Category(CategoryConstants.ExceptionExpected)]
-        public void Constructor_OwnershipError_InvalidSafeDirectoryConfig_PreservesConfigError()
+        public void Constructor_OwnershipError_MalformedGlobalConfig_ThrowsConfigError()
         {
             using (IsolatedLibGit2Config config = new IsolatedLibGit2Config())
             {
@@ -208,6 +208,36 @@ namespace GVFS.UnitTests.Common
                     () => new NativeConfigOwnershipRejectedRepo());
 
                 exception.Message.ShouldContain("Failed to get global and system config handle:");
+            }
+        }
+
+        [TestCase]
+        public void GlobalAndSystemMultiVarConfig_ReturnsAllConfiguredValues()
+        {
+            using (IsolatedLibGit2Config config = new IsolatedLibGit2Config())
+            {
+                File.WriteAllText(
+                    config.GlobalConfigPath,
+                    "[safe]\n\tdirectory = mock:/Repos/First\n\tdirectory = mock:/Repos/Second\n");
+                List<string> values = new List<string>();
+
+                LibGit2Repo.ForEachMultiVarConfigInGlobalAndSystemConfig("safe.directory", values.Add);
+
+                values.ShouldMatchInOrder("mock:/Repos/First", "mock:/Repos/Second");
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void GlobalAndSystemMultiVarConfig_InvalidKey_ThrowsConfigError()
+        {
+            using (IsolatedLibGit2Config config = new IsolatedLibGit2Config())
+            {
+                LibGit2Exception exception = Assert.Throws<LibGit2Exception>(
+                    () => LibGit2Repo.ForEachMultiVarConfigInGlobalAndSystemConfig("invalid-key", value => { }));
+
+                exception.Message.ShouldContain("Failed to get multivar config for 'invalid-key':");
+                exception.Message.ShouldContain("invalid config item name 'invalid-key'");
             }
         }
 
