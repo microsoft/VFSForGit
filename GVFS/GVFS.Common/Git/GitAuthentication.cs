@@ -89,7 +89,7 @@ namespace GVFS.Common.Git
                             if (!this.credentialStore.TryStoreCredential(tracer, this.repoUrl, username, password, out string error))
                             {
                                 // Storing credentials is best effort attempt - log failure, but do not fail
-                                tracer.RelatedWarning("Failed to store credential string: {0}", error);
+                                tracer.RelatedWarning(10067, "Failed to store credential string: {0}", error);
                             }
 
                             this.isCachedCredentialStringApproved = true;
@@ -100,7 +100,7 @@ namespace GVFS.Common.Git
                             {
                                 ["RepoUrl"] = this.repoUrl,
                             });
-                            tracer.RelatedError(metadata, "Failed to parse credential string for approval");
+                            tracer.RelatedError(10068, metadata, "Failed to parse credential string for approval");
                         }
                     }
                 }
@@ -129,7 +129,7 @@ namespace GVFS.Common.Git
                     }
                     else
                     {
-                        tracer.RelatedWarning(getCredentialError);
+                        tracer.RelatedWarning(10069, getCredentialError);
                     }
 
                     // If we can we should pass the actual username/password values we used (and found to be invalid)
@@ -142,7 +142,7 @@ namespace GVFS.Common.Git
                         if (!this.credentialStore.TryDeleteCredential(tracer, this.repoUrl, username, password, out string error))
                         {
                             // Deleting credentials is best effort attempt - log failure, but do not fail
-                            tracer.RelatedWarning("Failed to delete credential string: {0}", error);
+                            tracer.RelatedWarning(10070, "Failed to delete credential string: {0}", error);
                         }
                     }
                     else
@@ -153,7 +153,7 @@ namespace GVFS.Common.Git
                         {
                             ["RepoUrl"] = this.repoUrl,
                         });
-                        tracer.RelatedWarning(metadata, "Failed to parse credential string for rejection. Rejecting any credential for this repo URL.");
+                        tracer.RelatedWarning(10071, metadata, "Failed to parse credential string for rejection. Rejecting any credential for this repo URL.");
                         this.credentialStore.TryDeleteCredential(tracer, this.repoUrl, username: null, password: null, error: out string error);
                     }
 
@@ -272,7 +272,7 @@ namespace GVFS.Common.Git
                 {
                     this.IsAnonymous = true;
                     this.MarkInitialized();
-                    tracer.RelatedInfo("{0}: Anonymous access succeeded, config obtained in one request", nameof(this.TryInitializeAndQueryGVFSConfig));
+                    tracer.RelatedInfo(10072, "{0}: Anonymous access succeeded, config obtained in one request", nameof(this.TryInitializeAndQueryGVFSConfig));
                     return true;
                 }
 
@@ -280,7 +280,7 @@ namespace GVFS.Common.Git
                 {
                     this.MarkInitialized();
                     errorMessage = "Unable to query /gvfs/config";
-                    tracer.RelatedWarning("{0}: Config query failed with status {1}", nameof(this.TryInitializeAndQueryGVFSConfig), httpStatus?.ToString() ?? "None");
+                    tracer.RelatedWarning(10073, "{0}: Config query failed with status {1}", nameof(this.TryInitializeAndQueryGVFSConfig), httpStatus?.ToString() ?? "None");
                     return false;
                 }
 
@@ -294,7 +294,7 @@ namespace GVFS.Common.Git
                     // retry later (e.g., when mount proceeds with a cache server
                     // and object downloads need auth).
                     this.MarkInitialized();
-                    tracer.RelatedWarning("{0}: Credential fetch failed: {1}", nameof(this.TryInitializeAndQueryGVFSConfig), errorMessage);
+                    tracer.RelatedWarning(10074, "{0}: Credential fetch failed: {1}", nameof(this.TryInitializeAndQueryGVFSConfig), errorMessage);
                     return false;
                 }
 
@@ -304,7 +304,7 @@ namespace GVFS.Common.Git
                 HttpStatusCode? retryHttpStatus;
                 if (configRequestor.TryQueryGVFSConfig(true, out serverGVFSConfig, out retryHttpStatus, out errorMessage))
                 {
-                    tracer.RelatedInfo("{0}: Config obtained with credentials", nameof(this.TryInitializeAndQueryGVFSConfig));
+                    tracer.RelatedInfo(10075, "{0}: Config obtained with credentials", nameof(this.TryInitializeAndQueryGVFSConfig));
                     return true;
                 }
 
@@ -313,7 +313,7 @@ namespace GVFS.Common.Git
                     isAuthFailure = true;
                 }
 
-                tracer.RelatedWarning("{0}: Config query failed with credentials: {1}", nameof(this.TryInitializeAndQueryGVFSConfig), errorMessage);
+                tracer.RelatedWarning(10076, "{0}: Config query failed with credentials: {1}", nameof(this.TryInitializeAndQueryGVFSConfig), errorMessage);
                 return false;
             }
         }

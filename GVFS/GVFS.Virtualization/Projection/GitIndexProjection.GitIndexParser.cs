@@ -141,7 +141,7 @@ namespace GVFS.Virtualization.Projection
 
                 HashSet<string> filePlaceholders = this.projection.placeholderDatabase.GetAllFilePaths();
 
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10697,
                     EventLevel.Informational,
                     $"{nameof(this.AddMissingModifiedFilesAndRemoveThemFromPlaceholderList)}_FilePlaceholderCount",
                     new EventMetadata
@@ -473,12 +473,12 @@ namespace GVFS.Virtualization.Projection
                     int curTicks = Environment.TickCount;
                     if (curTicks - nextLogTicks > 0)
                     {
-                        tracer.RelatedInfo($"{i}/{entryCount} index entries parsed.");
+                        tracer.RelatedInfo(10698, $"{i}/{entryCount} index entries parsed.");
                         nextLogTicks = curTicks + LoggingTicksThreshold;
                     }
                 }
 
-                tracer.RelatedInfo($"Finished parsing {entryCount} index entries.");
+                tracer.RelatedInfo(10699, $"Finished parsing {entryCount} index entries.");
                 return result;
             }
 

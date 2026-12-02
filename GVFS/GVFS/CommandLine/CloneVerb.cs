@@ -207,7 +207,7 @@ namespace GVFS.CommandLine
                 bool trustPackIndexes = GVFSConstants.GitConfig.TrustPackIndexesDefault;
                 bool hasPrefetchPacks = false;
 
-                using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "GVFSClone"))
+                using (JsonTracer tracer = new JsonTracer(10710, GVFSConstants.GVFSEtwProviderName, "GVFSClone"))
                 {
                     cloneResult = this.TryCreateEnlistment(fullEnlistmentRootPathParameter, normalizedEnlistmentRootPath, out enlistment);
                     if (cloneResult.Success)
@@ -304,7 +304,7 @@ namespace GVFS.CommandLine
 
                     if (!cloneResult.Success)
                     {
-                        tracer.RelatedError(cloneResult.ErrorMessage);
+                        tracer.RelatedError(10711, cloneResult.ErrorMessage);
                     }
                     else
                     {
@@ -531,7 +531,7 @@ namespace GVFS.CommandLine
                 return false;
             }
 
-            tracer.RelatedWarning(
+            tracer.RelatedWarning(10712,
                 new EventMetadata { { "RootAttributesError", error } },
                 "Clone could not prepare root .gitattributes from cached objects. Download the commit pack and retry root attributes.");
             recoveryAttempted = true;
@@ -556,7 +556,7 @@ namespace GVFS.CommandLine
 
             if (optimisticCheckout)
             {
-                tracer.RelatedWarning(
+                tracer.RelatedWarning(10713,
                     new EventMetadata { { "Branch", branch }, { "CheckoutErrors", result.Errors } },
                     "Clone checkout could not read a tree. Download the commit pack and retry checkout.");
             }
@@ -667,7 +667,7 @@ namespace GVFS.CommandLine
 
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("Branch", this.Branch);
-                        tracer.RelatedEvent(EventLevel.Informational, "CloneDefaultRemoteBranch", metadata);
+                        tracer.RelatedEvent(10714, EventLevel.Informational, "CloneDefaultRemoteBranch", metadata);
                     }
                     else
                     {
@@ -675,7 +675,7 @@ namespace GVFS.CommandLine
                         {
                             EventMetadata metadata = new EventMetadata();
                             metadata.Add("Branch", this.Branch);
-                            tracer.RelatedEvent(EventLevel.Warning, "CloneBranchDoesNotExist", metadata);
+                            tracer.RelatedEvent(10715, EventLevel.Warning, "CloneBranchDoesNotExist", metadata);
 
                             string errorMessage = string.Format("Remote branch {0} not found in upstream origin", this.Branch);
                             return new Result(errorMessage);
@@ -686,21 +686,21 @@ namespace GVFS.CommandLine
                     if (!enlistment.TryCreateEnlistmentSubFolders())
                     {
                         string error = "Could not create enlistment directories";
-                        tracer.RelatedError(error);
+                        tracer.RelatedError(10716, error);
                         return new Result(error);
                     }
 
                     if (!GVFSPlatform.Instance.FileSystem.IsFileSystemSupported(enlistment.PrimaryEnlistmentRoot, out string fsError))
                     {
                         string error = $"FileSystem unsupported: {fsError}";
-                        tracer.RelatedError(error);
+                        tracer.RelatedError(10717, error);
                         return new Result(error);
                     }
 
                     string localCacheError;
                     if (!this.TryDetermineLocalCacheAndInitializePaths(tracer, enlistment, serverGVFSConfig, cacheServer, resolvedLocalCacheRoot, out localCacheError))
                     {
-                        tracer.RelatedError(localCacheError);
+                        tracer.RelatedError(10718, localCacheError);
                         return new Result(localCacheError);
                     }
 
@@ -819,7 +819,7 @@ namespace GVFS.CommandLine
             metadata.Add("localCacheRoot", localCacheRoot);
             metadata.Add("localCacheKey", localCacheKey);
             metadata.Add(TracingConstants.MessageKey.InfoMessage, "Initializing cache paths");
-            tracer.RelatedEvent(EventLevel.Informational, "CloneVerb_TryDetermineLocalCacheAndInitializePaths", metadata);
+            tracer.RelatedEvent(10719, EventLevel.Informational, "CloneVerb_TryDetermineLocalCacheAndInitializePaths", metadata);
 
             enlistment.InitializeCachePathsFromKey(localCacheRoot, localCacheKey);
 
@@ -870,7 +870,7 @@ namespace GVFS.CommandLine
             bool usedCachedCommit = optimisticCheckout && gitRepo.CommitAndRootTreeExists(commitId, out _);
             if (usedCachedCommit)
             {
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10720,
                     EventLevel.Informational,
                     "Clone_UseCachedCommit",
                     new EventMetadata { { "CommitId", commitId } },
@@ -954,7 +954,7 @@ namespace GVFS.CommandLine
             string installHooksError;
             if (!HooksInstaller.InstallHooks(context, out installHooksError))
             {
-                tracer.RelatedError(installHooksError);
+                tracer.RelatedError(10721, installHooksError);
                 return new Result(installHooksError);
             }
 
@@ -986,14 +986,14 @@ namespace GVFS.CommandLine
             string checkoutError = GetCheckoutError(forceCheckoutResult, branch, optimisticCheckout);
             if (checkoutError != null)
             {
-                tracer.RelatedError(checkoutError);
+                tracer.RelatedError(10722, checkoutError);
                 return new Result(checkoutError);
             }
 
             progress.StartStage(CloneProgress.Stage.FinalizingRepository);
             if (!RepoMetadata.TryInitialize(tracer, enlistment.DotGVFSRoot, out errorMessage))
             {
-                tracer.RelatedError(errorMessage);
+                tracer.RelatedError(10723, errorMessage);
                 return new Result(errorMessage);
             }
 
@@ -1004,7 +1004,7 @@ namespace GVFS.CommandLine
             }
             catch (Exception e)
             {
-                tracer.RelatedError(e.ToString());
+                tracer.RelatedError(10724, e.ToString());
                 return new Result(e.Message);
             }
             finally
@@ -1024,7 +1024,7 @@ namespace GVFS.CommandLine
                     metadata.Add("Exception", exception.ToString());
                 }
 
-                tracer.RelatedError(metadata, $"{nameof(this.CreateClone)}: TryPrepareFolderForCallbacks failed");
+                tracer.RelatedError(10725, metadata, $"{nameof(this.CreateClone)}: TryPrepareFolderForCallbacks failed");
                 return new Result(prepFileSystemError);
             }
 
@@ -1063,7 +1063,7 @@ git %*
             if (initResult.ExitCodeIsFailure)
             {
                 string error = string.Format("Could not init repo at to {0}: {1}", repoPath, initResult.Errors);
-                tracer.RelatedError(error);
+                tracer.RelatedError(10726, error);
                 return new Result(error);
             }
 
@@ -1074,7 +1074,7 @@ git %*
             catch (IOException e)
             {
                 string error = string.Format("Could not ensure .git directory is owned by current user: {0}", e.Message);
-                tracer.RelatedError(error);
+                tracer.RelatedError(10727, error);
                 return new Result(error);
             }
 
@@ -1082,7 +1082,7 @@ git %*
             if (remoteAddResult.ExitCodeIsFailure)
             {
                 string error = string.Format("Could not add remote to {0}: {1}", repoPath, remoteAddResult.Errors);
-                tracer.RelatedError(error);
+                tracer.RelatedError(10728, error);
                 return new Result(error);
             }
 

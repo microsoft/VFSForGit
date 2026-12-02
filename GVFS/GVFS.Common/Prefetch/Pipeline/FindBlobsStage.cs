@@ -34,7 +34,7 @@ namespace GVFS.Common.Prefetch.Pipeline
             Func<IObjectExistenceChecker> checkerFactory = null)
             : base(maxParallel)
         {
-            this.tracer = tracer.StartActivity(AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
+            this.tracer = tracer.StartActivity(10314, AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
             this.requiredBlobs = requiredBlobs;
             this.enlistment = enlistment;
             this.alreadyFoundBlobIds = new ConcurrentHashSet<string>();

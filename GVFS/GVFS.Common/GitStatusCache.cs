@@ -234,7 +234,7 @@ namespace GVFS.Common
             if (!shouldAllowExternalRequest)
             {
                 this.statistics.RecordBlockedRequest();
-                this.context.Tracer.RelatedWarning("GitStatusCache.IsReadyForExternalAcquireLockRequests: request blocked");
+                this.context.Tracer.RelatedWarning(10150, "GitStatusCache.IsReadyForExternalAcquireLockRequests: request blocked");
             }
 
             return shouldAllowExternalRequest;
@@ -364,7 +364,7 @@ namespace GVFS.Common
                         metadata.Add("Exception", ex.ToString());
                     }
 
-                    this.context.Tracer.RelatedError(metadata, "Unhandled exception encountered on GitStatusCache background thread.");
+                    this.context.Tracer.RelatedError(10151, metadata, "Unhandled exception encountered on GitStatusCache background thread.");
                     Environment.Exit(1);
                 }
             }
@@ -382,7 +382,7 @@ namespace GVFS.Common
 
                 if (cacheState == CacheState.Clean)
                 {
-                    this.context.Tracer.RelatedInfo("GitStatusCache.RebuildStatusCacheIfNeeded: Status Cache up-to-date.");
+                    this.context.Tracer.RelatedInfo(10152, "GitStatusCache.RebuildStatusCacheIfNeeded: Status Cache up-to-date.");
                 }
                 else if (!this.TryDeleteStatusCacheFile())
                 {
@@ -439,7 +439,7 @@ namespace GVFS.Common
                     EventMetadata errorMetadata = new EventMetadata();
                     errorMetadata.Add("Area", EtwArea);
                     errorMetadata.Add("Exception", ex.InnerException?.ToString());
-                    this.context.Tracer.RelatedError(
+                    this.context.Tracer.RelatedError(10153,
                         errorMetadata,
                         $"{nameof(GitStatusCache)}.{nameof(RebuildStatusCacheIfNeeded)}: Unhandled exception in hydration summary task.");
                 }
@@ -456,7 +456,7 @@ namespace GVFS.Common
                     message += string.Format(" Status scan was delayed for: {0:0.##}s.", delayedTime.TotalSeconds);
                 }
 
-                this.context.Tracer.RelatedInfo(message);
+                this.context.Tracer.RelatedInfo(10154, message);
 
                 this.initialDelayTime = DateTime.MinValue;
             }
@@ -515,7 +515,7 @@ namespace GVFS.Common
                     metadata[nameof(hydrationSummary.HydratedFolderCount)] = hydrationSummary.HydratedFolderCount;
                     metadata[nameof(hydrationSummary.HydratedFileCount)] = hydrationSummary.HydratedFileCount;
 
-                    this.context.Tracer.RelatedEvent(
+                    this.context.Tracer.RelatedEvent(10155,
                         EventLevel.Informational,
                         nameof(EnlistmentHydrationSummary),
                         metadata,
@@ -525,14 +525,14 @@ namespace GVFS.Common
                 {
                     circuitBreaker.RecordFailure();
                     metadata["Exception"] = hydrationSummary.Error.ToString();
-                    this.context.Tracer.RelatedWarning(
+                    this.context.Tracer.RelatedWarning(10156,
                         metadata,
                         $"{nameof(GitStatusCache)}{nameof(RebuildStatusCacheIfNeeded)}: hydration summary could not be calculated.",
                         Keywords.None);
                 }
                 else
                 {
-                    this.context.Tracer.RelatedInfo(
+                    this.context.Tracer.RelatedInfo(10157,
                         $"{nameof(GitStatusCache)}{nameof(RebuildStatusCacheIfNeeded)}: hydration summary outcome: {diagnostics.Outcome}.");
                 }
             }
@@ -544,8 +544,8 @@ namespace GVFS.Common
                 metadata.Add("Area", EtwArea);
                 metadata.Add("ExceptionType", ex.GetType().FullName);
                 metadata.Add("ExceptionHResult", ex.HResult);
-                this.context.Tracer.RelatedWarning(new EventMetadata { ["Exception"] = ex.ToString() }, "Hydration cache update failed.", Keywords.None);
-                this.context.Tracer.RelatedWarning(
+                this.context.Tracer.RelatedWarning(10158, new EventMetadata { ["Exception"] = ex.ToString() }, "Hydration cache update failed.", Keywords.None);
+                this.context.Tracer.RelatedWarning(10159,
                     metadata,
                     $"{nameof(GitStatusCache)}{nameof(RebuildStatusCacheIfNeeded)}: Exception trying to update hydration summary cache.",
                     Keywords.Telemetry);
@@ -608,7 +608,7 @@ namespace GVFS.Common
                 metadata.Add("Area", EtwArea);
                 metadata.Add("Exception", ex.ToString());
 
-                this.context.Tracer.RelatedWarning(
+                this.context.Tracer.RelatedWarning(10160,
                     metadata,
                     string.Format("GitStatusCache is unable to create git status cache folder at {0}.", this.context.Enlistment.GitStatusCacheFolder));
                 return false;
@@ -677,7 +677,7 @@ namespace GVFS.Common
                         metadata.Add("Area", EtwArea);
                         metadata.Add("Exception", ex.ToString());
 
-                        this.context.Tracer.RelatedError(
+                        this.context.Tracer.RelatedError(10161,
                             metadata,
                             string.Format("GitStatusCache is unable to delete temporary status cache file at {0}.", tmpStatusFilePath));
                     }
@@ -686,7 +686,7 @@ namespace GVFS.Common
             else
             {
                 this.statistics.RecordBackgroundStatusScanError();
-                this.context.Tracer.RelatedInfo("GitStatusCache.TryRebuildStatusCache: Error generating status: {0}", statusResult.Errors);
+                this.context.Tracer.RelatedInfo(10162, "GitStatusCache.TryRebuildStatusCache: Error generating status: {0}", statusResult.Errors);
             }
 
             return rebuildSucceeded;
@@ -717,7 +717,7 @@ namespace GVFS.Common
                 metadata.Add("Area", EtwArea);
                 metadata.Add("Exception", ex.ToString());
 
-                this.context.Tracer.RelatedWarning(
+                this.context.Tracer.RelatedWarning(10163,
                     metadata,
                     string.Format("GitStatusCache encountered exception attempting to delete cache file at {0}.", this.serializedGitStatusFilePath),
                     Keywords.Telemetry);
@@ -751,7 +751,7 @@ namespace GVFS.Common
                 metadata.Add("Area", EtwArea);
                 metadata.Add("Exception", ex.ToString());
 
-                this.context.Tracer.RelatedError(
+                this.context.Tracer.RelatedError(10164,
                     metadata,
                     string.Format("GitStatusCache encountered exception attempting to update status cache file at {0} with {1}.", this.serializedGitStatusFilePath, tmpStatusFilePath));
             }

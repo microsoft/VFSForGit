@@ -128,7 +128,7 @@ namespace GVFS.Platform.Windows
                 && !WindowsPlatform.IsElevatedImplementation()
                 && IsServiceRunning(tracer))
             {
-                tracer.RelatedInfo($"{nameof(TryAttachToVolume)}: FilterAttach returned ACCESS_DENIED to an unelevated caller, but ProjFS service is running. Proceeding.");
+                tracer.RelatedInfo(10436, $"{nameof(TryAttachToVolume)}: FilterAttach returned ACCESS_DENIED to an unelevated caller, but ProjFS service is running. Proceeding.");
                 errorMessage = null;
                 return true;
             }
@@ -150,7 +150,7 @@ namespace GVFS.Platform.Windows
                     EventMetadata metadata = CreateEventMetadata();
                     metadata.Add("Exception", e.Message);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(IsServiceRunning)}: InvalidOperationException: {ServiceName} service was not found");
-                    tracer.RelatedEvent(EventLevel.Informational, $"{nameof(IsServiceRunning)}_ServiceNotFound", metadata);
+                    tracer.RelatedEvent(10437, EventLevel.Informational, $"{nameof(IsServiceRunning)}_ServiceNotFound", metadata);
                 }
 
                 return false;
@@ -182,7 +182,7 @@ namespace GVFS.Platform.Windows
                     EventMetadata metadata = CreateEventMetadata();
                     metadata.Add("Exception", e.Message);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(IsServiceRunningAndInstalled)}: InvalidOperationException: {ServiceName} service was not found");
-                    tracer.RelatedEvent(EventLevel.Informational, $"{nameof(IsServiceRunningAndInstalled)}_ServiceNotFound", metadata);
+                    tracer.RelatedEvent(10438, EventLevel.Informational, $"{nameof(IsServiceRunningAndInstalled)}_ServiceNotFound", metadata);
                 }
 
                 return false;
@@ -206,7 +206,7 @@ namespace GVFS.Platform.Windows
                     if (TryGetDisabledStartTypeError(controller.StartType, out error))
                     {
                         failureReason = ServiceStartFailureReason.ServiceDisabled;
-                        tracer.RelatedError($"{nameof(TryStartService)}: {error}");
+                        tracer.RelatedError(10439, $"{nameof(TryStartService)}: {error}");
                         return false;
                     }
 
@@ -221,7 +221,7 @@ namespace GVFS.Platform.Windows
                 error = GetStartFailureMessage(failureReason);
                 EventMetadata metadata = CreateEventMetadata(e);
                 metadata.Add(nameof(failureReason), failureReason.ToString());
-                tracer.RelatedError(metadata, $"{nameof(TryStartService)}: {error}");
+                tracer.RelatedError(10440, metadata, $"{nameof(TryStartService)}: {error}");
             }
 
             return false;
@@ -286,20 +286,20 @@ namespace GVFS.Platform.Windows
 
                 if (startValue == null)
                 {
-                    tracer.RelatedError($"{nameof(IsAutoLoggerEnabled)}: Failed to find current Start value setting");
+                    tracer.RelatedError(10441, $"{nameof(IsAutoLoggerEnabled)}: Failed to find current Start value setting");
                     return false;
                 }
             }
             catch (UnauthorizedAccessException e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                tracer.RelatedError(metadata, $"{nameof(IsAutoLoggerEnabled)}: UnauthorizedAccessException caught while trying to determine if auto-logger is enabled");
+                tracer.RelatedError(10442, metadata, $"{nameof(IsAutoLoggerEnabled)}: UnauthorizedAccessException caught while trying to determine if auto-logger is enabled");
                 return false;
             }
             catch (SecurityException e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                tracer.RelatedError(metadata, $"{nameof(IsAutoLoggerEnabled)}: SecurityException caught while trying to determine if auto-logger is enabled");
+                tracer.RelatedError(10443, metadata, $"{nameof(IsAutoLoggerEnabled)}: SecurityException caught while trying to determine if auto-logger is enabled");
                 return false;
             }
 
@@ -311,7 +311,7 @@ namespace GVFS.Platform.Windows
             {
                 EventMetadata metadata = CreateEventMetadata(e);
                 metadata.Add(nameof(startValue), startValue);
-                tracer.RelatedError(metadata, $"{nameof(IsAutoLoggerEnabled)}: Exception caught while trying to determine if auto-logger is enabled");
+                tracer.RelatedError(10444, metadata, $"{nameof(IsAutoLoggerEnabled)}: Exception caught while trying to determine if auto-logger is enabled");
                 return false;
             }
         }
@@ -331,15 +331,15 @@ namespace GVFS.Platform.Windows
             catch (UnauthorizedAccessException e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                tracer.RelatedError(metadata, $"{nameof(TryEnableAutoLogger)}: UnauthorizedAccessException caught while trying to enable auto-logger");
+                tracer.RelatedError(10445, metadata, $"{nameof(TryEnableAutoLogger)}: UnauthorizedAccessException caught while trying to enable auto-logger");
             }
             catch (SecurityException e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                tracer.RelatedError(metadata, $"{nameof(TryEnableAutoLogger)}: SecurityException caught while trying to enable auto-logger");
+                tracer.RelatedError(10446, metadata, $"{nameof(TryEnableAutoLogger)}: SecurityException caught while trying to enable auto-logger");
             }
 
-            tracer.RelatedError($"{nameof(TryEnableAutoLogger)}: Failed to find AutoLogger Start value in registry");
+            tracer.RelatedError(10447, $"{nameof(TryEnableAutoLogger)}: Failed to find AutoLogger Start value in registry");
             return false;
         }
 
@@ -356,7 +356,7 @@ namespace GVFS.Platform.Windows
             // (Windows 10 1809 / build 17763+), so this is informational only.
             if (!TryGetWindowsBuildNumber(tracer, out windowsBuildNumber))
             {
-                tracer.RelatedWarning($"{nameof(TryEnableOrInstallDriver)}: Could not determine Windows build number");
+                tracer.RelatedWarning(10448, $"{nameof(TryEnableOrInstallDriver)}: Could not determine Windows build number");
             }
 
             isInboxProjFSFinalAPI = true;
@@ -388,7 +388,7 @@ namespace GVFS.Platform.Windows
                 metadata.Add(TracingConstants.MessageKey.WarningMessage, "Stale app-local ProjectedFSLib.dll found from legacy non-inbox ProjFS install");
             }
 
-            tracer.RelatedEvent(EventLevel.Informational, nameof(IsNativeLibInstalled), metadata);
+            tracer.RelatedEvent(10449, EventLevel.Informational, nameof(IsNativeLibInstalled), metadata);
             return existsInSystem32;
         }
 
@@ -531,12 +531,12 @@ namespace GVFS.Platform.Windows
             try
             {
                 windowsBuildNumber = Common.NativeMethods.GetWindowsBuildNumber();
-                tracer.RelatedInfo($"{nameof(TryGetWindowsBuildNumber)}: Build number = {windowsBuildNumber}");
+                tracer.RelatedInfo(10450, $"{nameof(TryGetWindowsBuildNumber)}: Build number = {windowsBuildNumber}");
                 return true;
             }
             catch (Win32Exception e)
             {
-                tracer.RelatedWarning(CreateEventMetadata(e), $"{nameof(TryGetWindowsBuildNumber)}: Exception while trying to get Windows build number");
+                tracer.RelatedWarning(10451, CreateEventMetadata(e), $"{nameof(TryGetWindowsBuildNumber)}: Exception while trying to get Windows build number");
                 return false;
             }
         }
@@ -553,13 +553,13 @@ namespace GVFS.Platform.Windows
                 case (int)ProjFSInboxStatus.NotInbox:
                     metadata.Add("getOptionalFeatureResult.Output", getOptionalFeatureResult.Output);
                     metadata.Add("getOptionalFeatureResult.Errors", getOptionalFeatureResult.Errors);
-                    tracer.RelatedWarning(metadata, $"{nameof(TryEnableProjFSOptionalFeature)}: {OptionalFeatureName} optional feature is missing");
+                    tracer.RelatedWarning(10452, metadata, $"{nameof(TryEnableProjFSOptionalFeature)}: {OptionalFeatureName} optional feature is missing");
 
                     isProjFSFeatureAvailable = false;
                     break;
 
                 case (int)ProjFSInboxStatus.Enabled:
-                    tracer.RelatedEvent(
+                    tracer.RelatedEvent(10453,
                         EventLevel.Informational,
                         $"{nameof(TryEnableProjFSOptionalFeature)}_ClientProjFSAlreadyEnabled",
                         metadata,
@@ -575,20 +575,20 @@ namespace GVFS.Platform.Windows
                     if (enableOptionalFeatureResult.ExitCode == 0)
                     {
                         metadata.Add(TracingConstants.MessageKey.InfoMessage, "Enabled ProjFS optional feature");
-                        tracer.RelatedEvent(EventLevel.Informational, $"{nameof(TryEnableProjFSOptionalFeature)}_ClientProjFSDisabled", metadata);
+                        tracer.RelatedEvent(10454, EventLevel.Informational, $"{nameof(TryEnableProjFSOptionalFeature)}_ClientProjFSDisabled", metadata);
                         projFSEnabled = true;
                         break;
                     }
 
                     metadata.Add("enableOptionalFeatureResult.ExitCode", enableOptionalFeatureResult.ExitCode);
-                    tracer.RelatedError(metadata, $"{nameof(TryEnableProjFSOptionalFeature)}: Failed to enable optional feature");
+                    tracer.RelatedError(10455, metadata, $"{nameof(TryEnableProjFSOptionalFeature)}: Failed to enable optional feature");
                     break;
 
                 default:
                     metadata.Add("getOptionalFeatureResult.ExitCode", getOptionalFeatureResult.ExitCode);
                     metadata.Add("getOptionalFeatureResult.Output", getOptionalFeatureResult.Output);
                     metadata.Add("getOptionalFeatureResult.Errors", getOptionalFeatureResult.Errors);
-                    tracer.RelatedError(metadata, $"{nameof(TryEnableProjFSOptionalFeature)}: Unexpected result");
+                    tracer.RelatedError(10456, metadata, $"{nameof(TryEnableProjFSOptionalFeature)}: Unexpected result");
                     isProjFSFeatureAvailable = false;
                     break;
             }
@@ -600,7 +600,7 @@ namespace GVFS.Platform.Windows
                     return true;
                 }
 
-                tracer.RelatedError($"{nameof(TryEnableProjFSOptionalFeature)}: {OptionalFeatureName} enabled, but native ProjFS library is not on path");
+                tracer.RelatedError(10457, $"{nameof(TryEnableProjFSOptionalFeature)}: {OptionalFeatureName} enabled, but native ProjFS library is not on path");
             }
 
             return false;

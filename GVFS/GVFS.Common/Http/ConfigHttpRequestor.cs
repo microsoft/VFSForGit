@@ -35,7 +35,7 @@ namespace GVFS.Common.Http
                 metadata.Add("Method", nameof(this.TryQueryGVFSConfig));
                 metadata.Add("Exception", e.ToString());
                 metadata.Add("Url", gvfsConfigEndpointString);
-                this.Tracer.RelatedError(metadata, "UriFormatException when constructing Uri", Keywords.Network);
+                this.Tracer.RelatedError(10193, metadata, "UriFormatException when constructing Uri", Keywords.Network);
 
                 return false;
             }
@@ -92,7 +92,7 @@ namespace GVFS.Common.Http
 
             if (logErrors)
             {
-                this.Tracer.RelatedError(
+                this.Tracer.RelatedError(10194,
                     new EventMetadata
                     {
                         { "Exception", output.Error.ToString() }

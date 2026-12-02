@@ -82,7 +82,7 @@ namespace GVFS.RepairJobs
             }
 
             File.WriteAllText(configPath, string.Empty);
-            this.Tracer.RelatedInfo("Created empty file: " + configPath);
+            this.Tracer.RelatedInfo(10806, "Created empty file: " + configPath);
 
             if (!GVFSVerb.TrySetRequiredGitConfigSettings(this.Enlistment, out string configError))
             {

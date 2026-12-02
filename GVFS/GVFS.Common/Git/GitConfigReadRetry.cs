@@ -160,7 +160,7 @@ namespace GVFS.Common.Git
             metadata.Add("AttemptNumber", failedAttempt);
             metadata.Add("MaxAttempts", maxAttempts);
             metadata.Add("RetryDelayMilliseconds", retryDelay.TotalMilliseconds);
-            tracer.RelatedWarning(
+            tracer.RelatedWarning(10077,
                 metadata,
                 "Transient failure while reading git config. Retrying.",
                 Keywords.Telemetry);
@@ -171,7 +171,7 @@ namespace GVFS.Common.Git
             EventMetadata metadata = new EventMetadata();
             metadata.Add("ConfigName", GetTraceableConfigName(configName));
             metadata.Add("Attempts", attempts);
-            tracer.RelatedWarning(
+            tracer.RelatedWarning(10078,
                 metadata,
                 "Transient failure while reading git config persisted after all attempts.",
                 Keywords.Telemetry);

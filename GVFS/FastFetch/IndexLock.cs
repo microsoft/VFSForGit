@@ -59,7 +59,7 @@ namespace FastFetch
             }
             catch (Exception ex)
             {
-                tracer.RelatedError("Unable to create: {0}: {1}", lockFilePath, ex.Message);
+                tracer.RelatedError(10036, "Unable to create: {0}: {1}", lockFilePath, ex.Message);
                 throw new BlobPrefetcher.FetchException("Could not acquire index.lock.");
             }
         }

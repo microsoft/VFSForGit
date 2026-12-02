@@ -369,7 +369,7 @@ namespace GVFS.Common.Http
 
             try
             {
-                this._tracer.RelatedEvent(
+                this._tracer.RelatedEvent(10208,
                     outcome == TransferOutcome.TimedOut || outcome == TransferOutcome.ReadError
                         ? EventLevel.Warning
                         : EventLevel.Informational,
@@ -408,7 +408,7 @@ namespace GVFS.Common.Http
             const string Warning = "Response body diagnostics failed. Further reports for this response are disabled.";
             try
             {
-                this._tracer?.RelatedWarning(
+                this._tracer?.RelatedWarning(10209,
                     new EventMetadata { { "ResponseId", this.ResponseId }, { "Exception", error.ToString() } },
                     Warning,
                     Keywords.Network | Keywords.Telemetry);

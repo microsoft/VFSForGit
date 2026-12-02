@@ -265,7 +265,7 @@ namespace GVFS.CommandLine
             {
                 // Auth/config query failed, but we have a fallback cache server.
                 // Allow auth to succeed so mount/clone can proceed; config will be null.
-                tracer.RelatedWarning("Config query failed but continuing with fallback cache server: " + error);
+                tracer.RelatedWarning(10736, "Config query failed but continuing with fallback cache server: " + error);
                 serverGVFSConfig = null;
                 errorMessage = null;
                 return true;
@@ -285,7 +285,7 @@ namespace GVFS.CommandLine
                     this.Output.WriteLine(error);
                     if (tracer != null && exitCode != ReturnCode.Success)
                     {
-                        tracer.RelatedError(error);
+                        tracer.RelatedError(10737, error);
                     }
                 }
                 else
@@ -293,7 +293,7 @@ namespace GVFS.CommandLine
                     this.Output.WriteLine(error, args);
                     if (tracer != null && exitCode != ReturnCode.Success)
                     {
-                        tracer.RelatedError(error, args);
+                        tracer.RelatedError(10738, error, args);
                     }
                 }
             }
@@ -629,20 +629,20 @@ You can specify a URL, a name of a configured cache server, or the special names
             metadata.Add(nameof(mountId), mountId);
             metadata.Add("Enlistment", enlistment);
             metadata.Add("PhysicalDiskInfo", GVFSPlatform.Instance.GetPhysicalDiskInfo(enlistment.WorkingDirectoryRoot, sizeStatsOnly: false));
-            tracer.RelatedEvent(EventLevel.Informational, "EnlistmentInfo", metadata, Keywords.Telemetry);
+            tracer.RelatedEvent(10739, EventLevel.Informational, "EnlistmentInfo", metadata, Keywords.Telemetry);
 
             GitProcess.Result configResult = git.SetInLocalConfig(GVFSConstants.GitConfig.EnlistmentId, RepoMetadata.Instance.EnlistmentId, replaceAll: true);
             if (configResult.ExitCodeIsFailure)
             {
                 string error = "Could not update config with enlistment id, error: " + configResult.Errors;
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(10740, error);
             }
 
             configResult = git.SetInLocalConfig(GVFSConstants.GitConfig.MountId, mountId, replaceAll: true);
             if (configResult.ExitCodeIsFailure)
             {
                 string error = "Could not update config with mount id, error: " + configResult.Errors;
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(10741, error);
             }
         }
 
@@ -706,7 +706,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                 {
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Exception", e.ToString());
-                    tracer.RelatedError(metadata, "Failed to determine if file system supports features required by GVFS");
+                    tracer.RelatedError(10742, metadata, "Failed to determine if file system supports features required by GVFS");
                 }
 
                 this.ReportErrorAndExit(tracer, "Error: Failed to determine if file system supports features required by GVFS.");
@@ -762,7 +762,7 @@ You can specify a URL, a name of a configured cache server, or the special names
             errorMessage = null;
             errorIsFatal = false;
 
-            using (ITracer activity = tracer.StartActivity("ValidateGVFSVersion", EventLevel.Informational))
+            using (ITracer activity = tracer.StartActivity(10743, "ValidateGVFSVersion", EventLevel.Informational))
             {
                 if (ProcessHelper.IsDevelopmentVersion())
                 {
@@ -794,7 +794,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                     }
 
                     EventMetadata metadata = new EventMetadata();
-                    tracer.RelatedError(metadata, errorMessage, Keywords.Network);
+                    tracer.RelatedError(10744, metadata, errorMessage, Keywords.Network);
 
                     return false;
                 }
@@ -804,7 +804,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                     if (currentVersion >= versionRange.Min &&
                         (versionRange.Max == null || currentVersion <= versionRange.Max))
                     {
-                        activity.RelatedEvent(
+                        activity.RelatedEvent(10745,
                             EventLevel.Informational,
                             "GVFSVersionValidated",
                             new EventMetadata
@@ -817,7 +817,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                     }
                 }
 
-                activity.RelatedError("GVFS version {0} is not supported", currentVersion);
+                activity.RelatedError(10746, "GVFS version {0} is not supported", currentVersion);
             }
 
             errorMessage = "ERROR: Your GVFS version is no longer supported.  Install the latest and try again.";
@@ -994,13 +994,13 @@ You can specify a URL, a name of a configured cache server, or the special names
                     }
 
                     metadata.Add("ReturnCode", returnCode);
-                    tracer.RelatedEvent(EventLevel.Informational, typeof(TVerb).Name, metadata);
+                    tracer.RelatedEvent(10747, EventLevel.Informational, typeof(TVerb).Name, metadata);
 
                     return returnCode;
                 }
                 catch (Exception e)
                 {
-                    tracer.RelatedError(
+                    tracer.RelatedError(10748,
                         new EventMetadata
                         {
                             { "Verb", typeof(TVerb).Name },
@@ -1077,7 +1077,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                 {
                     try
                     {
-                        tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Local cache root: {enlistment.LocalCacheRoot} missing, recreating it");
+                        tracer.RelatedInfo(10749, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Local cache root: {enlistment.LocalCacheRoot} missing, recreating it");
                         Directory.CreateDirectory(enlistment.LocalCacheRoot);
                     }
                     catch (Exception e)
@@ -1085,7 +1085,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("Exception", e.ToString());
                         metadata.Add("enlistment.LocalCacheRoot", enlistment.LocalCacheRoot);
-                        tracer.RelatedError(metadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create local cache root");
+                        tracer.RelatedError(10750, metadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create local cache root");
 
                         this.ReportErrorAndExit(tracer, "Failed to create local cache: " + enlistment.LocalCacheRoot);
                     }
@@ -1128,19 +1128,19 @@ You can specify a URL, a name of a configured cache server, or the special names
                         {
                             EventMetadata exceptionMetadata = new EventMetadata();
                             exceptionMetadata.Add("Exception", e.ToString());
-                            tracer.RelatedError(exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to validate alternates file");
+                            tracer.RelatedError(10751, exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to validate alternates file");
 
                             this.ReportErrorAndExit(tracer, $"Failed to validate that alternates file includes git objects root: {e.Message}");
                         }
                     }
                     else
                     {
-                        tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Alternates file not found");
+                        tracer.RelatedInfo(10752, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Alternates file not found");
                     }
 
                     if (!gitObjectsRootInAlternates)
                     {
-                        tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({enlistment.GitObjectsRoot}) missing from alternates files, recreating alternates");
+                        tracer.RelatedInfo(10753, $"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({enlistment.GitObjectsRoot}) missing from alternates files, recreating alternates");
                         string error;
                         if (!this.TryCreateAlternatesFile(fileSystem, enlistment, out error))
                         {
@@ -1150,7 +1150,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                 }
                 else
                 {
-                    tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({enlistment.GitObjectsRoot}) missing, determining new root");
+                    tracer.RelatedInfo(10754, $"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({enlistment.GitObjectsRoot}) missing, determining new root");
 
                     if (cacheServer == null)
                     {
@@ -1185,10 +1185,10 @@ You can specify a URL, a name of a configured cache server, or the special names
                     metadata.Add("localCacheRoot", enlistment.LocalCacheRoot);
                     metadata.Add("localCacheKey", localCacheKey);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, "Initializing and persisting updated paths");
-                    tracer.RelatedEvent(EventLevel.Informational, "GVFSVerb_EnsureLocalCacheIsHealthy_InitializePathsFromKey", metadata);
+                    tracer.RelatedEvent(10755, EventLevel.Informational, "GVFSVerb_EnsureLocalCacheIsHealthy_InitializePathsFromKey", metadata);
                     enlistment.InitializeCachePathsFromKey(enlistment.LocalCacheRoot, localCacheKey);
 
-                    tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating GitObjectsRoot ({enlistment.GitObjectsRoot}), GitPackRoot ({enlistment.GitPackRoot}), and BlobSizesRoot ({enlistment.BlobSizesRoot})");
+                    tracer.RelatedInfo(10756, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating GitObjectsRoot ({enlistment.GitObjectsRoot}), GitPackRoot ({enlistment.GitPackRoot}), and BlobSizesRoot ({enlistment.BlobSizesRoot})");
                     try
                     {
                         Directory.CreateDirectory(enlistment.GitObjectsRoot);
@@ -1202,21 +1202,21 @@ You can specify a URL, a name of a configured cache server, or the special names
                         exceptionMetadata.Add("enlistment.GitObjectsRoot", enlistment.GitObjectsRoot);
                         exceptionMetadata.Add("enlistment.GitPackRoot", enlistment.GitPackRoot);
                         exceptionMetadata.Add("enlistment.BlobSizesRoot", enlistment.BlobSizesRoot);
-                        tracer.RelatedError(exceptionMetadata, $"{nameof(this.InitializeLocalCacheAndObjectsPaths)}: Exception while trying to create objects, pack, and sizes folders");
+                        tracer.RelatedError(10757, exceptionMetadata, $"{nameof(this.InitializeLocalCacheAndObjectsPaths)}: Exception while trying to create objects, pack, and sizes folders");
 
                         this.ReportErrorAndExit(tracer, "Failed to create objects, pack, and sizes folders");
                     }
 
-                    tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating new alternates file");
+                    tracer.RelatedInfo(10758, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating new alternates file");
                     if (!this.TryCreateAlternatesFile(fileSystem, enlistment, out error))
                     {
                         this.ReportErrorAndExit(tracer, $"Failed to update alterates file with new objects path: {error}");
                     }
 
-                    tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving git objects root ({enlistment.GitObjectsRoot}) in repo metadata");
+                    tracer.RelatedInfo(10759, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving git objects root ({enlistment.GitObjectsRoot}) in repo metadata");
                     RepoMetadata.Instance.SetGitObjectsRoot(enlistment.GitObjectsRoot);
 
-                    tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving blob sizes root ({enlistment.BlobSizesRoot}) in repo metadata");
+                    tracer.RelatedInfo(10760, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving blob sizes root ({enlistment.BlobSizesRoot}) in repo metadata");
                     RepoMetadata.Instance.SetBlobSizesRoot(enlistment.BlobSizesRoot);
                 }
 
@@ -1225,7 +1225,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                 // for validating GitObjectsRoot will have already taken care of generating a new key and setting a new enlistment.BlobSizesRoot path
                 if (!Directory.Exists(enlistment.BlobSizesRoot))
                 {
-                    tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: BlobSizesRoot ({enlistment.BlobSizesRoot}) not found, re-creating");
+                    tracer.RelatedInfo(10761, $"{nameof(this.EnsureLocalCacheIsHealthy)}: BlobSizesRoot ({enlistment.BlobSizesRoot}) not found, re-creating");
                     try
                     {
                         Directory.CreateDirectory(enlistment.BlobSizesRoot);
@@ -1235,7 +1235,7 @@ You can specify a URL, a name of a configured cache server, or the special names
                         EventMetadata exceptionMetadata = new EventMetadata();
                         exceptionMetadata.Add("Exception", e.ToString());
                         exceptionMetadata.Add("enlistment.BlobSizesRoot", enlistment.BlobSizesRoot);
-                        tracer.RelatedError(exceptionMetadata, $"{nameof(this.InitializeLocalCacheAndObjectsPaths)}: Exception while trying to create blob sizes folder");
+                        tracer.RelatedError(10762, exceptionMetadata, $"{nameof(this.InitializeLocalCacheAndObjectsPaths)}: Exception while trying to create blob sizes folder");
 
                         this.ReportErrorAndExit(tracer, "Failed to create blob sizes folder");
                     }

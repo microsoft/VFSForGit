@@ -35,7 +35,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 Task<string> received = ReadTelemetryAsync(server, deadline.Token);
                 try
                 {
-                    using (JsonTracer tracer = new JsonTracer("test", "health", disableTelemetry: true))
+                    using (JsonTracer tracer = new JsonTracer(10330, "test", "health", disableTelemetry: true))
                     using (StringWriter output = new StringWriter())
                     {
                         tracer.AddEventListener(new TelemetryDaemonEventListener("test", "test-enlistment", "test-mount", pipeName, eventSink: null));
@@ -141,7 +141,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             TelemetryAggregatorTests.TestClock clock = new TelemetryAggregatorTests.TestClock();
             using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
             using (ListenerFailureSink sink = new ListenerFailureSink())
-            using (JsonTracer tracer = new JsonTracer("Microsoft-GVFS-Test", "Root", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10331, "Microsoft-GVFS-Test", "Root", disableTelemetry: true))
             using (MockListener local = new MockListener(EventLevel.Verbose, Keywords.Any))
             using (TelemetryDaemonEventListener remote = new TelemetryDaemonEventListener("Microsoft.Git.GVFS", "synthetic-enlistment", "synthetic-mount", pipeName, sink, clock))
             {
@@ -155,28 +155,28 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     await connection.Connected;
                     Assert.That((await ReadMessage(reader, timeout.Token)).EventName, Is.EqualTo("NetworkError"));
 
-                    using (ITracer child = tracer.StartActivity("Child", EventLevel.Informational))
+                    using (ITracer child = tracer.StartActivity(10332, "Child", EventLevel.Informational))
                     {
                         TraceRejection(child);
                     }
 
-                    tracer.RelatedEvent(EventLevel.Informational, "BeforeDisconnect", null, Keywords.Telemetry);
+                    tracer.RelatedEvent(10333, EventLevel.Informational, "BeforeDisconnect", null, Keywords.Telemetry);
                     Assert.That((await ReadMessage(reader, timeout.Token)).EventName, Is.EqualTo("BeforeDisconnect"));
                 }
 
-                tracer.RelatedEvent(EventLevel.Informational, "DetectBrokenPipe", null, Keywords.Telemetry);
+                tracer.RelatedEvent(10334, EventLevel.Informational, "DetectBrokenPipe", null, Keywords.Telemetry);
                 Assert.That(sink.Failed.Wait(TimeSpan.FromSeconds(5)), Is.True);
 
                 using (NamedPipeServerStream server = CreateServer(pipeName))
                 using (StreamReader reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true))
                 {
                     using PendingPipeConnection connection = new PendingPipeConnection(server, timeout.Token);
-                    tracer.RelatedEvent(EventLevel.Informational, "Reconnected", null, Keywords.Telemetry);
+                    tracer.RelatedEvent(10335, EventLevel.Informational, "Reconnected", null, Keywords.Telemetry);
                     await connection.Connected;
                     Assert.That((await ReadMessage(reader, timeout.Token)).EventName, Is.EqualTo("Reconnected"));
                     TraceRejection(tracer);
                     clock.Advance(TimeSpan.FromSeconds(60));
-                    tracer.RelatedEvent(EventLevel.Informational, "Flush", null, Keywords.Telemetry);
+                    tracer.RelatedEvent(10336, EventLevel.Informational, "Flush", null, Keywords.Telemetry);
                     TelemetryDaemonEventListener.PipeMessage summary = await ReadMessage(reader, timeout.Token);
                     Assert.That(summary.EventName, Is.EqualTo("TelemetrySummary"));
                     Assert.That(summary.Payload.EnlistmentId, Is.EqualTo("synthetic-enlistment"));
@@ -202,7 +202,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
             using (NamedPipeServerStream server = CreateServer(pipeName))
             using (StreamReader reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true))
-            using (JsonTracer tracer = new JsonTracer("Microsoft-GVFS-Test", "Root", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10337, "Microsoft-GVFS-Test", "Root", disableTelemetry: true))
             using (TelemetryDaemonEventListener remote = new TelemetryDaemonEventListener("Microsoft.Git.GVFS", "synthetic-enlistment", "synthetic-mount", pipeName, null))
             {
                 tracer.AddEventListener(remote);
@@ -211,11 +211,12 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 {
                     EventMetadata metadata = new EventMetadata { { "result", "0xC0000467" } };
                     metadata.SetTelemetryAggregation("StartDirectoryEnumerationAsyncHandler", TelemetryFailureCategory.SizesUnavailable, "Failed");
-                    tracer.RelatedError(metadata, "Synthetic size unavailable");
+                    tracer.RelatedError(10338, metadata, "Synthetic size unavailable");
                 }
 
                 await connection.Connected;
                 TelemetryDaemonEventListener.PipeMessage sample = await ReadMessage(reader, timeout.Token);
+                Assert.That(sample.TracepointId, Is.EqualTo(10338));
                 using (JsonDocument payload = JsonDocument.Parse(sample.Payload.Json))
                 {
                     Assert.That(payload.RootElement.GetProperty("result").GetString(), Is.EqualTo("0xC0000467"));
@@ -230,8 +231,10 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 {
                     TelemetryDaemonEventListener.PipeMessage summary = await ReadMessage(reader, timeout.Token);
                     Assert.That(summary.EventName, Is.EqualTo("TelemetrySummary"));
+                    Assert.That(summary.TracepointId, Is.EqualTo(sample.TracepointId));
                     using (JsonDocument payload = JsonDocument.Parse(summary.Payload.Json))
                     {
+                        Assert.That(payload.RootElement.GetProperty("OriginalTracepointId").GetInt32(), Is.EqualTo(sample.TracepointId));
                         Assert.That(payload.RootElement.GetProperty("ObservedCount").GetInt64(), Is.EqualTo(2));
                         Assert.That(payload.RootElement.GetProperty("SampleCount").GetInt64(), Is.EqualTo(1));
                         Assert.That(payload.RootElement.GetProperty("SuppressedCount").GetInt64(), Is.EqualTo(1));
@@ -258,7 +261,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
             using (NamedPipeServerStream server = CreateServer(pipeName))
             using (StreamReader reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true))
-            using (JsonTracer tracer = new JsonTracer("Microsoft-GVFS-Test", "Root", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10339, "Microsoft-GVFS-Test", "Root", disableTelemetry: true))
             using (TelemetryDaemonEventListener remote = new TelemetryDaemonEventListener("Microsoft.Git.GVFS", "synthetic-enlistment", "synthetic-mount", pipeName, null, clock))
             {
                 tracer.AddEventListener(remote);
@@ -272,7 +275,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 TraceRejection(tracer);
                 tracer.SetGitCommandSessionId("session-C");
                 clock.Advance(TimeSpan.FromSeconds(60));
-                tracer.RelatedEvent(EventLevel.Informational, "HealthyEvent", null, Keywords.Telemetry);
+                tracer.RelatedEvent(10340, EventLevel.Informational, "HealthyEvent", null, Keywords.Telemetry);
                 string summaryJson = await reader.ReadLineAsync(timeout.Token);
                 using (JsonDocument envelope = JsonDocument.Parse(summaryJson))
                 {
@@ -307,7 +310,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
                 using (NamedPipeServerStream server = CreateServer(pipeName))
                 using (StreamReader reader = new StreamReader(server, Encoding.UTF8, false, 1024, leaveOpen: true))
-                using (JsonTracer tracer = new JsonTracer("Microsoft-GVFS-Test", "Root", disableTelemetry: true))
+                using (JsonTracer tracer = new JsonTracer(10341, "Microsoft-GVFS-Test", "Root", disableTelemetry: true))
                 using (TelemetryDaemonEventListener remote = new TelemetryDaemonEventListener("Microsoft.Git.GVFS", "synthetic-enlistment", "synthetic-mount", pipeName, null, clock))
                 {
                     tracer.AddEventListener(remote);
@@ -350,11 +353,11 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         clock.Advance(TimeSpan.FromSeconds(1));
                         return new RetryWrapper<bool>.CallbackResult(true);
                     });
-                    tracer.RelatedEvent(EventLevel.Informational, "RepeatedTransitionsComplete", null, Keywords.Telemetry);
+                    tracer.RelatedEvent(10342, EventLevel.Informational, "RepeatedTransitionsComplete", null, Keywords.Telemetry);
                     Assert.That((await ReadMessage(reader, timeout.Token)).EventName, Is.EqualTo("RepeatedTransitionsComplete"));
 
                     clock.Advance(TimeSpan.FromSeconds(60));
-                    tracer.RelatedEvent(EventLevel.Informational, "Flush", null, Keywords.Telemetry);
+                    tracer.RelatedEvent(10343, EventLevel.Informational, "Flush", null, Keywords.Telemetry);
                     for (int i = 0; i < states.Length; ++i)
                     {
                         TelemetryDaemonEventListener.PipeMessage summary = await ReadMessage(reader, timeout.Token);
@@ -430,7 +433,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         {
             EventMetadata metadata = new EventMetadata();
             metadata.SetTelemetryAggregation("Download", TelemetryFailureCategory.CircuitBreakerOpen, "Rejected");
-            tracer.RelatedError(metadata, "Local rejection", Keywords.Network);
+            tracer.RelatedError(10344, metadata, "Local rejection", Keywords.Network);
         }
 
         private sealed class ListenerFailureSink : IEventListenerEventSink, IDisposable

@@ -96,7 +96,7 @@ namespace GVFS.Common
             }
             finally
             {
-                this.tracer.RelatedEvent(eventLevel, "TryAcquireLockExternal", metadata);
+                this.tracer.RelatedEvent(10179, eventLevel, "TryAcquireLockExternal", metadata);
             }
         }
 
@@ -136,7 +136,7 @@ namespace GVFS.Common
             }
             finally
             {
-                this.tracer.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", metadata);
+                this.tracer.RelatedEvent(10180, EventLevel.Verbose, "TryAcquireLockInternal", metadata);
             }
         }
 
@@ -149,7 +149,7 @@ namespace GVFS.Common
                     throw new InvalidOperationException("Cannot release lock that is not held by GVFS");
                 }
 
-                this.tracer.RelatedEvent(EventLevel.Verbose, nameof(this.ReleaseLockHeldByGVFS), new EventMetadata());
+                this.tracer.RelatedEvent(10181, EventLevel.Verbose, nameof(this.ReleaseLockHeldByGVFS), new EventMetadata());
                 this.currentLockHolder.Release();
             }
         }
@@ -269,7 +269,7 @@ namespace GVFS.Common
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("CurrentLockHolder", existingExternalHolder.ToString());
                     metadata.Add("Reason", terminationReason);
-                    this.tracer.RelatedEvent(EventLevel.Verbose, "ExternalHolderLivenessIndeterminate", metadata);
+                    this.tracer.RelatedEvent(10182, EventLevel.Verbose, "ExternalHolderLivenessIndeterminate", metadata);
                 }
 
                 return existingExternalHolder == null &&
@@ -319,7 +319,7 @@ namespace GVFS.Common
                 }
                 finally
                 {
-                    this.tracer.RelatedEvent(EventLevel.Informational, eventName, metadata, Keywords.Telemetry);
+                    this.tracer.RelatedEvent(10183, EventLevel.Informational, eventName, metadata, Keywords.Telemetry);
                 }
             }
         }

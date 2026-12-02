@@ -238,7 +238,7 @@ namespace GVFS.Platform.Windows
                     EventMetadata metadataData = new EventMetadata();
                     metadataData.Add("Exception", e.ToString());
                     metadataData.Add(nameof(directoryPath), directoryPath);
-                    tracer.RelatedError(metadataData, $"{nameof(this.TryCreateDirectoryAccessibleByAuthUsers)}: Failed to create and configure directory");
+                    tracer.RelatedError(10462, metadataData, $"{nameof(this.TryCreateDirectoryAccessibleByAuthUsers)}: Failed to create and configure directory");
                 }
 
                 error = e.Message;
@@ -309,7 +309,7 @@ namespace GVFS.Platform.Windows
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Exception", e.ToString());
-                tracer.RelatedError(metadata, $"{nameof(this.TryCreateOrUpdateDirectoryToAdminModifyPermissions)}: Exception while creating/configuring directory");
+                tracer.RelatedError(10463, metadata, $"{nameof(this.TryCreateOrUpdateDirectoryToAdminModifyPermissions)}: Exception while creating/configuring directory");
 
                 error = e.Message;
                 return false;

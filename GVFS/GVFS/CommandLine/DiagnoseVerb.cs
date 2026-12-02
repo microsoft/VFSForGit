@@ -271,7 +271,7 @@ namespace GVFS.CommandLine
 
             try
             {
-                using (ITracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "DiagnoseVerb"))
+                using (ITracer tracer = new JsonTracer(10735, GVFSConstants.GVFSEtwProviderName, "DiagnoseVerb"))
                 {
                     string error;
                     if (RepoMetadata.TryInitialize(tracer, enlistment.DotGVFSRoot, out error))

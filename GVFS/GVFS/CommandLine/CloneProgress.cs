@@ -85,7 +85,7 @@ namespace GVFS.CommandLine
 
         private void TraceStage(string state)
         {
-            this.tracer.RelatedEvent(
+            this.tracer.RelatedEvent(10709,
                 EventLevel.Informational,
                 "CloneStage",
                 new EventMetadata

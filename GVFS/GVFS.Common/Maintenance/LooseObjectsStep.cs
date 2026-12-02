@@ -76,7 +76,7 @@ namespace GVFS.Common.Maintenance
                         {
                             if (!this.TryGetLooseObjectId(directoryName, filePath, out string objectId))
                             {
-                                this.Context.Tracer.RelatedWarning($"Invalid ObjectId {objectId} using directory {directoryName} and path {filePath}");
+                                this.Context.Tracer.RelatedWarning(10237, $"Invalid ObjectId {objectId} using directory {directoryName} and path {filePath}");
                                 continue;
                             }
 
@@ -193,7 +193,7 @@ namespace GVFS.Common.Maintenance
 
         protected override void PerformMaintenance()
         {
-            using (ITracer activity = this.Context.Tracer.StartActivity(this.Area, EventLevel.Informational, Keywords.Telemetry, metadata: null))
+            using (ITracer activity = this.Context.Tracer.StartActivity(10238, this.Area, EventLevel.Informational, Keywords.Telemetry, metadata: null))
             {
                 try
                 {
@@ -202,14 +202,14 @@ namespace GVFS.Common.Maintenance
                     {
                         if (!this.EnoughTimeBetweenRuns())
                         {
-                            activity.RelatedWarning($"Skipping {nameof(LooseObjectsStep)} due to not enough time between runs");
+                            activity.RelatedWarning(10239, $"Skipping {nameof(LooseObjectsStep)} due to not enough time between runs");
                             return;
                         }
 
                         IEnumerable<int> processIds = this.GitProcessChecker.GetRunningGitProcessIds();
                         if (processIds.Any())
                         {
-                            activity.RelatedWarning($"Skipping {nameof(LooseObjectsStep)} due to git pids {string.Join(",", processIds)}", Keywords.Telemetry);
+                            activity.RelatedWarning(10240, $"Skipping {nameof(LooseObjectsStep)} due to git pids {string.Join(",", processIds)}", Keywords.Telemetry);
                             return;
                         }
                     }
@@ -246,12 +246,12 @@ namespace GVFS.Common.Maintenance
                         this.ClearCorruptLooseObjects(metadata);
                     }
 
-                    activity.RelatedEvent(EventLevel.Informational, $"{this.Area}_{nameof(this.PerformMaintenance)}", metadata, Keywords.Telemetry);
+                    activity.RelatedEvent(10241, EventLevel.Informational, $"{this.Area}_{nameof(this.PerformMaintenance)}", metadata, Keywords.Telemetry);
                     this.SaveLastRunTimeToFile();
                 }
                 catch (Exception e)
                 {
-                    activity.RelatedWarning(this.CreateEventMetadata(e), "Failed to run LooseObjectsStep", Keywords.Telemetry);
+                    activity.RelatedWarning(10242, this.CreateEventMetadata(e), "Failed to run LooseObjectsStep", Keywords.Telemetry);
                 }
             }
         }

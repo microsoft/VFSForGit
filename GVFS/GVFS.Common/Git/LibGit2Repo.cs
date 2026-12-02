@@ -102,7 +102,7 @@ namespace GVFS.Common.Git
             if (openResult != Native.ResultCode.Success)
             {
                 string message = "Couldn't open repo at " + repoPath + ": " + reason;
-                tracer.RelatedWarning(message);
+                tracer.RelatedWarning(10139, message);
 
                 if (!reason.EndsWith(" is not owned by current user")
                     || !CheckSafeDirectoryConfigForCaseSensitivityIssue(tracer, repoPath, out repoHandle))
@@ -625,7 +625,7 @@ namespace GVFS.Common.Git
             }
             catch (Exception e)
             {
-                this.Tracer.RelatedWarning($"Failed to read {key} config, using default: {e.Message}");
+                this.Tracer.RelatedWarning(10140, $"Failed to read {key} config, using default: {e.Message}");
                 return defaultValue;
             }
         }
@@ -683,7 +683,7 @@ namespace GVFS.Common.Git
             }
             catch (Exception e)
             {
-                tracer.RelatedWarning($"Failed to read {key} config, using default: {e.Message}");
+                tracer.RelatedWarning(10141, $"Failed to read {key} config, using default: {e.Message}");
                 return defaultValue;
             }
         }
@@ -703,11 +703,11 @@ namespace GVFS.Common.Git
                     return value ?? defaultValue;
                 }
 
-                tracer.RelatedWarning($"Failed to read {key} config, using default: {error}");
+                tracer.RelatedWarning(10142, $"Failed to read {key} config, using default: {error}");
             }
             catch (Exception e)
             {
-                tracer.RelatedWarning($"Failed to read {key} config, using default: {e}");
+                tracer.RelatedWarning(10143, $"Failed to read {key} config, using default: {e}");
             }
 
             return defaultValue;

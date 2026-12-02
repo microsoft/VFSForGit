@@ -140,7 +140,7 @@ namespace GVFS.Mount
             JsonTracer tracer = this.CreateTracer(enlistment, enlistmentId, mountId, verbosity, keywords);
             if (primaryEnlistmentIdError != null)
             {
-                tracer.RelatedWarning(
+                tracer.RelatedWarning(10417,
                     new EventMetadata { { "Error", primaryEnlistmentIdError } },
                     "Could not read the primary enlistment ID",
                     Keywords.Telemetry);
@@ -179,7 +179,7 @@ namespace GVFS.Mount
                 GitStatusCacheConfig gitStatusCacheConfig;
                 if (!GitStatusCacheConfig.TryLoadFromGitConfig(tracer, enlistment, out gitStatusCacheConfig, out error))
                 {
-                    tracer.RelatedWarning("Failed to determine GVFS status cache backoff time: " + error);
+                    tracer.RelatedWarning(10418, "Failed to determine GVFS status cache backoff time: " + error);
                     gitStatusCacheConfig = GitStatusCacheConfig.DefaultConfig;
                 }
 
@@ -202,7 +202,7 @@ namespace GVFS.Mount
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Exception", ex.ToString());
-                tracer.RelatedError(metadata, "Mount failed unexpectedly");
+                tracer.RelatedError(10419, metadata, "Mount failed unexpectedly");
                 this.ReportErrorAndExit("Mount failed unexpectedly: {0}", ex.Message);
             }
         }
@@ -214,12 +214,12 @@ namespace GVFS.Mount
             EventMetadata metadata = new EventMetadata();
             metadata.Add("Exception", exception.ToString());
             metadata.Add("IsTerminating", e.IsTerminating);
-            tracer.RelatedError(metadata, "UnhandledGVFSExceptionHandler caught unhandled exception");
+            tracer.RelatedError(10420, metadata, "UnhandledGVFSExceptionHandler caught unhandled exception");
         }
 
         private JsonTracer CreateTracer(GVFSEnlistment enlistment, string enlistmentId, string mountId, EventLevel verbosity, Keywords keywords)
         {
-            JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "GVFSMount", enlistmentId, mountId);
+            JsonTracer tracer = new JsonTracer(10421, GVFSConstants.GVFSEtwProviderName, "GVFSMount", enlistmentId, mountId);
             tracer.AddLogFileEventListener(
                 GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountProcess),
                 verbosity,
@@ -278,7 +278,7 @@ namespace GVFS.Mount
         {
             if (tracer != null)
             {
-                tracer.RelatedError(error, args);
+                tracer.RelatedError(10422, error, args);
             }
 
             if (error != null)

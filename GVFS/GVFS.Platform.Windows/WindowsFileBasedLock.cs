@@ -69,7 +69,7 @@ namespace GVFS.Platform.Windows
                 if (e.HResult != HResultErrorFileExists && e.HResult != HResultErrorSharingViolation)
                 {
                     EventMetadata metadata = this.CreateLockMetadata(e);
-                    this.Tracer.RelatedWarning(metadata, $"{nameof(this.TryAcquireLock)}: IOException caught while trying to acquire lock");
+                    this.Tracer.RelatedWarning(10458, metadata, $"{nameof(this.TryAcquireLock)}: IOException caught while trying to acquire lock");
                 }
 
                 lockException = e;
@@ -79,7 +79,7 @@ namespace GVFS.Platform.Windows
             catch (UnauthorizedAccessException e)
             {
                 EventMetadata metadata = this.CreateLockMetadata(e);
-                this.Tracer.RelatedWarning(metadata, $"{nameof(this.TryAcquireLock)}: UnauthorizedAccessException caught while trying to acquire lock");
+                this.Tracer.RelatedWarning(10459, metadata, $"{nameof(this.TryAcquireLock)}: UnauthorizedAccessException caught while trying to acquire lock");
 
                 lockException = e;
                 this.DisposeStream();
@@ -88,7 +88,7 @@ namespace GVFS.Platform.Windows
             catch (Win32Exception e)
             {
                 EventMetadata metadata = this.CreateLockMetadata(e);
-                this.Tracer.RelatedWarning(metadata, $"{nameof(this.TryAcquireLock)}: Win32Exception caught while trying to acquire lock");
+                this.Tracer.RelatedWarning(10460, metadata, $"{nameof(this.TryAcquireLock)}: Win32Exception caught while trying to acquire lock");
 
                 lockException = e;
                 this.DisposeStream();
@@ -97,7 +97,7 @@ namespace GVFS.Platform.Windows
             catch (Exception e)
             {
                 EventMetadata metadata = this.CreateLockMetadata(e);
-                this.Tracer.RelatedError(metadata, $"{nameof(this.TryAcquireLock)}: Unhandled exception caught while trying to acquire lock");
+                this.Tracer.RelatedError(10461, metadata, $"{nameof(this.TryAcquireLock)}: Unhandled exception caught while trying to acquire lock");
 
                 this.DisposeStream();
                 throw;

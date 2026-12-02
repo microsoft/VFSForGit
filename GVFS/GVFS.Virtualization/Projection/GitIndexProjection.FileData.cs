@@ -82,7 +82,7 @@ namespace GVFS.Virtualization.Projection
                     EventMetadata metadata = CreateEventMetadata(e);
                     missingSha = this.ConvertShaToString();
                     metadata.Add(nameof(missingSha), missingSha);
-                    tracer.RelatedWarning(metadata, $"{nameof(this.TryPopulateSizeLocally)}: Exception while trying to get file size", Keywords.Telemetry);
+                    tracer.RelatedWarning(10695, metadata, $"{nameof(this.TryPopulateSizeLocally)}: Exception while trying to get file size", Keywords.Telemetry);
                 }
 
                 if (missingSha == null)

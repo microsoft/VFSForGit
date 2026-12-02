@@ -238,7 +238,7 @@ namespace GVFS.UnitTests.Common
         public void CalculationEmitsCountsAndFinalValidity(int fileCount, int folderCount, string validationFailures)
         {
             this.AddIndex(fileCount);
-            using (JsonTracer tracer = new JsonTracer("test", "test", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10599, "test", "test", disableTelemetry: true))
             {
                 RecordingListener listener = new RecordingListener(Keywords.Telemetry);
                 tracer.AddEventListener(listener);
@@ -275,7 +275,7 @@ namespace GVFS.UnitTests.Common
         public void FailureRetainsEarlierAndPartialCounts(HydrationSummaryPhase phase)
         {
             this.AddIndex(100);
-            using (JsonTracer tracer = new JsonTracer("test", "test", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10600, "test", "test", disableTelemetry: true))
             {
                 RecordingListener telemetry = new RecordingListener(Keywords.Telemetry);
                 RecordingListener local = new RecordingListener(Keywords.Any);
@@ -473,7 +473,7 @@ namespace GVFS.UnitTests.Common
         {
             this.AddIndex(100);
             using (CancellationTokenSource cts = new CancellationTokenSource())
-            using (JsonTracer tracer = new JsonTracer("test", "test", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10601, "test", "test", disableTelemetry: true))
             {
                 RecordingListener listener = new RecordingListener(Keywords.Telemetry);
                 tracer.AddEventListener(listener);

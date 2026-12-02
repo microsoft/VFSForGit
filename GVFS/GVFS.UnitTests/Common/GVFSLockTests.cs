@@ -239,8 +239,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireAndReleaseLockForExternalRequestor()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -254,7 +254,7 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByExternalProcess_WhenNoLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             GVFSLock gvfsLock = new GVFSLock(mockTracer.Object);
             this.ValidateLockIsFree(gvfsLock);
             gvfsLock.ReleaseLockHeldByExternalProcess(DefaultLockData.PID).ShouldBeFalse();
@@ -266,8 +266,8 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByExternalProcess_DifferentPID()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
             gvfsLock.ReleaseLockHeldByExternalProcess(4321).ShouldBeFalse();
@@ -279,8 +279,8 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByExternalProcess_WhenGVFSHasLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             GVFSLock gvfsLock = this.AcquireGVFSLock(mockTracer.Object);
 
             gvfsLock.ReleaseLockHeldByExternalProcess(DefaultLockData.PID).ShouldBeFalse();
@@ -304,7 +304,7 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByGVFS_WhenExternalHasLockShouldThrow()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -316,8 +316,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForGVFS()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "ReleaseLockHeldByGVFS", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "ReleaseLockHeldByGVFS", It.IsAny<EventMetadata>()));
             GVFSLock gvfsLock = this.AcquireGVFSLock(mockTracer.Object);
 
             // Should be able to call again when GVFS has the lock
@@ -333,8 +333,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForGVFS_WhenExternalLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -347,8 +347,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenGVFSLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             GVFSLock gvfsLock = this.AcquireGVFSLock(mockTracer.Object);
 
             NamedPipeMessages.LockData existingExternalHolder;
@@ -362,8 +362,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenExternalLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -380,8 +380,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenExternalHolderTerminated()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
@@ -406,8 +406,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderPidRecycled()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
@@ -448,8 +448,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderStartTimeMatches()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
             mockPlatform.ActiveProcesses.Add(DefaultLockData.PID);
@@ -482,8 +482,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderProcessNotFound()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
@@ -522,8 +522,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderInaccessible()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
@@ -562,9 +562,9 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderIndeterminateKeepsLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "ExternalHolderLivenessIndeterminate", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "ExternalHolderLivenessIndeterminate", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
             mockPlatform.ActiveProcesses.Add(DefaultLockData.PID);

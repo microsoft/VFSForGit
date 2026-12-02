@@ -260,7 +260,7 @@ namespace GVFS.Platform.Windows
 
         private static void TraceFailure(ITracer tracer, int error)
         {
-            tracer.RelatedWarning(
+            tracer.RelatedWarning(10435,
                 new EventMetadata { { "NativeErrorCode", error } },
                 "Cannot determine placeholder request ancestry; retaining the Git-lock rejection policy");
         }

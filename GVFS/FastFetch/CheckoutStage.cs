@@ -38,7 +38,7 @@ namespace FastFetch
         public CheckoutStage(int maxParallel, IEnumerable<string> folderList, string targetCommitSha, ITracer tracer, Enlistment enlistment, bool forceCheckout)
             : base(maxParallel: 1)
         {
-            this.tracer = tracer.StartActivity(AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
+            this.tracer = tracer.StartActivity(10004, AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
             this.enlistment = enlistment;
             this.fileSystem = new PhysicalFileSystem();
             this.diff = new DiffHelper(tracer, enlistment, new string[0], folderList, includeSymLinks: true);
@@ -85,7 +85,7 @@ namespace FastFetch
         protected override void DoWork()
         {
             // Do the delete operations first as they can't have dependencies on other work
-            using (ITracer activity = this.tracer.StartActivity(
+            using (ITracer activity = this.tracer.StartActivity(10005,
                 nameof(this.HandleAllFileDeleteOperations),
                 EventLevel.Informational,
                 Keywords.Telemetry,
@@ -98,7 +98,7 @@ namespace FastFetch
             }
 
             // Do directory operations after deletes in case a file delete must be done first
-            using (ITracer activity = this.tracer.StartActivity(
+            using (ITracer activity = this.tracer.StartActivity(10006,
                 nameof(this.HandleAllDirectoryOperations),
                 EventLevel.Informational,
                 Keywords.Telemetry,
@@ -111,7 +111,7 @@ namespace FastFetch
             }
 
             // Do add operations last, after all deletes and directories have been created
-            using (ITracer activity = this.tracer.StartActivity(
+            using (ITracer activity = this.tracer.StartActivity(10007,
                 nameof(this.HandleAllFileAddOperations),
                 EventLevel.Informational,
                 Keywords.Telemetry,
@@ -141,7 +141,7 @@ namespace FastFetch
                     errorMetadata.Add("RemainingShaCount", this.diff.FileAddOperations.Count);
                 }
 
-                this.tracer.RelatedError(errorMetadata, "Not all file writes were completed");
+                this.tracer.RelatedError(10008, errorMetadata, "Not all file writes were completed");
             }
 
             this.AddedOrEditedLocalFiles.CompleteAdding();
@@ -192,7 +192,7 @@ namespace FastFetch
                                 metadata.Add(nameof(treeOp.SourcePath), treeOp.SourcePath);
                             }
 
-                            this.tracer.RelatedError(metadata, ex.Message);
+                            this.tracer.RelatedError(10009, metadata, ex.Message);
                             this.HasFailures = true;
                         }
 
@@ -213,14 +213,14 @@ namespace FastFetch
                                 EventMetadata metadata = new EventMetadata();
                                 metadata.Add("Operation", "DeleteDirectory");
                                 metadata.Add(nameof(treeOp.TargetPath), absoluteTargetPath);
-                                this.tracer.RelatedError(metadata, ex.Message);
+                                this.tracer.RelatedError(10010, metadata, ex.Message);
                                 this.HasFailures = true;
                             }
                         }
 
                         break;
                     default:
-                        this.tracer.RelatedError("Ignoring unexpected Tree Operation {0}: {1}", absoluteTargetPath, treeOp.Operation);
+                        this.tracer.RelatedError(10011, "Ignoring unexpected Tree Operation {0}: {1}", absoluteTargetPath, treeOp.Operation);
                         continue;
                 }
 
@@ -229,7 +229,7 @@ namespace FastFetch
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("DirectoryOperationsQueued", this.diff.DirectoryOperations.Count);
                     metadata.Add("DirectoryOperationsCompleted", this.directoryOpCount);
-                    this.tracer.RelatedEvent(EventLevel.Informational, "CheckoutStatus", metadata);
+                    this.tracer.RelatedEvent(10012, EventLevel.Informational, "CheckoutStatus", metadata);
                 }
             }
         }
@@ -314,7 +314,7 @@ namespace FastFetch
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Operation", "DeleteFile");
                     metadata.Add("Path", path);
-                    this.tracer.RelatedError(metadata, ex.Message);
+                    this.tracer.RelatedError(10013, metadata, ex.Message);
                     this.HasFailures = true;
                 }
             }
@@ -357,7 +357,7 @@ namespace FastFetch
                                     EventMetadata metadata = new EventMetadata();
                                     metadata.Add("AvailableBlobsQueued", this.AvailableBlobShas.Count);
                                     metadata.Add("NumberBlobsNeeded", this.diff.FileAddOperations.Count);
-                                    this.tracer.RelatedEvent(EventLevel.Informational, "CheckoutStatus", metadata);
+                                    this.tracer.RelatedEvent(10014, EventLevel.Informational, "CheckoutStatus", metadata);
                                 }
                             }
                         }
@@ -365,7 +365,7 @@ namespace FastFetch
                         {
                             EventMetadata errorData = new EventMetadata();
                             errorData.Add("Operation", "WriteFile");
-                            this.tracer.RelatedError(errorData, ex.ToString());
+                            this.tracer.RelatedError(10015, errorData, ex.ToString());
                             this.HasFailures = true;
                         }
                     }

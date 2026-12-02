@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace GVFS.Common.Tracing
 {
@@ -9,10 +10,10 @@ namespace GVFS.Common.Tracing
         internal const string SummaryEventName = "TelemetrySummary";
         private static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
 
-        private readonly object gate = new object();
+        private readonly Lock gate = new Lock();
         private readonly TimeProvider timeProvider;
-        private readonly Dictionary<(string EventName, string Operation, string Category, string Result, string PreviousState), Counter> counters = new Dictionary<(string, string, string, string, string), Counter>();
-        private Counter overflow;
+        private readonly Dictionary<(int TracepointId, Dimensions Dimensions), Counter> counters = new Dictionary<(int, Dimensions), Counter>();
+        private readonly Dictionary<int, Counter> overflow = new Dictionary<int, Counter>();
         private long intervalStarted;
 
         public TelemetryAggregator(TimeProvider timeProvider = null)
@@ -37,22 +38,31 @@ namespace GVFS.Common.Tracing
                 TelemetryAggregation aggregation = message.TelemetryAggregation;
                 if (aggregation != null)
                 {
-                    (string, string, string, string, string) key = (message.EventName, aggregation.Operation, aggregation.FailureCategory.ToString(), aggregation.Result, aggregation.PreviousState);
+                    (int TracepointId, Dimensions Dimensions) key = (message.TracepointId, new Dimensions(message.EventName, aggregation.Operation, aggregation.FailureCategory.ToString(), aggregation.Result, aggregation.PreviousState, message.Level, message.Opcode));
                     if (!this.counters.TryGetValue(key, out Counter counter))
                     {
                         if (this.counters.Count < Capacity)
                         {
-                            counter = new Counter(key, now);
+                            counter = new Counter(message.TracepointId, key.Dimensions, now);
                             this.counters.Add(key, counter);
                         }
                         else
                         {
-                            this.overflow = this.overflow ?? new Counter(("Overflow", "Overflow", "Overflow", "Overflow", null), now);
-                            counter = this.overflow;
+                            // Generated module inventories bound this dictionary independently of dimension cardinality.
+                            if (!this.overflow.TryGetValue(message.TracepointId, out counter))
+                            {
+                                counter = new Counter(message.TracepointId, new Dimensions(message.EventName, "Overflow", "Overflow", "Overflow", null, message.Level, message.Opcode), now, isOverflow: true);
+                                this.overflow.Add(message.TracepointId, counter);
+                            }
+                            else
+                            {
+                                counter.MixedLevel |= counter.Key.Level != message.Level;
+                                counter.MixedOpcode |= counter.Key.Opcode != message.Opcode;
+                            }
                         }
                     }
 
-                    sample = counter.ObservedCount == 0 && counter != this.overflow;
+                    sample = counter.ObservedCount == 0 && !counter.IsOverflow;
                     counter.ObservedCount += aggregation.Count;
                     counter.LastObservedAtUtc = now;
                     if (sample)
@@ -93,7 +103,8 @@ namespace GVFS.Common.Tracing
                 {
                     { "TelemetrySchemaVersion", TelemetryAggregation.SchemaVersion },
                     { "TelemetryAggregation", "Summary" },
-                    { "OriginalEventName", counter.Key.EventName },
+                    { "OriginalEventName", counter.IsOverflow ? "Overflow" : counter.Key.EventName },
+                    { "OriginalTracepointId", counter.TracepointId },
                     { "Operation", counter.Key.Operation },
                     { "FailureCategory", counter.Key.Category },
                     { "AggregationResult", counter.Key.Result },
@@ -103,14 +114,24 @@ namespace GVFS.Common.Tracing
                     { "IntervalStartUtc", counter.StartedAtUtc.ToString("O") },
                     { "IntervalEndUtc", now.ToString("O") },
                     { "LastObservedAtUtc", counter.LastObservedAtUtc.ToString("O") },
-                    { "OverflowCount", counter.Key.EventName == "Overflow" ? counter.ObservedCount : 0L },
+                    { "OverflowCount", counter.IsOverflow ? counter.ObservedCount : 0L },
                 };
+                if (!counter.MixedLevel)
+                {
+                    metadata.Add("OriginalEventLevel", (int)counter.Key.Level);
+                }
+
+                if (!counter.MixedOpcode)
+                {
+                    metadata.Add("OriginalEventOpcode", (int)counter.Key.Opcode);
+                }
+
                 if (counter.Key.PreviousState != null)
                 {
                     metadata.Add("PreviousState", counter.Key.PreviousState);
                 }
 
-                emit(new TraceEventMessage
+                emit(new TraceEventMessage(counter.TracepointId)
                 {
                     EventName = SummaryEventName,
                     Level = EventLevel.Informational,
@@ -124,27 +145,33 @@ namespace GVFS.Common.Tracing
         private List<Counter> Drain()
         {
             List<Counter> completed = new List<Counter>(this.counters.Values);
-            if (this.overflow != null)
-            {
-                completed.Add(this.overflow);
-                this.overflow = null;
-            }
+            completed.AddRange(this.overflow.Values);
+            this.overflow.Clear();
 
             this.counters.Clear();
             this.intervalStarted = this.timeProvider.GetTimestamp();
             return completed;
         }
 
+        private readonly record struct Dimensions(string EventName, string Operation, string Category, string Result, string PreviousState, EventLevel Level, EventOpcode Opcode);
+
         private sealed class Counter
         {
-            public Counter((string EventName, string Operation, string Category, string Result, string PreviousState) key, DateTime startedAtUtc)
+            public Counter([TracepointId] int tracepointId, Dimensions key, DateTime startedAtUtc, bool isOverflow = false)
             {
+                this.TracepointId = tracepointId;
                 this.Key = key;
+                this.IsOverflow = isOverflow;
                 this.StartedAtUtc = startedAtUtc;
                 this.LastObservedAtUtc = startedAtUtc;
             }
 
-            public (string EventName, string Operation, string Category, string Result, string PreviousState) Key { get; }
+            [TracepointId]
+            public int TracepointId { get; }
+            public Dimensions Key { get; }
+            public bool IsOverflow { get; }
+            public bool MixedLevel { get; set; }
+            public bool MixedOpcode { get; set; }
             public DateTime StartedAtUtc { get; }
             public long ObservedCount { get; set; }
             public long SampleCount { get; set; }

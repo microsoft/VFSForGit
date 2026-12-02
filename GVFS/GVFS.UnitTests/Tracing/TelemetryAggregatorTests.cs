@@ -28,7 +28,7 @@ namespace GVFS.UnitTests.Tracing
 
             Assert.That(output.Count, Is.EqualTo(1));
             clock.Advance(TimeSpan.FromSeconds(60));
-            aggregator.Record(new TraceEventMessage { EventName = "UnfamiliarFailure" }, output.Add);
+            aggregator.Record(new TraceEventMessage(10636) { EventName = "UnfamiliarFailure" }, output.Add);
 
             Assert.That(output.Select(message => message.EventName), Is.EqualTo(new[] { "NetworkError", "TelemetrySummary", "UnfamiliarFailure" }));
             using (JsonDocument summary = JsonDocument.Parse(output[1].Payload))
@@ -41,6 +41,8 @@ namespace GVFS.UnitTests.Tracing
                 Assert.That(root.TryGetProperty("RequestId", out _), Is.False);
                 Assert.That(root.GetProperty("OriginalEventName").GetString(), Is.EqualTo("NetworkError"));
                 Assert.That(root.GetProperty("TelemetrySchemaVersion").GetInt32(), Is.EqualTo(3));
+                Assert.That(root.GetProperty("OriginalTracepointId").GetInt32(), Is.EqualTo(output[0].TracepointId));
+                Assert.That(output[1].TracepointId, Is.EqualTo(output[0].TracepointId));
                 Assert.That(root.GetProperty("TelemetryAggregation").GetString(), Is.EqualTo("Summary"));
                 Assert.That(root.GetProperty("AggregationResult").GetString(), Is.EqualTo("Rejected"));
                 Assert.That(root.GetProperty("OverflowCount").GetInt64(), Is.Zero);
@@ -67,7 +69,7 @@ namespace GVFS.UnitTests.Tracing
                 aggregator.Record(CreateMessage("Operation" + i), output.Add);
             }
 
-            TraceEventMessage unknown = new TraceEventMessage { EventName = "NewNetworkFailure", Payload = "{\"HttpStatusCode\":401}" };
+            TraceEventMessage unknown = new TraceEventMessage(10637) { EventName = "NewNetworkFailure", Payload = "{\"HttpStatusCode\":401}" };
             aggregator.Record(unknown, output.Add);
             Assert.That(output.Count, Is.EqualTo(TelemetryAggregator.Capacity + 1));
             Assert.That(output.Last(), Is.SameAs(unknown));
@@ -127,6 +129,9 @@ namespace GVFS.UnitTests.Tracing
         [TestCase("operation")]
         [TestCase("category")]
         [TestCase("result")]
+        [TestCase("level")]
+        [TestCase("opcode")]
+        [TestCase("tracepoint")]
         public void EachKeyDimensionKeepsItsOwnSample(string dimension)
         {
             TelemetryAggregator aggregator = new TelemetryAggregator();
@@ -139,6 +144,18 @@ namespace GVFS.UnitTests.Tracing
             if (dimension == "event")
             {
                 second.EventName = "Error";
+            }
+            else if (dimension == "level")
+            {
+                second.Level = EventLevel.Warning;
+            }
+            else if (dimension == "opcode")
+            {
+                second.Opcode = EventOpcode.Stop;
+            }
+            else if (dimension == "tracepoint")
+            {
+                second = CreateOtherMessage("Download");
             }
 
             aggregator.Record(first, output.Add);
@@ -156,13 +173,107 @@ namespace GVFS.UnitTests.Tracing
             }
         }
 
+        [TestCase]
+        public void OverflowRetainsSeparateSourceIdsWithBoundedDimensionCardinality()
+        {
+            TelemetryAggregator aggregator = new TelemetryAggregator();
+            List<TraceEventMessage> output = new List<TraceEventMessage>();
+            for (int i = 0; i < TelemetryAggregator.Capacity; ++i)
+            {
+                aggregator.Record(CreateMessage("Fill" + i), output.Add);
+            }
+
+            for (int i = 0; i < 10000; ++i)
+            {
+                aggregator.Record(CreateMessage("Overflow" + i), output.Add);
+                aggregator.Record(CreateOtherMessage("Overflow" + i), output.Add);
+            }
+
+            Assert.That(output.Count, Is.EqualTo(TelemetryAggregator.Capacity));
+            aggregator.Flush(output.Add);
+            TraceEventMessage[] fallback = output.Skip(TelemetryAggregator.Capacity * 2).ToArray();
+            Assert.That(fallback.Length, Is.EqualTo(2));
+            Assert.That(fallback[0].TracepointId, Is.Not.EqualTo(fallback[1].TracepointId));
+            foreach (TraceEventMessage message in fallback)
+            {
+                using JsonDocument payload = JsonDocument.Parse(message.Payload);
+                AssertCounts(payload.RootElement, 10000, 0, 10000);
+                Assert.That(payload.RootElement.GetProperty("OriginalTracepointId").GetInt32(), Is.EqualTo(message.TracepointId));
+                Assert.That(payload.RootElement.GetProperty("OverflowCount").GetInt64(), Is.EqualTo(10000));
+                Assert.That(payload.RootElement.GetProperty("AggregationResult").GetString(), Is.EqualTo("Overflow"));
+                Assert.That(payload.RootElement.GetProperty("TelemetrySchemaVersion").GetInt32(), Is.EqualTo(3));
+                Assert.That(payload.RootElement.GetProperty("OriginalEventName").GetString(), Is.EqualTo("Overflow"));
+            }
+
+            int flushed = output.Count;
+            aggregator.Flush(output.Add);
+            Assert.That(output.Count, Is.EqualTo(flushed));
+        }
+
+        private static TraceEventMessage CreateOtherMessage(string operation)
+        {
+            return new TraceEventMessage(10638)
+            {
+                EventName = "NetworkError",
+                Level = EventLevel.Error,
+                Keywords = Keywords.Telemetry,
+                TelemetryAggregation = new TelemetryAggregation(operation, TelemetryFailureCategory.CircuitBreakerOpen, "Rejected"),
+            };
+        }
+
+        [TestCase("event")]
+        [TestCase("level")]
+        [TestCase("opcode")]
+        public void OverflowKeepsLegacyMarkersAndOmitsOnlyMixedDimensions(string dimension)
+        {
+            TelemetryAggregator aggregator = new TelemetryAggregator();
+            List<TraceEventMessage> output = new List<TraceEventMessage>();
+            for (int i = 0; i < TelemetryAggregator.Capacity; ++i)
+            {
+                aggregator.Record(CreateMessage("Fill" + i), output.Add);
+            }
+
+            TraceEventMessage message = CreateMessage("Overflow");
+            aggregator.Record(message, output.Add);
+            if (dimension == "event")
+            {
+                message.EventName = "OtherEvent";
+            }
+            else if (dimension == "level")
+            {
+                message.Level = EventLevel.Warning;
+            }
+            else
+            {
+                message.Opcode = EventOpcode.Stop;
+            }
+            aggregator.Record(message, output.Add);
+            aggregator.Flush(output.Add);
+
+            using JsonDocument payload = JsonDocument.Parse(output.Last().Payload);
+            AssertCounts(payload.RootElement, 2, 0, 2);
+            Assert.That(output.Last().TracepointId, Is.EqualTo(message.TracepointId));
+            Assert.That(payload.RootElement.GetProperty("OriginalEventName").GetString(), Is.EqualTo("Overflow"));
+            Assert.That(payload.RootElement.TryGetProperty("OriginalEventLevel", out JsonElement level), Is.EqualTo(dimension != "level"));
+            Assert.That(payload.RootElement.TryGetProperty("OriginalEventOpcode", out JsonElement opcode), Is.EqualTo(dimension != "opcode"));
+            if (dimension != "level")
+            {
+                Assert.That(level.GetInt32(), Is.EqualTo((int)EventLevel.Error));
+            }
+
+            if (dimension != "opcode")
+            {
+                Assert.That(opcode.GetInt32(), Is.EqualTo((int)EventOpcode.Info));
+            }
+        }
+
         private static TraceEventMessage CreateMessage(
             string operation,
             TelemetryFailureCategory category = TelemetryFailureCategory.CircuitBreakerOpen,
             string result = "Rejected",
             long count = 1)
         {
-            return new TraceEventMessage
+            return new TraceEventMessage(10639)
             {
                 EventName = "NetworkError",
                 Level = EventLevel.Error,
