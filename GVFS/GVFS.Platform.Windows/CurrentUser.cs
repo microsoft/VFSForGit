@@ -287,8 +287,15 @@ namespace GVFS.Platform.Windows
             return sessionIds;
         }
 
+        public static bool IsActiveSession(ITracer tracer, int sessionId)
+        {
+            return sessionId > 0 && ListSessions(tracer).Exists(
+                session => session.SessionID == sessionId && session.State == ConnectionState.Active);
+        }
+
         public void Dispose()
         {
+            this.Identity?.Dispose();
             if (this.token != IntPtr.Zero)
             {
                 CloseHandle(this.token);

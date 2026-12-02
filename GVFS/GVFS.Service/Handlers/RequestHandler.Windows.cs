@@ -26,6 +26,11 @@ namespace GVFS.Service.Handlers
                 EnableAndAttachProjFSHandler attachHandler = new EnableAndAttachProjFSHandler(tracer, connection, attachRequest);
                 attachHandler.Run();
             }
+            else if (message.Header == NamedPipeMessages.MountAsSessionOwnerRequest.Header)
+            {
+                this.requestDescription = "current-session owner mount";
+                new MountAsSessionOwnerHandler(tracer, this.repoRegistry, connection).Run(message);
+            }
             else
             {
                 base.HandleMessage(tracer, message, connection);

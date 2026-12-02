@@ -1,6 +1,7 @@
 ﻿using System;
 using System.IO;
 using System.IO.Pipes;
+using System.Security.Principal;
 
 namespace GVFS.Common.NamedPipes
 {
@@ -10,10 +11,17 @@ namespace GVFS.Common.NamedPipes
         private NamedPipeClientStream clientStream;
         private NamedPipeStreamReader reader;
         private NamedPipeStreamWriter writer;
+        private readonly TokenImpersonationLevel impersonationLevel;
 
         public NamedPipeClient(string pipeName)
+            : this(pipeName, TokenImpersonationLevel.None)
+        {
+        }
+
+        public NamedPipeClient(string pipeName, TokenImpersonationLevel impersonationLevel)
         {
             this.pipeName = pipeName;
+            this.impersonationLevel = impersonationLevel;
         }
 
         public bool Connect(int timeoutMilliseconds = 3000)
@@ -31,7 +39,9 @@ namespace GVFS.Common.NamedPipes
 
             try
             {
-                this.clientStream = new NamedPipeClientStream(this.pipeName);
+                this.clientStream = this.impersonationLevel == TokenImpersonationLevel.None
+                    ? new NamedPipeClientStream(this.pipeName)
+                    : new NamedPipeClientStream(".", this.pipeName, PipeDirection.InOut, PipeOptions.None, this.impersonationLevel);
                 this.clientStream.Connect(timeoutMilliseconds);
             }
             catch (TimeoutException ex)

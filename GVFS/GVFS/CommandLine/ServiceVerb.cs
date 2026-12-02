@@ -1,10 +1,13 @@
 using GVFS.Common;
 using GVFS.Common.FileSystem;
+using GVFS.Common.Git;
 using GVFS.Common.NamedPipes;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Principal;
+using System.Text.Json;
 
 namespace GVFS.CommandLine
 {
@@ -89,21 +92,7 @@ namespace GVFS.CommandLine
                     this.ReportErrorAndExit(tracer: null, exitCode: ReturnCode.FilterError, error: $"Failed to enable PrjFlt: {error}");
                 }
 
-                List<string> failedRepoRoots = new List<string>();
-
-                foreach (string repoRoot in repoList)
-                {
-                    if (this.IsRepoAvailableToMount(repoRoot))
-                    {
-                        this.Output.WriteLine("\r\nMounting repo at " + repoRoot);
-                        ReturnCode result = this.Execute<MountVerb>(repoRoot);
-
-                        if (result != ReturnCode.Success)
-                        {
-                            failedRepoRoots.Add(repoRoot);
-                        }
-                    }
-                }
+                List<string> failedRepoRoots = this.MountRepos(repoList);
 
                 if (failedRepoRoots.Count() > 0)
                 {
@@ -143,6 +132,129 @@ namespace GVFS.CommandLine
                     this.ReportErrorAndExit(Environment.NewLine + errorString);
                 }
             }
+        }
+
+        internal List<string> MountRepos(IEnumerable<string> repoList)
+        {
+            List<string> failedRepoRoots = new List<string>();
+            foreach (string repoRoot in repoList)
+            {
+                if (this.IsRepoAvailableToMount(repoRoot))
+                {
+                    this.Output.WriteLine("\r\nMounting repo at " + repoRoot);
+                    if (this.MountRepo(repoRoot) != ReturnCode.Success)
+                    {
+                        failedRepoRoots.Add(repoRoot);
+                    }
+                }
+            }
+
+            return failedRepoRoots;
+        }
+
+        internal ReturnCode MountRepo(string repoRoot)
+        {
+            if (this.CanMountAsCaller(repoRoot))
+            {
+                return this.MountAsCaller(repoRoot);
+            }
+
+            NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome outcome = this.RequestOwnerMount(repoRoot);
+            if (outcome == NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.NotApplicable)
+            {
+                return this.MountAsCaller(repoRoot);
+            }
+
+            return outcome == NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.Mounted
+                ? ReturnCode.Success
+                : ReturnCode.GenericError;
+        }
+
+        private NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome RequestOwnerMount(string repoRoot)
+        {
+            this.Output.WriteLine("Git could not open this repo as the caller. Checking its owner in the caller's interactive session.");
+            using (NamedPipeClient client = this.CreateOwnerMountClient())
+            {
+                try
+                {
+                    if (!client.Connect())
+                    {
+                        this.Output.WriteLine("GVFS.Service is not responding. The repo was not mounted.");
+                        return NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.Failure;
+                    }
+
+                    client.SendRequest(new NamedPipeMessages.MountAsSessionOwnerRequest { EnlistmentRoot = repoRoot }.ToMessage());
+                    NamedPipeMessages.Message message = client.ReadResponse();
+                    if (message?.Header == NamedPipeMessages.MountAsSessionOwnerRequest.Response.Header)
+                    {
+                        NamedPipeMessages.MountAsSessionOwnerRequest.Response response =
+                            NamedPipeMessages.MountAsSessionOwnerRequest.Response.FromMessage(message);
+                        if (response != null && string.IsNullOrEmpty(response.ErrorMessage))
+                        {
+                            if (response.State == NamedPipeMessages.CompletionState.NotCompleted &&
+                                response.Outcome == NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.NotApplicable)
+                            {
+                                this.Output.WriteLine("No eligible current-session owner mount: " + response.NotApplicableReason);
+                                this.Output.WriteLine("Keeping the caller's mount identity.");
+                                return NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.NotApplicable;
+                            }
+
+                            if (response.State == NamedPipeMessages.CompletionState.Success &&
+                                response.Outcome == NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.Mounted)
+                            {
+                                this.Output.WriteLine("Mounted as the registered owner in the caller's interactive session.");
+                                return NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.Mounted;
+                            }
+                        }
+
+                        this.Output.WriteLine("Current-session owner mount failed: " +
+                            (string.IsNullOrEmpty(response?.ErrorMessage) ? "The service did not confirm a completed mount." : response.ErrorMessage));
+                    }
+                    else
+                    {
+                        this.Output.WriteLine("GVFS.Service returned an unexpected owner mount response.");
+                    }
+                }
+                catch (BrokenPipeException)
+                {
+                    this.Output.WriteLine("Could not communicate with GVFS.Service. The owner mount did not complete.");
+                }
+                catch (JsonException)
+                {
+                    this.Output.WriteLine("GVFS.Service returned an invalid owner mount response.");
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    this.Output.WriteLine("Access to the owner mount service request was denied. The owner mount did not complete.");
+                }
+            }
+
+            return NamedPipeMessages.MountAsSessionOwnerRequest.MountOutcome.Failure;
+        }
+
+        protected virtual bool CanMountAsCaller(string repoRoot)
+        {
+            // Keep normal mounts and linked worktrees on their existing path.
+            string workingDirectory = Path.Combine(repoRoot, GVFSConstants.WorkingDirectoryRootName);
+            if (!GVFSPlatform.Instance.IsElevated() ||
+                !Directory.Exists(Path.Combine(workingDirectory, GVFSConstants.DotGit.Root)))
+            {
+                return true;
+            }
+
+            string gitBinPath = GVFSPlatform.Instance.GitInstallation.GetInstalledGitBinPath();
+            return string.IsNullOrEmpty(gitBinPath) ||
+                new GitProcess(gitBinPath, workingDirectory).CanDiscoverRepository();
+        }
+
+        protected virtual ReturnCode MountAsCaller(string repoRoot)
+        {
+            return this.Execute<MountVerb>(repoRoot);
+        }
+
+        protected virtual NamedPipeClient CreateOwnerMountClient()
+        {
+            return new NamedPipeClient(this.ServicePipeName, TokenImpersonationLevel.Identification);
         }
 
         private bool TryGetRepoList(out List<string> repoList, out string errorMessage)
@@ -206,7 +318,7 @@ namespace GVFS.CommandLine
                 && mountStatus.Equals(NamedPipeMessages.GetStatus.Ready, StringComparison.Ordinal);
         }
 
-        private bool IsRepoAvailableToMount(string repoRoot)
+        protected virtual bool IsRepoAvailableToMount(string repoRoot)
         {
             // For --mount-all: a repo can be mounted only when no live mount process is
             // answering for it (i.e. it is not already Mounting, Ready, Unmounting, or MountFailed).

@@ -27,7 +27,7 @@ namespace GVFS.Service.Handlers
 
         private string etwArea;
         private ITracer tracer;
-        private IRepoRegistry repoRegistry;
+        protected IRepoRegistry repoRegistry;
         private Timer pendingUpgradeTimer;
         private readonly Lock pendingUpgradeTimerLock = new Lock();
 

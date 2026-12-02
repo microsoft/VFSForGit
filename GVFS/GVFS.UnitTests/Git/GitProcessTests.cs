@@ -129,6 +129,21 @@ namespace GVFS.UnitTests.Git
             process.InvocationsRun[0].DotGitDirectory.ShouldEqual(enlistment.DotGitRoot);
         }
 
+        [TestCase(0, true)]
+        [TestCase(128, false)]
+        public void CallerTrustCheckUsesGitDiscoveryInsteadOfExplicitGitDirectory(int exitCode, bool expected)
+        {
+            MockGitProcess process = new MockGitProcess(new MockGVFSEnlistment());
+            process.SetExpectedCommandResult(
+                "rev-parse --show-toplevel",
+                () => new GitProcess.Result(string.Empty, string.Empty, exitCode));
+
+            process.CanDiscoverRepository().ShouldEqual(expected);
+
+            process.InvocationsRun.Count.ShouldEqual(1);
+            process.InvocationsRun[0].DotGitDirectory.ShouldBeNull();
+        }
+
         [TestCase]
         public void NoGitDirectoryIsPassedWhenWorkingDirectoryRootIsNull()
         {
