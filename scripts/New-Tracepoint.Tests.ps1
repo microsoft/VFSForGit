@@ -21,6 +21,11 @@ Describe 'Sequential tracepoint allocation' {
         [IO.File]::ReadAllText($ledger) | Should -BeExactly "# Retired IDs`n"
     }
 
+    It 'reads every entry in a multi-site catalog' {
+        [IO.File]::WriteAllText($catalog, '[{"Id":10001},{"Id":10819},{"Id":10000}]')
+        (& $allocator -CatalogPath $catalog -Count 2) | Should -Be @('10820', '10821')
+    }
+
     It 'does not reuse retired IDs or gaps' {
         [IO.File]::WriteAllText($ledger, "10002`n10000")
         (& $allocator -CatalogPath $catalog) | Should -BeExactly '10003'

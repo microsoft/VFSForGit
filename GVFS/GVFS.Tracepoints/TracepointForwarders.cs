@@ -170,6 +170,29 @@ namespace GVFS.Tracepoints
                     }
                 }
 
+                // Exception entries have no ordinary predecessor. Only captures known before
+                // the protected try are safe on every exceptional path through it.
+                for (ControlFlowRegion region = block.EnclosingRegion; region != null && region.FirstBlockOrdinal == block.Ordinal; region = region.EnclosingRegion)
+                {
+                    if ((region.Kind == ControlFlowRegionKind.Catch || region.Kind == ControlFlowRegionKind.Finally ||
+                        region.Kind == ControlFlowRegionKind.FilterAndHandler) &&
+                        (region.EnclosingRegion?.Kind == ControlFlowRegionKind.TryAndCatch ||
+                            region.EnclosingRegion?.Kind == ControlFlowRegionKind.TryAndFinally))
+                    {
+                        ControlFlowRegion protectedRegion = region.EnclosingRegion.NestedRegions.First(nested => nested.Kind == ControlFlowRegionKind.Try);
+                        HashSet<ISymbol> exceptionEntry = Input(graph.Blocks[protectedRegion.FirstBlockOrdinal]);
+                        if (first)
+                        {
+                            state.UnionWith(exceptionEntry);
+                            first = false;
+                        }
+                        else
+                        {
+                            state.IntersectWith(exceptionEntry);
+                        }
+                    }
+                }
+
                 return state;
             }
 

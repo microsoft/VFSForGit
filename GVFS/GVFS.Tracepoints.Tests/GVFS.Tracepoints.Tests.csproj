@@ -13,8 +13,8 @@
     <ProjectReference Include="..\GVFS.Tracepoints\GVFS.Tracepoints.csproj" />
     <ProjectReference Include="..\GVFS.TracepointCatalog\GVFS.TracepointCatalog.csproj" />
     <Compile Include="..\GVFS.Common\Tracing\TracepointIdAttribute.cs" Link="TracepointIdAttribute.cs" />
-    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(MSBuildToolsPath)\Roslyn\bincore\Microsoft.CodeAnalysis.dll" />
-    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(MSBuildToolsPath)\Roslyn\bincore\Microsoft.CodeAnalysis.CSharp.dll" />
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(NetCoreRoot)sdk\$(NETCoreSdkVersion)\Roslyn\bincore\Microsoft.CodeAnalysis.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(NetCoreRoot)sdk\$(NETCoreSdkVersion)\Roslyn\bincore\Microsoft.CodeAnalysis.CSharp.dll" />
     <PackageReference Include="NUnitLite" />
     <PackageReference Include="Moq" />
   </ItemGroup>

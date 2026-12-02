@@ -62,6 +62,37 @@ namespace GVFS.Tracepoints.Tests
             Assert.That(result.Diagnostics, Is.Empty);
         }
 
+        [TestCase("captured = id; try { Maybe(); } catch (System.InvalidOperationException) {}")]
+        [TestCase("captured = id; try { Maybe(); } catch (System.InvalidOperationException) { Emit(captured); }")]
+        [TestCase("captured = id; try { Maybe(); } finally { Emit(captured); }")]
+        [TestCase("captured = id; try { Maybe(); } catch (System.InvalidOperationException) { Emit(captured); } finally { Emit(captured); }")]
+        [TestCase("captured = id; try { Maybe(); } catch (System.InvalidOperationException) when (Accept(captured)) { Emit(captured); }")]
+        [TestCase("captured = id; try { try { Maybe(); } finally { Emit(captured); } } catch (System.InvalidOperationException) { Emit(captured); }")]
+        [TestCase("captured = id; try { Maybe(); } catch (System.InvalidOperationException) { throw; }")]
+        public void ExceptionRegionsRetainCapturesAssignedBeforeTheTry(string body)
+        {
+            AnalysisResult result = Run(Prefix +
+                "[TracepointId] readonly int captured; static void Maybe() {} static bool Accept(int value) => true; Source([TracepointId] int id) { " +
+                body + " } }", string.Empty, out Compilation compilation);
+            Assert.That(compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error), Is.Empty);
+            Assert.That(result.Diagnostics, Is.Empty);
+        }
+
+        [TestCase("try { Maybe(); captured = id; } catch (System.InvalidOperationException) {}")]
+        [TestCase("try { Maybe(); captured = id; } catch (System.InvalidOperationException) { Emit(captured); }")]
+        [TestCase("try { Maybe(); captured = id; } finally { Emit(captured); }")]
+        [TestCase("try { Maybe(); captured = id; } catch (System.InvalidOperationException) when (Accept(captured)) {}")]
+        [TestCase("if (assign) captured = id; try { Maybe(); } catch (System.InvalidOperationException) { Emit(captured); }")]
+        [TestCase("try { try { Maybe(); captured = id; } catch (System.InvalidOperationException) {} } finally { Emit(captured); }")]
+        public void ExceptionRegionsDoNotAssumeTryAssignmentsCompleted(string body)
+        {
+            AnalysisResult result = Run(Prefix +
+                "[TracepointId] readonly int captured; static void Maybe() {} static bool Accept(int value) => true; Source([TracepointId] int id, bool assign) { " +
+                body + " } }", string.Empty, out Compilation compilation);
+            Assert.That(compilation.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error), Is.Empty);
+            Assert.That(result.Diagnostics.Select(diagnostic => diagnostic.Id), Does.Contain("VFSTP004"));
+        }
+
         [TestCase("interface Source { [TracepointId] int Id { get; } }")]
         [TestCase("abstract class Source { [TracepointId] public abstract int Id { get; } }")]
         [TestCase("class Source { [TracepointId] public virtual int Id { get; } }")]

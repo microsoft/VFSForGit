@@ -338,6 +338,14 @@ jobs:
         Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
         Invoke-Pester -Path src\scripts\Merge-Coverage.Tests.ps1,src\scripts\Invoke-Coverage.Tests.ps1,src\scripts\Assert-AotCoverage.Tests.ps1,src\scripts\New-Tracepoint.Tests.ps1 -CI
 
+    - name: Test tracepoint allocation in Windows PowerShell
+      if: steps.skip.outputs.result != 'true' && matrix.architecture == 'x64'
+      shell: powershell
+      run: |
+        Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -ErrorAction Stop
+        Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
+        Invoke-Pester -Path src\scripts\New-Tracepoint.Tests.ps1 -CI
+
     - name: Locate coverage collector
       if: steps.skip.outputs.result != 'true' && env.AotMsCodeCoverageInstrumentation == 'true'
       uses: ./src/.github/actions/setup-coverage

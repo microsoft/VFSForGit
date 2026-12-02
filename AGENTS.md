@@ -236,21 +236,24 @@ getting exercised) while its behavior stays off by default.
 
 Before adding tracepoint IDs:
 
-1. Fetch the latest target branch.
-2. Inspect open PRs that add tracepoints. Note their IDs or declared ranges.
-3. Check available agent sessions for the authors of those PRs.
-4. If an authoring agent is reachable, agree on non-overlapping ranges before editing.
-5. If no authoring agent is reachable, choose IDs above every observed target-branch and open-PR range.
-6. State the chosen range in the PR description so that other authors can avoid it.
+1. Fetch the latest `master` and `vnext` branches, plus the target branch if different.
+2. Inspect active and retired IDs on both lines. Their regular merges require IDs to remain unique across both.
+3. Inspect open PRs that add tracepoints. Note their IDs or declared ranges, regardless of target branch.
+4. Check available agent sessions for the authors of those PRs.
+5. If an authoring agent is reachable, agree on non-overlapping ranges before editing.
+6. If no authoring agent is reachable, choose IDs above every observed `master`, `vnext`, and open-PR range.
+7. State the chosen range in the PR description so that other authors can avoid it.
 
 Treat IDs in open PRs as reserved until those PRs merge or close.
+After a merge, their IDs remain in use on that line, even before the next cross-line sync.
 Use direct session messages for agent coordination.
 Do not start new sessions or post PR comments for this purpose.
 The allocation helper reads only the local generated catalog and retired IDs. It does not coordinate with other branches.
 Use its `-MinimumId` and `-Count` parameters for the agreed range.
 Do not use random IDs or renumber existing sites.
 
-Before a push, refresh the target branch. Then run the semantic ID checks.
+Before a push, refresh `master`, `vnext`, and the target branch. Recheck their IDs and open PR ranges.
+Then run the semantic ID checks.
 If another change claims the same IDs, coordinate a replacement range.
 Change only this PR's new IDs.
 Keep `RetiredTracepointIds.txt` limited to removed sites. Do not check in a generated active-ID inventory.

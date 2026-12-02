@@ -62,12 +62,14 @@ Activity start and stop events share the ID from `StartActivity` or the root `Js
 To add an instrumentation callsite:
 
 1. Build the managed projects. Then run `scripts\Export-Tracepoints.ps1`.
-2. Coordinate a disjoint range with other open PRs, as described in [AGENTS.md](AGENTS.md#tracepoint-coordination).
-3. Run `scripts\New-Tracepoint.ps1 -Count 3 -MinimumId 11000` for the agreed range.
-4. Pass the suggested literals as the first arguments to the tracing APIs.
+2. Inspect IDs on both `master` and `vnext`, including retired IDs.
+3. Coordinate a disjoint range with open PRs, as described in [AGENTS.md](AGENTS.md#tracepoint-coordination).
+4. Run `scripts\New-Tracepoint.ps1 -Count 3 -MinimumId 11000` for the agreed range.
+5. Pass the suggested literals as the first arguments to the tracing APIs.
 
 The script reads the generated catalog and the retired-ID ledger. It does not reserve IDs or edit source files.
 Use `-CatalogPath` for a different build configuration or architecture.
+Local suggestions do not include IDs on another branch or in open PRs.
 Use one suggested range for the change. Repeated calls against the same catalog can return the same IDs.
 
 Never reuse a retired ID.

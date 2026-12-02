@@ -16,7 +16,8 @@ if (!(Test-Path -LiteralPath $CatalogPath -PathType Leaf)) {
     throw 'Export the current compiled catalog with scripts\Export-Tracepoints.ps1 before allocating IDs.'
 }
 $CatalogPath = (Resolve-Path -LiteralPath $CatalogPath).ProviderPath
-$sites = @([IO.File]::ReadAllText($CatalogPath) | ConvertFrom-Json)
+$parsed = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($CatalogPath))
+$sites = @(foreach ($site in $parsed) { $site })
 if ($sites.Count -eq 0) {
     throw 'The generated tracepoint catalog is empty.'
 }
