@@ -12,11 +12,29 @@
   <!-- Include custom MSBuild targets/tasks -->
   <Import Project="$(MSBuildThisFileDirectory)GVFS\GVFS.MSBuild\GVFS.targets" />
 
-  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(MSBuildProjectName)' != 'GVFS.Tracepoints' and '$(MSBuildProjectName)' != 'GVFS.Tracepoints.Tests' and '$(MSBuildProjectName)' != 'GVFS.TracepointCatalog' and '$(MSBuildProjectName)' != 'GVFS.MSBuild'">
+  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(RepoSrcPath)' != '' and '$(MSBuildProjectName)' != 'GVFS.Tracepoints' and '$(MSBuildProjectName)' != 'GVFS.Tracepoints.Tests' and '$(MSBuildProjectName)' != 'GVFS.TracepointCatalog' and '$(MSBuildProjectName)' != 'GVFS.MSBuild'">
     <ProjectReference Include="$(RepoSrcPath)GVFS\GVFS.Tracepoints\GVFS.Tracepoints.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <AdditionalFiles Include="$(RepoSrcPath)RetiredTracepointIds.txt" />
   </ItemGroup>
+
+  <!-- Scope this policy to compilation; restore, trim, and AOT keep their existing policies. -->
+  <Target Name="_TreatCompilerWarningsAsErrors"
+          BeforeTargets="CoreCompile"
+          Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(TreatCompilerWarningsAsErrors)' == 'true'">
+    <PropertyGroup>
+      <_OriginalTreatWarningsAsErrors>$(TreatWarningsAsErrors)</_OriginalTreatWarningsAsErrors>
+      <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="_RestoreTreatWarningsAsErrors"
+          AfterTargets="CoreCompile"
+          Condition="'$(MSBuildProjectExtension)' == '.csproj' and '$(TreatCompilerWarningsAsErrors)' == 'true'">
+    <PropertyGroup>
+      <TreatWarningsAsErrors>$(_OriginalTreatWarningsAsErrors)</TreatWarningsAsErrors>
+    </PropertyGroup>
+  </Target>
 
   <!-- CI opts into coverage. Release and local publishes omit this package by default. -->
   <PropertyGroup Condition="'$(AotMsCodeCoverageInstrumentation)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">

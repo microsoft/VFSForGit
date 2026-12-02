@@ -328,13 +328,13 @@ namespace FastFetch
             return false;
         }
 
-        private void ParseIndex(Stream indexStream)
+        internal void ParseIndex(Stream indexStream)
         {
             byte[] buffer = new byte[40];
             indexStream.Position = 0;
 
             byte[] signature = new byte[4];
-            indexStream.Read(signature, 0, 4);
+            indexStream.ReadExactly(signature, 0, signature.Length);
             if (!Enumerable.SequenceEqual(MagicSignature, signature))
             {
                 throw new InvalidDataException("Incorrect magic signature for index: " + string.Join(string.Empty, signature.Select(c => (char)c)));
@@ -384,14 +384,14 @@ namespace FastFetch
                 {
                     int replaceLength = this.ReadReplaceLength(indexStream);
                     int replaceIndex = previousPathLength - replaceLength;
-                    indexStream.Read(pathBuffer, replaceIndex, pathLength - replaceIndex + 1);
+                    indexStream.ReadExactly(pathBuffer, replaceIndex, pathLength - replaceIndex + 1);
                     previousPathLength = pathLength;
                 }
                 else
                 {
                     // Simple paths but 1 - 8 nul bytes as necessary to pad the entry to a multiple of eight bytes
                     int numNulBytes = 8 - (entryLength % 8);
-                    indexStream.Read(pathBuffer, 0, pathLength + numNulBytes);
+                    indexStream.ReadExactly(pathBuffer, 0, pathLength + numNulBytes);
                 }
 
                 if (!skipWorktree)

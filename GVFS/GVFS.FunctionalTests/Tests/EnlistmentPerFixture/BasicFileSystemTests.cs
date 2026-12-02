@@ -148,7 +148,7 @@ namespace GVFS.FunctionalTests.Tests.LongRunningEnlistment
             using (FileStream fs = new FileStream(virtualFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
                 byte[] buf = new byte[fs.Length];
-                fs.Read(buf, 0, buf.Length);
+                fs.ReadExactly(buf, 0, buf.Length);
                 fs.Position = 0;
                 fs.Write(buf, 0, buf.Length);
             }
