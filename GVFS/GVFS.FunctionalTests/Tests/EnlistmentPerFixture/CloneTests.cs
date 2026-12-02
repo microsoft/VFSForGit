@@ -689,7 +689,8 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             TcpListener listener,
             CancellationToken cancellationToken,
             Func<string, (string ContentType, byte[] Body)> respond,
-            Action<string> observeBody = null)
+            Action<string> observeBody = null,
+            Action<string> observeHeader = null)
         {
             while (!cancellationToken.IsCancellationRequested)
             {
@@ -704,6 +705,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     do
                     {
                         line = await reader.ReadLineAsync(cancellationToken);
+                        observeHeader?.Invoke(line);
                         if (line != null && line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                         {
                             contentLength = int.Parse(line.Substring("Content-Length:".Length));

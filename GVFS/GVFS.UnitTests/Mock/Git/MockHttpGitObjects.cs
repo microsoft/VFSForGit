@@ -53,16 +53,20 @@ namespace GVFS.UnitTests.Mock.Git
             Func<IEnumerable<string>> objectIdGenerator,
             Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
             Action<RetryWrapper<GitObjectTaskResult>.ErrorEventArgs> onFailure,
-            bool preferBatchedLooseObjects)
+            bool preferBatchedLooseObjects,
+            int commitDepth = 1,
+            bool requestPackfile = false)
         {
-            return this.TryDownloadObjects(objectIdGenerator(), onSuccess, onFailure, preferBatchedLooseObjects);
+            return this.TryDownloadObjects(objectIdGenerator(), onSuccess, onFailure, preferBatchedLooseObjects, commitDepth, requestPackfile);
         }
 
         public override RetryWrapper<GitObjectTaskResult>.InvocationResult TryDownloadObjects(
             IEnumerable<string> objectIds,
             Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
             Action<RetryWrapper<GitObjectTaskResult>.ErrorEventArgs> onFailure,
-            bool preferBatchedLooseObjects)
+            bool preferBatchedLooseObjects,
+            int commitDepth = 1,
+            bool requestPackfile = false)
         {
             // When working within the mocks, we do not support multiple objects.
             // PhysicalGitObjects should be overridden to serialize the calls.

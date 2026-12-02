@@ -387,6 +387,58 @@ namespace GVFS.Common.NamedPipes
             }
         }
 
+        public static class PrefetchObjects
+        {
+            public const string RequestHeader = "PrefetchObjects";
+            public const string CompleteResult = "PrefetchObjectsComplete";
+            public const string MountNotReadyResult = "MountNotReady";
+
+            public class Request
+            {
+                public List<string> ObjectIds { get; set; }
+                public int CommitDepth { get; set; }
+
+                public static Request FromMessage(Message message)
+                {
+                    return GVFSJsonOptions.Deserialize<Request>(message.Body);
+                }
+
+                public Message CreateMessage()
+                {
+                    return new Message(RequestHeader, GVFSJsonOptions.Serialize(this));
+                }
+
+                public bool TryValidate(out List<string> normalizedIds, out string error)
+                {
+                    normalizedIds = null;
+                    if (this.CommitDepth < 0)
+                    {
+                        error = "CommitDepth must be zero or a positive integer.";
+                        return false;
+                    }
+
+                    return Prefetch.ObjectPrefetcher.TryValidateObjectIds(this.ObjectIds, out normalizedIds, out error);
+                }
+            }
+
+            public class Response
+            {
+                public bool Success { get; set; }
+                public string Error { get; set; }
+                public int AlreadyCachedCount { get; set; }
+
+                public static Response FromMessage(Message message)
+                {
+                    return GVFSJsonOptions.Deserialize<Response>(message.Body);
+                }
+
+                public Message CreateMessage()
+                {
+                    return new Message(CompleteResult, GVFSJsonOptions.Serialize(this));
+                }
+            }
+        }
+
         public static class Notification
         {
             public class Request

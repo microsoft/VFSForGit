@@ -94,11 +94,11 @@ namespace GVFS.Common.Prefetch
 
         public static bool TryLoadFolderList(Enlistment enlistment, string foldersInput, string folderListFile, List<string> folderListOutput, bool readListFromStdIn, out string error)
         {
-            return TryLoadFileOrFolderList(
+            return TryLoadList(
                     enlistment,
                     foldersInput,
                     folderListFile,
-                    isFolder: true,
+                    elementFormattingFunction: path => ToFilterPath(path, isFolder: true),
                     readListFromStdIn: readListFromStdIn,
                     output: folderListOutput,
                     elementValidationFunction: s =>
@@ -110,12 +110,12 @@ namespace GVFS.Common.Prefetch
 
         public static bool TryLoadFileList(Enlistment enlistment, string filesInput, string filesListFile, List<string> fileListOutput, bool readListFromStdIn, out string error)
         {
-            return TryLoadFileOrFolderList(
+            return TryLoadList(
                 enlistment,
                 filesInput,
                 filesListFile,
                 readListFromStdIn: readListFromStdIn,
-                isFolder: false,
+                elementFormattingFunction: path => ToFilterPath(path, isFolder: false),
                 output: fileListOutput,
                 elementValidationFunction: s =>
                 {
@@ -133,6 +133,33 @@ namespace GVFS.Common.Prefetch
                     return null;
                 },
                 error: out error);
+        }
+
+        public static bool TryLoadObjectList(
+            Enlistment enlistment,
+            string objectsInput,
+            string objectsListFile,
+            List<string> objectIds,
+            bool readListFromStdIn,
+            out string error)
+        {
+            if (!TryLoadList(
+                enlistment, objectsInput, objectsListFile, readListFromStdIn, objectIds,
+                elementFormattingFunction: value => value.Trim(),
+                elementValidationFunction: value => null,
+                out error))
+            {
+                return false;
+            }
+
+            if (!ObjectPrefetcher.TryValidateObjectIds(objectIds, out List<string> normalizedIds, out error))
+            {
+                return false;
+            }
+
+            objectIds.Clear();
+            objectIds.AddRange(normalizedIds);
+            return true;
         }
 
         public static bool IsNoopPrefetch(
@@ -604,7 +631,15 @@ namespace GVFS.Common.Prefetch
             }
         }
 
-        private static bool TryLoadFileOrFolderList(Enlistment enlistment, string valueString, string listFileName, bool readListFromStdIn, bool isFolder, List<string> output, Func<string, string> elementValidationFunction, out string error)
+        private static bool TryLoadList(
+            Enlistment enlistment,
+            string valueString,
+            string listFileName,
+            bool readListFromStdIn,
+            List<string> output,
+            Func<string, string> elementFormattingFunction,
+            Func<string, string> elementValidationFunction,
+            out string error)
         {
             output.AddRange(
                 GetFilesFromVerbParameter(valueString)
@@ -612,7 +647,7 @@ namespace GVFS.Common.Prefetch
                 .Union(GetFilesFromStdin(readListFromStdIn))
                 .Where(path => !path.StartsWith(GVFSConstants.GitCommentSign.ToString()))
                 .Where(path => !string.IsNullOrWhiteSpace(path))
-                .Select(path => BlobPrefetcher.ToFilterPath(path, isFolder: isFolder)));
+                .Select(elementFormattingFunction));
 
             if (!string.IsNullOrWhiteSpace(fileReadError))
             {
