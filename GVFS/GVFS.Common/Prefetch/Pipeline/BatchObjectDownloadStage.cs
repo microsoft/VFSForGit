@@ -124,7 +124,7 @@ namespace GVFS.Common.Prefetch.Pipeline
                         metadata["ActiveDownloads"] = this.activeDownloadCount - 1;
                         activity.Stop(metadata);
                     }
-                    catch (Exception e)
+                    catch (Exception e) when (e is not OutOfMemoryException)
                     {
                         this.HasFailures = true;
                         this.Error = e.Message;

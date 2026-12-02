@@ -12,6 +12,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace GVFS.UnitTests.Prefetch
@@ -73,7 +74,7 @@ namespace GVFS.UnitTests.Prefetch
 
                 Assert.That(succeeded, Is.True, context.Prefetcher.Error);
                 Assert.That(alreadyCachedCount, Is.EqualTo(1));
-                Assert.That(existenceChecks, Is.EqualTo(new[] { FirstId, SecondId }));
+                Assert.That(existenceChecks, Is.EqualTo(new[] { FirstId, SecondId, SecondId }));
                 Assert.That(context.Requestor.Requests.Single(), Is.EqualTo(new[] { SecondId }));
                 Assert.That(context.Requestor.CommitDepth, Is.EqualTo(1));
                 Assert.That(context.Requestor.PreferBatchedLooseObjects, Is.True);
@@ -98,7 +99,15 @@ namespace GVFS.UnitTests.Prefetch
         [TestCase(5)]
         public void PositiveDepthSubmitsExistingRootsWithoutAnExistenceWalkAndIndexesPack(int commitDepth)
         {
-            using (TestContext context = new TestContext(id => throw new InvalidOperationException("Positive depth must not inspect local graph completeness.")))
+            TestContext context = null;
+            List<string> verifiedRoots = new List<string>();
+            using (context = new TestContext(id =>
+            {
+                Assert.That(context.Requestor.Requests, Has.Count.EqualTo(1), "Root checks must follow the download.");
+                Assert.That(context.GitObjects.IndexCalls, Is.EqualTo(1), "Root checks must follow the pack index.");
+                verifiedRoots.Add(id);
+                return true;
+            }))
             {
                 context.Requestor.ContentType = GVFSConstants.MediaTypes.PackFileMediaType;
                 Assert.That(context.Prefetcher.Prefetch(new[] { FirstId }, commitDepth, out int alreadyCachedCount), Is.True, context.Prefetcher.Error);
@@ -109,6 +118,24 @@ namespace GVFS.UnitTests.Prefetch
                 Assert.That(context.Requestor.RequestPackfile, Is.True);
                 Assert.That(context.GitObjects.IndexCalls, Is.EqualTo(1));
                 Assert.That(context.GitObjects.WrittenObjectIds, Is.Empty);
+                Assert.That(verifiedRoots, Is.EqualTo(new[] { FirstId }));
+            }
+        }
+
+        [TestCase]
+        public void ValidPackWithoutRequestedRootFailsAfterSuccessfulIndex()
+        {
+            using (TestContext context = new TestContext(id => false))
+            {
+                byte[] emptyPackHeader = { (byte)'P', (byte)'A', (byte)'C', (byte)'K', 0, 0, 0, 2, 0, 0, 0, 0 };
+                context.Requestor.ContentType = GVFSConstants.MediaTypes.PackFileMediaType;
+                context.Requestor.PackBytes = emptyPackHeader.Concat(SHA1.HashData(emptyPackHeader)).ToArray();
+
+                Assert.That(context.Prefetcher.Prefetch(new[] { FirstId }, 2, out int alreadyCachedCount), Is.False);
+                Assert.That(alreadyCachedCount, Is.Zero);
+                Assert.That(context.Requestor.Requests.Single(), Is.EqualTo(new[] { FirstId }));
+                Assert.That(context.GitObjects.IndexCalls, Is.EqualTo(1));
+                Assert.That(context.Prefetcher.Error, Does.Contain("missing after the download").And.Contain(FirstId));
             }
         }
 
@@ -208,7 +235,9 @@ namespace GVFS.UnitTests.Prefetch
                 MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
                 this.Requestor = new RecordingRequestor(tracer, enlistment);
                 this.GitObjects = new RecordingGitObjects(tracer, enlistment, this.Requestor);
-                this.Prefetcher = new ObjectPrefetcher(tracer, enlistment, this.Requestor, chunkSize, 1, 1, this.GitObjects, objectExists);
+                this.Prefetcher = new ObjectPrefetcher(
+                    tracer, enlistment, this.Requestor, chunkSize, 1, 1, this.GitObjects,
+                    id => objectExists(id) || this.GitObjects.WrittenObjectIds.Contains(id));
             }
 
             public RecordingRequestor Requestor { get; }
@@ -237,6 +266,7 @@ namespace GVFS.UnitTests.Prefetch
             public bool ReturnUnsuccessfulTask { get; set; }
             public bool OmitLastObject { get; set; }
             public bool ThrowOnFirstRequest { get; set; }
+            public byte[] PackBytes { get; set; }
 
             public override RetryWrapper<GitObjectTaskResult>.InvocationResult TryDownloadObjects(
                 Func<IEnumerable<string>> objectIdGenerator,
@@ -265,15 +295,22 @@ namespace GVFS.UnitTests.Prefetch
                 {
                     using (BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
                     {
-                        writer.Write(new byte[] { (byte)'G', (byte)'V', (byte)'F', (byte)'S', (byte)' ', 1 });
-                        foreach (string objectId in objectIds.Take(objectIds.Count - (this.OmitLastObject ? 1 : 0)))
+                        if (this.PackBytes != null)
                         {
-                            writer.Write(Convert.FromHexString(objectId));
-                            writer.Write(1L);
-                            writer.Write((byte)'x');
+                            writer.Write(this.PackBytes);
                         }
+                        else
+                        {
+                            writer.Write(new byte[] { (byte)'G', (byte)'V', (byte)'F', (byte)'S', (byte)' ', 1 });
+                            foreach (string objectId in objectIds.Take(objectIds.Count - (this.OmitLastObject ? 1 : 0)))
+                            {
+                                writer.Write(Convert.FromHexString(objectId));
+                                writer.Write(1L);
+                                writer.Write((byte)'x');
+                            }
 
-                        writer.Write(new byte[20]);
+                            writer.Write(new byte[20]);
+                        }
                     }
 
                     stream.Position = 0;
@@ -312,7 +349,10 @@ namespace GVFS.UnitTests.Prefetch
             public override string WriteTempPackFile(Stream stream)
             {
                 string path = Path.Combine(Environment.CurrentDirectory, "ObjectPrefetcherTests-" + Guid.NewGuid().ToString("N") + ".pack");
-                File.WriteAllText(path, "test pack");
+                using (FileStream packFile = File.Create(path))
+                {
+                    stream.CopyTo(packFile);
+                }
                 this.packFiles.Add(path);
                 return path;
             }

@@ -210,11 +210,27 @@ namespace GVFS.Common.Prefetch
                 }
 
                 availableObjects.CompleteAdding();
-                int downloadedRootCount = availableObjects.Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                List<string> downloadedRoots = availableObjects.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                int downloadedRootCount = downloadedRoots.Count;
                 if (succeeded && downloadedRootCount != requestedRootCount)
                 {
                     succeeded = false;
                     this.Error = "The object prefetch did not complete every requested root.";
+                }
+
+                if (succeeded && requestedRootCount > 0)
+                {
+                    if (this.objectExists != null)
+                    {
+                        succeeded = this.VerifyDownloadedRoots(downloadedRoots, this.objectExists, out downloadedRootCount);
+                    }
+                    else
+                    {
+                        using (LibGit2Repo repo = new LibGit2Repo(activity, this.enlistment.WorkingDirectoryBackingRoot))
+                        {
+                            succeeded = this.VerifyDownloadedRoots(downloadedRoots, repo.ObjectExists, out downloadedRootCount);
+                        }
+                    }
                 }
 
                 activity.Stop(new EventMetadata
@@ -255,6 +271,26 @@ namespace GVFS.Common.Prefetch
             }
         }
 
+        private bool VerifyDownloadedRoots(IEnumerable<string> rootIds, Func<string, bool> exists, out int verifiedRootCount)
+        {
+            verifiedRootCount = 0;
+            bool succeeded = true;
+            foreach (string rootId in rootIds)
+            {
+                if (exists(rootId))
+                {
+                    ++verifiedRootCount;
+                }
+                else
+                {
+                    succeeded = false;
+                    this.Error ??= "A requested object is missing after the download: " + rootId;
+                }
+            }
+
+            return succeeded;
+        }
+
         private class FailureHandlingIndexPackStage : IndexPackStage
         {
             private readonly ITracer tracer;
@@ -281,7 +317,7 @@ namespace GVFS.Common.Prefetch
                         base.DoWork();
                         return;
                     }
-                    catch (Exception e)
+                    catch (Exception e) when (e is not OutOfMemoryException)
                     {
                         this.HasFailures = true;
                         this.Error = e.Message;

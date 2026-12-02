@@ -26,6 +26,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         [TestCase("combined", 0, false, false)]
         [TestCase("commit", 1, true, false)]
         [TestCase("commit", 2, false, false)]
+        [TestCase("missing-pack-root", 1, false, false)]
         [TestCase("commit", 0, false, true)]
         public async Task PrefetchStoresOnlyTheRequestedObjectScope(string kind, int depth, bool seedCommit, bool unexpectedPack)
         {
@@ -86,7 +87,8 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 string blob = GitProcess.Invoke(source, "rev-parse HEAD:new/nested/second.txt").Trim();
                 string tag = GitProcess.Invoke(source, "rev-parse refs/tags/target").Trim();
                 string requestedId = kind == "tree" ? tree : kind == "blob" ? blob : kind == "tag" ? tag : commit;
-                string[] expandedIds = GitProcess.Invoke(source, "rev-list --objects --no-object-names --filter=blob:none HEAD")
+                string expansionRoot = kind == "missing-pack-root" ? initialCommit : "HEAD";
+                string[] expandedIds = GitProcess.Invoke(source, "rev-list --objects --no-object-names --filter=blob:none " + expansionRoot)
                     .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                 using MemoryStream packInput = new MemoryStream(Encoding.ASCII.GetBytes(string.Join("\n", expandedIds) + "\n"));
                 string packPrefix = Path.Combine(root, "response");
@@ -166,12 +168,13 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     ? new MemoryStream(Encoding.ASCII.GetBytes(requestedId + "\n"))
                     : null;
                 ProcessResult result = await Task.Run(() => ProcessHelper.Run(prefetchProcess, inputStream: standardInput, timeoutMs: 30000));
-                result.ExitCode.ShouldEqual(unexpectedPack ? 3 : 0, result.Output + result.Errors);
+                bool expectFailure = unexpectedPack || kind == "missing-pack-root";
+                result.ExitCode.ShouldEqual(expectFailure ? 3 : 0, result.Output + result.Errors);
                 requests.ShouldEqual(1);
                 Assert.That(requestedIds, Is.EqualTo(new[] { requestedId }));
                 wireDepth.ShouldEqual(depth == 0 ? 1 : depth);
                 acceptHeaders.Last().ShouldEqual(depth == 0 ? "application/x-gvfs-loose-objects" : "application/x-git-packfile");
-                if (!unexpectedPack)
+                if (!expectFailure)
                 {
                     ObjectExists(repo, environment, requestedId).ShouldEqual(true);
                     ObjectExists(repo, environment, commit).ShouldEqual(depth > 0 || requestedId == commit);
