@@ -12,6 +12,19 @@
   <!-- Include custom MSBuild targets/tasks -->
   <Import Project="$(MSBuildThisFileDirectory)GVFS\GVFS.MSBuild\GVFS.targets" />
 
+  <!-- VC++ includes the optional ATL library path even when ATL is not installed. -->
+  <Target Name="_RemoveMissingAtlLibraryPath"
+          BeforeTargets="SetBuildDefaultEnvironmentVariables"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(VCToolsInstallDir)' != '' and !Exists('$(VCToolsInstallDir)atlmfc\lib\$(Platform)')">
+    <ItemGroup>
+      <_NativeLibraryPath Include="$(LibraryPath)" />
+      <_NativeLibraryPath Remove="$(VCToolsInstallDir)atlmfc\lib\$(Platform)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <LibraryPath>@(_NativeLibraryPath)</LibraryPath>
+    </PropertyGroup>
+  </Target>
+
   <!-- CI opts into coverage. Release and local publishes omit this package by default. -->
   <PropertyGroup Condition="'$(AotMsCodeCoverageInstrumentation)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
@@ -105,9 +118,10 @@
     <Error Condition="'$(UseTerrapinAssetCache)' == 'true' and ('$(TerrapinRetrievalToolPath)' == '' or !Exists('$(TerrapinRetrievalToolPath)'))"
            Text="UseTerrapinAssetCache=true but TerrapinRetrievalToolPath is empty or does not exist. The release pipeline must pre-download the Microsoft.Build.Vcpkg NuGet package and pass -p:TerrapinRetrievalToolPath=&lt;path-to-TerrapinRetrievalTool.exe&gt;." />
 
-    <Exec Command="&quot;$(_VcpkgExe)&quot; install --x-wait-for-lock --triplet $(VfsArch)-windows-static-aot --x-install-root=&quot;$(RepoOutPath)vcpkg_installed\static&quot; $(_VcpkgManifestArg) $(_VcpkgAssetSources)"
+    <!-- vcvarsall can set VCPKG_ROOT to a different vcpkg installation. -->
+    <Exec Command="set &quot;VCPKG_ROOT=&quot; &amp;&amp; &quot;$(_VcpkgExe)&quot; install --x-wait-for-lock --triplet $(VfsArch)-windows-static-aot --x-install-root=&quot;$(RepoOutPath)vcpkg_installed\static&quot; $(_VcpkgManifestArg) $(_VcpkgAssetSources)"
           StandardOutputImportance="High" StandardErrorImportance="High" />
-    <Exec Command="&quot;$(_VcpkgExe)&quot; install --x-wait-for-lock --triplet $(VfsArch)-windows-dynamic --x-install-root=&quot;$(RepoOutPath)vcpkg_installed\dynamic&quot; $(_VcpkgManifestArg) $(_VcpkgAssetSources)"
+    <Exec Command="set &quot;VCPKG_ROOT=&quot; &amp;&amp; &quot;$(_VcpkgExe)&quot; install --x-wait-for-lock --triplet $(VfsArch)-windows-dynamic --x-install-root=&quot;$(RepoOutPath)vcpkg_installed\dynamic&quot; $(_VcpkgManifestArg) $(_VcpkgAssetSources)"
           StandardOutputImportance="High" StandardErrorImportance="High" />
 
     <Error Condition="!Exists('$(RepoOutPath)vcpkg_installed\dynamic\$(VfsArch)-windows-dynamic\bin\git2.dll')"

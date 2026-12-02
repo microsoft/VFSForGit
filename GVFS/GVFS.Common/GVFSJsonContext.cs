@@ -43,6 +43,7 @@ namespace GVFS.Common
     [JsonSerializable(typeof(NamedPipeMessages.PrefetchBlobs.Response), TypeInfoPropertyName = "PrefetchBlobsResponse")]
     [JsonSerializable(typeof(TelemetryDaemonEventListener.PipeMessage))]
     [JsonSerializable(typeof(PrettyConsoleEventListener.ConsoleOutputPayload))]
+    [JsonSerializable(typeof(EventMetadata))]
     internal partial class GVFSJsonContext : JsonSerializerContext
     {
     }

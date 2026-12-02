@@ -4,7 +4,7 @@
 ; General documentation on how to use InnoSetup scripts: http://www.jrsoftware.org/ishelp/index.php
 
 #define MyAppName "VFS for Git"
-#define MyAppInstallerVersion GetFileVersion(LayoutDir + "\GVFS.exe")
+#define MyAppInstallerVersion GetVersionNumbersString(LayoutDir + "\GVFS.exe")
 #define MyAppPublisher "Microsoft"
 #define MyAppPublisherURL "http://www.microsoft.com"
 #define MyAppURL "https://github.com/microsoft/VFSForGit"
@@ -38,9 +38,7 @@ AppPublisherURL={#MyAppPublisherURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 AppCopyright=Copyright (c) Microsoft 2021
-BackColor=clWhite
-BackSolid=yes
-DefaultDirName={pf}\{#MyAppName}
+DefaultDirName={commonpf}\{#MyAppName}
 OutputBaseFilename=SetupGVFS.{#GVFSVersion}{#ArchSuffix}
 OutputDir=Setup
 Compression=lzma2
@@ -53,7 +51,6 @@ SetupIconFile="{#LayoutDir}\GitVirtualFileSystem.ico"
 ArchitecturesInstallIn64BitMode={#TargetArch}
 ArchitecturesAllowed={#TargetArch}
 WizardImageStretch=no
-WindowResizable=no
 CloseApplications=no
 ChangesEnvironment=yes
 RestartIfNeededByRun=yes

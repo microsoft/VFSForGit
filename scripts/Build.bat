@@ -52,13 +52,8 @@ REM .NET 10 SDK ships MSBuild 18.x; VS 2022 ships MSBuild 17.x.
 REM Managed (csproj) projects require MSBuild 18.x via "dotnet build".
 REM Native C++ (vcxproj) projects require VS MSBuild with VC++ targets.
 
-ECHO ^**********************
-ECHO ^* Restoring Packages *
-ECHO ^**********************
-dotnet restore "%VFS_SRCDIR%\GVFS.sln" ^
-        /v:%VERBOSITY% ^
-        /p:Configuration=%CONFIGURATION% ^
-        /p:VfsArch=%ARCH% || GOTO ERROR
+REM Each dotnet publish below restores its managed project and references.
+REM Do not restore the solution with dotnet: it cannot restore vcxproj projects.
 
 ECHO ^*************************************
 ECHO ^* Installing vcpkg native libraries *
