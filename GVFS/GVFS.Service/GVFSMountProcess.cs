@@ -18,6 +18,14 @@ namespace GVFS.Service
 
         public bool MountRepository(string repoRoot, int sessionId)
         {
+            using (CurrentUser currentUser = new CurrentUser(this.tracer, sessionId))
+            {
+                return this.MountRepository(repoRoot, currentUser);
+            }
+        }
+
+        public bool MountRepository(string repoRoot, CurrentUser currentUser)
+        {
             if (!ProjFSFilter.IsServiceRunning(this.tracer))
             {
                 string error;
@@ -28,58 +36,55 @@ namespace GVFS.Service
                 }
             }
 
-            using (CurrentUser currentUser = new CurrentUser(this.tracer, sessionId))
+            SafeProcessHandle mountHandle;
+            int mountProcessId;
+            if (!this.TryCallGVFSMount(repoRoot, currentUser, out mountHandle, out mountProcessId))
             {
-                SafeProcessHandle mountHandle;
-                int mountProcessId;
-                if (!this.TryCallGVFSMount(repoRoot, currentUser, out mountHandle, out mountProcessId))
+                this.tracer.RelatedError($"{nameof(this.MountRepository)}: Unable to start the GVFS.exe process.");
+                return false;
+            }
+
+            // Always own the handle for the rest of this call so the
+            // kernel keeps the process object alive while we poll it.
+            using (mountHandle)
+            {
+                string errorMessage;
+                string pipeName = GVFSPlatform.Instance.GetNamedPipeName(repoRoot);
+                string worktreeError;
+                GVFSEnlistment.WorktreeInfo wtInfo = GVFSEnlistment.TryGetWorktreeInfo(repoRoot, out worktreeError);
+                if (worktreeError != null)
                 {
-                    this.tracer.RelatedError($"{nameof(this.MountRepository)}: Unable to start the GVFS.exe process.");
+                    this.tracer.RelatedError($"Failed to check worktree status for '{repoRoot}': {worktreeError}");
                     return false;
                 }
 
-                // Always own the handle for the rest of this call so the
-                // kernel keeps the process object alive while we poll it.
-                using (mountHandle)
+                if (wtInfo?.SharedGitDir != null)
                 {
-                    string errorMessage;
-                    string pipeName = GVFSPlatform.Instance.GetNamedPipeName(repoRoot);
-                    string worktreeError;
-                    GVFSEnlistment.WorktreeInfo wtInfo = GVFSEnlistment.TryGetWorktreeInfo(repoRoot, out worktreeError);
-                    if (worktreeError != null)
+                    string enlistmentRoot = wtInfo.GetEnlistmentRoot();
+                    if (enlistmentRoot != null)
                     {
-                        this.tracer.RelatedError($"Failed to check worktree status for '{repoRoot}': {worktreeError}");
-                        return false;
+                        pipeName = GVFSPlatform.Instance.GetNamedPipeName(enlistmentRoot) + wtInfo.PipeSuffix;
                     }
+                }
 
-                    if (wtInfo?.SharedGitDir != null)
-                    {
-                        string enlistmentRoot = wtInfo.GetEnlistmentRoot();
-                        if (enlistmentRoot != null)
-                        {
-                            pipeName = GVFSPlatform.Instance.GetNamedPipeName(enlistmentRoot) + wtInfo.PipeSuffix;
-                        }
-                    }
+                // Track the spawned mount process so the wait short-circuits
+                // when it dies early — e.g. on argument-parsing failures that
+                // exit before any log file is created. Without this, the
+                // service would block for the full 60-second pipe timeout
+                // with no diagnostic beyond "not responding."
+                //
+                // We use the SafeProcessHandle returned by TryRunAs rather
+                // than Process.GetProcessById(pid) so we cannot race against
+                // the child exiting between CreateProcessAsUser and the
+                // lookup, and cannot alias a reused PID.
+                SafeProcessHandle handle = mountHandle;
+                Func<GVFSEnlistment.MountProcessSnapshot> snapshot =
+                    () => SnapshotMountProcess(handle, mountProcessId);
 
-                    // Track the spawned mount process so the wait short-circuits
-                    // when it dies early — e.g. on argument-parsing failures that
-                    // exit before any log file is created. Without this, the
-                    // service would block for the full 60-second pipe timeout
-                    // with no diagnostic beyond "not responding."
-                    //
-                    // We use the SafeProcessHandle returned by TryRunAs rather
-                    // than Process.GetProcessById(pid) so we cannot race against
-                    // the child exiting between CreateProcessAsUser and the
-                    // lookup, and cannot alias a reused PID.
-                    SafeProcessHandle handle = mountHandle;
-                    Func<GVFSEnlistment.MountProcessSnapshot> snapshot =
-                        () => SnapshotMountProcess(handle, mountProcessId);
-
-                    if (!GVFSEnlistment.WaitUntilMounted(this.tracer, pipeName, repoRoot, unattended: false, snapshot, out errorMessage))
-                    {
-                        this.tracer.RelatedError(errorMessage);
-                        return false;
-                    }
+                if (!GVFSEnlistment.WaitUntilMounted(this.tracer, pipeName, repoRoot, unattended: false, snapshot, out errorMessage))
+                {
+                    this.tracer.RelatedError(errorMessage);
+                    return false;
                 }
             }
 

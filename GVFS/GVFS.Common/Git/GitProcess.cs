@@ -481,6 +481,21 @@ namespace GVFS.Common.Git
             return result.ExitCodeIsSuccess;
         }
 
+        public bool CanDiscoverRepository()
+        {
+            // An explicit --git-dir bypasses Git's ownership check. Let Git discover the
+            // repository and evaluate protected safe.directory config as the caller.
+            return this.InvokeGitImpl(
+                "rev-parse --show-toplevel",
+                workingDirectory: this.workingDirectoryRoot,
+                dotGitDirectory: null,
+                useReadObjectHook: false,
+                writeStdIn: null,
+                parseStdOutLine: null,
+                timeoutMs: 30000,
+                usePreCommandHook: false).ExitCodeIsSuccess;
+        }
+
         protected virtual EventMetadata GetAuthenticationConfiguration(string repoUrl, Dictionary<string, string> credentialFillEnvironment, ITracer tracer)
         {
             return AuthenticationConfiguration.Collect(

@@ -501,6 +501,41 @@ namespace GVFS.Common.NamedPipes
             }
         }
 
+        public class MountAsSessionOwnerRequest
+        {
+            public const string Header = nameof(MountAsSessionOwnerRequest);
+
+            public enum MountOutcome
+            {
+                Failure,
+                NotApplicable,
+                Mounted
+            }
+
+            public string EnlistmentRoot { get; set; }
+
+            public static MountAsSessionOwnerRequest FromMessage(Message message)
+            {
+                return GVFSJsonOptions.Deserialize<MountAsSessionOwnerRequest>(message.Body);
+            }
+
+            public Message ToMessage()
+            {
+                return new Message(Header, GVFSJsonOptions.Serialize(this));
+            }
+
+            public class Response : BaseResponse<MountAsSessionOwnerRequest>
+            {
+                public MountOutcome Outcome { get; set; }
+                public string NotApplicableReason { get; set; }
+
+                public static Response FromMessage(Message message)
+                {
+                    return GVFSJsonOptions.Deserialize<Response>(message.Body);
+                }
+            }
+        }
+
         public class GetActiveRepoListRequest
         {
             public const string Header = nameof(GetActiveRepoListRequest);

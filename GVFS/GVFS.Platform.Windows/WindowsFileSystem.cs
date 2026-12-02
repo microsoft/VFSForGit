@@ -325,6 +325,36 @@ namespace GVFS.Platform.Windows
             return true;
         }
 
+        public bool IsEnlistmentOwnedBy(string repoRoot, string ownerSid)
+        {
+            if (string.IsNullOrEmpty(ownerSid))
+            {
+                return false;
+            }
+
+            string workingDirectory = Path.Combine(repoRoot, GVFSConstants.WorkingDirectoryRootName);
+            string gitDirectory = Path.Combine(workingDirectory, GVFSConstants.DotGit.Root);
+            string metadataDirectory = Path.Combine(repoRoot, WindowsPlatform.DotGVFSRoot);
+
+            // Linked worktrees and reparse points need a separate ownership model.
+            foreach (string path in new[] { repoRoot, workingDirectory, gitDirectory, metadataDirectory })
+            {
+                if (!Directory.Exists(path) ||
+                    (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                    !this.TryGetNormalizedPath(path, out string normalizedPath, out _) ||
+                    !string.Equals(Path.GetFullPath(path).TrimEnd('\\'), normalizedPath.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(
+                        new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)).Value,
+                        ownerSid,
+                        StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return GVFSEnlistment.TryGetWorktreeInfo(repoRoot, out string error) == null && error == null;
+        }
+
         /// <summary>
         /// On Windows, if the current user is elevated, the owner of the directory will be the Administrators group by default.
         /// This runs afoul of the git "dubious ownership" check, which can fail if either the .git directory or the working directory
