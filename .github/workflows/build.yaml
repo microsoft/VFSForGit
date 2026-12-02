@@ -306,15 +306,16 @@ jobs:
       env:
         # The instrumentation tool targets net8.0 but supports newer runtimes.
         DOTNET_ROLL_FORWARD: LatestMajor
+        TreatCompilerWarningsAsErrors: ${{ github.event_name == 'pull_request' }}
       run: src\scripts\Build.bat ${{ matrix.configuration }} 0.2.173.2 minimal ${{ matrix.architecture }}
 
-    - name: Test coverage scripts
+    - name: Test PowerShell scripts
       if: steps.skip.outputs.result != 'true'
       shell: pwsh
       run: |
         Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -ErrorAction Stop
         Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
-        Invoke-Pester -Path src\scripts\Merge-Coverage.Tests.ps1,src\scripts\Invoke-Coverage.Tests.ps1,src\scripts\Assert-AotCoverage.Tests.ps1 -CI
+        Invoke-Pester -Path src\scripts\*.Tests.ps1 -CI
 
     - name: Locate coverage collector
       if: steps.skip.outputs.result != 'true' && env.AotMsCodeCoverageInstrumentation == 'true'
