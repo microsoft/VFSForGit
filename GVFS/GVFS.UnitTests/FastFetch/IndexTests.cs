@@ -39,15 +39,18 @@ namespace GVFS.UnitTests.FastFetch
             }
         }
 
-        [TestCase(2)]
-        [TestCase(3)]
-        [TestCase(4)]
+        [TestCase(2, 1)]
+        [TestCase(3, 1)]
+        [TestCase(4, 1)]
+        [TestCase(2, 8)]
+        [TestCase(3, 8)]
+        [TestCase(4, 8)]
         [Category(CategoryConstants.ExceptionExpected)]
-        public void ParseIndexRejectsTruncatedPath(int version)
+        public void ParseIndexRejectsTruncatedPathField(int version, int missingByteCount)
         {
             global::FastFetch.Index index = CreateParser();
             byte[] data = CreateIndex(version);
-            using (MemoryStream stream = new MemoryStream(data, 0, data.Length - 1))
+            using (MemoryStream stream = new MemoryStream(data, 0, data.Length - missingByteCount))
             {
                 Assert.Throws<EndOfStreamException>(() => index.ParseIndex(stream));
             }
