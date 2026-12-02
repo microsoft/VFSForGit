@@ -38,7 +38,7 @@ namespace GVFS.Common.NamedPipes
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("Area", "AllowAllLocksNamedPipeServer");
                         metadata.Add("Header", message.Header);
-                        tracer.RelatedWarning(metadata, "HandleRequest: Unknown request", Keywords.Telemetry);
+                        tracer.RelatedWarning(10279, metadata, "HandleRequest: Unknown request", Keywords.Telemetry);
                     }
 
                     break;

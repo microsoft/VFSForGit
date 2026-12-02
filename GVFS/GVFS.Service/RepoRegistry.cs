@@ -42,7 +42,7 @@ namespace GVFS.Service
             metadata.Add("Area", EtwArea);
             metadata.Add("registryParentFolderPath", this.registryParentFolderPath);
             metadata.Add(TracingConstants.MessageKey.InfoMessage, "RepoRegistry created");
-            this.tracer.RelatedEvent(EventLevel.Informational, "RepoRegistry_Created", metadata);
+            this.tracer.RelatedEvent(10589, EventLevel.Informational, "RepoRegistry_Created", metadata);
         }
 
         public void Upgrade()
@@ -100,13 +100,13 @@ namespace GVFS.Service
                     Dictionary<string, RepoRegistration> allRepos = this.ReadRegistry();
                     foreach (RepoRegistration repo in allRepos.Values)
                     {
-                        this.tracer.RelatedInfo(repo.ToString());
+                        this.tracer.RelatedInfo(10590, repo.ToString());
                     }
                 }
             }
             catch (Exception e)
             {
-                this.tracer.RelatedError("Error while tracing repos: {0}", e.ToString());
+                this.tracer.RelatedError(10591, "Error while tracing repos: {0}", e.ToString());
             }
         }
 
@@ -174,7 +174,7 @@ namespace GVFS.Service
 
         public void AutoMountRepos(string userId, int sessionId, bool checkDirectoryExists = true)
         {
-            using (ITracer activity = this.tracer.StartActivity("AutoMount", EventLevel.Informational))
+            using (ITracer activity = this.tracer.StartActivity(10592, "AutoMount", EventLevel.Informational))
             {
                 List<RepoRegistration> activeRepos = this.GetActiveReposForUser(userId);
                 foreach (RepoRegistration repo in activeRepos)
@@ -220,7 +220,7 @@ namespace GVFS.Service
                             metadata.Add("Area", EtwArea);
                             metadata.Add("OnDiskVersion", versionString);
                             metadata.Add("ExpectedVersion", versionString);
-                            this.tracer.RelatedError(metadata, "ReadRegistry: Unsupported version");
+                            this.tracer.RelatedError(10593, metadata, "ReadRegistry: Unsupported version");
                         }
 
                         return allRepos;
@@ -245,7 +245,7 @@ namespace GVFS.Service
                                         metadata.Add("registration.EnlistmentRoot", registration.EnlistmentRoot);
                                         metadata.Add(nameof(normalizedEnlistmentRootPath), normalizedEnlistmentRootPath);
                                         metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.ReadRegistry)}: Mapping registered enlistment root to final path");
-                                        this.tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.ReadRegistry)}_NormalizedPathMapping", metadata);
+                                        this.tracer.RelatedEvent(10594, EventLevel.Informational, $"{nameof(this.ReadRegistry)}_NormalizedPathMapping", metadata);
                                     }
                                 }
                                 else
@@ -254,7 +254,7 @@ namespace GVFS.Service
                                     metadata.Add("registration.EnlistmentRoot", registration.EnlistmentRoot);
                                     metadata.Add("NormalizedEnlistmentRootPath", normalizedEnlistmentRootPath);
                                     metadata.Add("ErrorMessage", errorMessage);
-                                    this.tracer.RelatedWarning(metadata, $"{nameof(this.ReadRegistry)}: Failed to get normalized path name for registed enlistment root");
+                                    this.tracer.RelatedWarning(10595, metadata, $"{nameof(this.ReadRegistry)}: Failed to get normalized path name for registed enlistment root");
                                 }
 
                                 if (normalizedEnlistmentRootPath != null)
@@ -268,7 +268,7 @@ namespace GVFS.Service
                                 metadata.Add("Area", EtwArea);
                                 metadata.Add("entry", entry);
                                 metadata.Add("Exception", e.ToString());
-                                this.tracer.RelatedError(metadata, "ReadRegistry: Failed to read entry");
+                                this.tracer.RelatedError(10596, metadata, "ReadRegistry: Failed to read entry");
                             }
                         }
                     }
@@ -317,7 +317,7 @@ namespace GVFS.Service
                 }
                 catch (Exception e)
                 {
-                    this.tracer.RelatedError("Unable to get list of active repos for user {0}: {1}", ownerSID, e.ToString());
+                    this.tracer.RelatedError(10597, "Unable to get list of active repos for user {0}: {1}", ownerSID, e.ToString());
                     return new List<RepoRegistration>();
                 }
             }

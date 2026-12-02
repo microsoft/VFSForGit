@@ -71,7 +71,7 @@ namespace GVFS.Virtualization.Projection
 
             public void Shrink()
             {
-                using (ITracer tracer = this.tracer.StartActivity("ShrinkPool", EventLevel.Informational))
+                using (ITracer tracer = this.tracer.StartActivity(10700, "ShrinkPool", EventLevel.Informational))
                 {
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Area", EtwArea);
@@ -102,7 +102,7 @@ namespace GVFS.Virtualization.Projection
 
             protected void ExpandPool()
             {
-                using (ITracer tracer = this.tracer.StartActivity("ExpandPool", EventLevel.Informational))
+                using (ITracer tracer = this.tracer.StartActivity(10701, "ExpandPool", EventLevel.Informational))
                 {
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Area", EtwArea);

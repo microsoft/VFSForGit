@@ -62,7 +62,7 @@ namespace GVFS.Virtualization.BlobSize
             {
                 EventMetadata metadata = this.CreateEventMetadata(ex);
                 metadata.Add("SqliteErrorCode", ex.SqliteErrorCode);
-                this.tracer.RelatedWarning(metadata, $"{nameof(BlobSizes)}.{nameof(this.Initialize)}: database corrupt, deleting and recreating");
+                this.tracer.RelatedWarning(10646, metadata, $"{nameof(BlobSizes)}.{nameof(this.Initialize)}: database corrupt, deleting and recreating");
 
                 SqliteConnection.ClearAllPools();
                 this.DeleteDatabaseFiles();
@@ -143,7 +143,7 @@ namespace GVFS.Virtualization.BlobSize
                     {
                         userVersionCommand.CommandText = $"PRAGMA user_version=1;";
                         userVersionCommand.ExecuteNonQuery();
-                        this.tracer.RelatedInfo($"{nameof(BlobSize)}.{nameof(this.Initialize)}: setting user_version to 1");
+                        this.tracer.RelatedInfo(10647, $"{nameof(BlobSize)}.{nameof(this.Initialize)}: setting user_version to 1");
                     }
                     else
                     {
@@ -164,7 +164,7 @@ namespace GVFS.Virtualization.BlobSize
                     }
                 }
 
-                this.tracer.RelatedEvent(EventLevel.Informational, $"{nameof(BlobSize)}_{nameof(this.Initialize)}_db_settings", databaseMetadata);
+                this.tracer.RelatedEvent(10648, EventLevel.Informational, $"{nameof(BlobSize)}_{nameof(this.Initialize)}_db_settings", databaseMetadata);
 
                 using (SqliteCommand createTableCommand = connection.CreateCommand())
                 {
@@ -209,7 +209,7 @@ namespace GVFS.Virtualization.BlobSize
                                 metadata.Add(nameof(errorCode), errorCode);
                                 metadata.Add(nameof(error), error);
                                 metadata.Add(nameof(failCount), failCount);
-                                this.tracer.RelatedWarning(metadata, $"{nameof(this.flushDataThread)}: {nameof(BlobSizesDatabaseWriter.TryAddSizes)} failed");
+                                this.tracer.RelatedWarning(10649, metadata, $"{nameof(this.flushDataThread)}: {nameof(BlobSizesDatabaseWriter.TryAddSizes)} failed");
                             }
 
                             Thread.Sleep(SaveSizesRetryDelayMS);
@@ -223,7 +223,7 @@ namespace GVFS.Virtualization.BlobSize
                         {
                             EventMetadata metadata = this.CreateEventMetadata();
                             metadata.Add(nameof(failCount), failCount);
-                            this.tracer.RelatedEvent(
+                            this.tracer.RelatedEvent(10650,
                                 EventLevel.Informational,
                                 $"{nameof(this.FlushDbThreadMain)}_{nameof(BlobSizesDatabaseWriter.TryAddSizes)}_SucceededAfterFailing",
                                 metadata);
@@ -240,7 +240,7 @@ namespace GVFS.Virtualization.BlobSize
         private void LogErrorAndExit(string message, Exception e = null)
         {
             EventMetadata metadata = this.CreateEventMetadata(e);
-            this.tracer.RelatedError(metadata, message);
+            this.tracer.RelatedError(10651, metadata, message);
             Environment.Exit(1);
         }
 

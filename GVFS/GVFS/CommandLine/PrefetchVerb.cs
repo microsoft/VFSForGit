@@ -134,7 +134,7 @@ namespace GVFS.CommandLine
 
         protected override void Execute(GVFSEnlistment enlistment)
         {
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "Prefetch"))
+            using (JsonTracer tracer = new JsonTracer(10773, GVFSConstants.GVFSEtwProviderName, "Prefetch"))
             {
                 if (this.Verbose)
                 {
@@ -172,7 +172,7 @@ namespace GVFS.CommandLine
                     metadata.Add("FoldersFromStdIn", this.FoldersFromStdIn);
                     metadata.Add("HydrateFiles", this.HydrateFiles);
                     metadata.Add("PrefetchOffloadEnabled", prefetchOffloadEnabled);
-                    tracer.RelatedEvent(EventLevel.Informational, "PerformPrefetch", metadata);
+                    tracer.RelatedEvent(10774, EventLevel.Informational, "PerformPrefetch", metadata);
 
                     if (this.Commits)
                     {
@@ -291,7 +291,7 @@ namespace GVFS.CommandLine
                         enlistment.WorkingDirectoryRoot);
                     foreach (Exception innerException in aggregateException.Flatten().InnerExceptions)
                     {
-                        tracer.RelatedError(
+                        tracer.RelatedError(10775,
                             new EventMetadata
                             {
                                 { "Verb", typeof(PrefetchVerb).Name },
@@ -307,7 +307,7 @@ namespace GVFS.CommandLine
                     this.Output.WriteLine(
                         "Cannot prefetch {0}. " + ConsoleHelper.GetGVFSLogMessage(enlistment.WorkingDirectoryRoot),
                         enlistment.WorkingDirectoryRoot);
-                    tracer.RelatedError(
+                    tracer.RelatedError(10776,
                         new EventMetadata
                         {
                             { "Verb", typeof(PrefetchVerb).Name },
@@ -381,21 +381,21 @@ namespace GVFS.CommandLine
             {
                 if (!pipeClient.Connect())
                 {
-                    tracer.RelatedInfo("TryPrefetchCommitsViaMountProcess: Mount not running, falling back to direct prefetch");
+                    tracer.RelatedInfo(10777, "TryPrefetchCommitsViaMountProcess: Mount not running, falling back to direct prefetch");
                     return false;
                 }
 
                 NamedPipeMessages.Message request = new NamedPipeMessages.Message(NamedPipeMessages.PrefetchCommits.Request, null);
                 if (!pipeClient.TrySendRequest(request))
                 {
-                    tracer.RelatedWarning("TryPrefetchCommitsViaMountProcess: Failed to send request, falling back to direct prefetch");
+                    tracer.RelatedWarning(10778, "TryPrefetchCommitsViaMountProcess: Failed to send request, falling back to direct prefetch");
                     return false;
                 }
 
                 NamedPipeMessages.Message response;
                 if (!pipeClient.TryReadResponse(out response))
                 {
-                    tracer.RelatedWarning("TryPrefetchCommitsViaMountProcess: Failed to read response, falling back to direct prefetch");
+                    tracer.RelatedWarning(10779, "TryPrefetchCommitsViaMountProcess: Failed to read response, falling back to direct prefetch");
                     return false;
                 }
 
@@ -407,7 +407,7 @@ namespace GVFS.CommandLine
 
                         if (prefetchResponse.Success)
                         {
-                            tracer.RelatedInfo("TryPrefetchCommitsViaMountProcess: Mount completed prefetch successfully");
+                            tracer.RelatedInfo(10780, "TryPrefetchCommitsViaMountProcess: Mount completed prefetch successfully");
                             return true;
                         }
 
@@ -415,12 +415,12 @@ namespace GVFS.CommandLine
                         return true;
 
                     case NamedPipeMessages.PrefetchCommits.MountNotReadyResult:
-                        tracer.RelatedInfo("TryPrefetchCommitsViaMountProcess: Mount not ready, falling back to direct prefetch");
+                        tracer.RelatedInfo(10781, "TryPrefetchCommitsViaMountProcess: Mount not ready, falling back to direct prefetch");
                         return false;
 
                     default:
                         // Older mount that doesn't recognize PrefetchCommits
-                        tracer.RelatedInfo("TryPrefetchCommitsViaMountProcess: Unexpected response '{0}', falling back to direct prefetch", response.Header);
+                        tracer.RelatedInfo(10782, "TryPrefetchCommitsViaMountProcess: Unexpected response '{0}', falling back to direct prefetch", response.Header);
                         return false;
                 }
             }
@@ -443,7 +443,7 @@ namespace GVFS.CommandLine
             {
                 if (!pipeClient.Connect())
                 {
-                    tracer.RelatedInfo("TryPrefetchBlobsViaMountProcess: Mount not running, falling back to direct prefetch");
+                    tracer.RelatedInfo(10783, "TryPrefetchBlobsViaMountProcess: Mount not running, falling back to direct prefetch");
                     return false;
                 }
 
@@ -456,14 +456,14 @@ namespace GVFS.CommandLine
 
                 if (!pipeClient.TrySendRequest(request.CreateMessage()))
                 {
-                    tracer.RelatedWarning("TryPrefetchBlobsViaMountProcess: Failed to send request, falling back to direct prefetch");
+                    tracer.RelatedWarning(10784, "TryPrefetchBlobsViaMountProcess: Failed to send request, falling back to direct prefetch");
                     return false;
                 }
 
                 NamedPipeMessages.Message response;
                 if (!pipeClient.TryReadResponse(out response))
                 {
-                    tracer.RelatedWarning("TryPrefetchBlobsViaMountProcess: Failed to read response, falling back to direct prefetch");
+                    tracer.RelatedWarning(10785, "TryPrefetchBlobsViaMountProcess: Failed to read response, falling back to direct prefetch");
                     return false;
                 }
 
@@ -475,7 +475,7 @@ namespace GVFS.CommandLine
 
                         if (blobResponse.Success)
                         {
-                            tracer.RelatedInfo("TryPrefetchBlobsViaMountProcess: Mount completed blob prefetch successfully");
+                            tracer.RelatedInfo(10786, "TryPrefetchBlobsViaMountProcess: Mount completed blob prefetch successfully");
 
                             Console.WriteLine();
                             Console.WriteLine("Stats:");
@@ -490,11 +490,11 @@ namespace GVFS.CommandLine
                         return true;
 
                     case NamedPipeMessages.PrefetchBlobs.MountNotReadyResult:
-                        tracer.RelatedInfo("TryPrefetchBlobsViaMountProcess: Mount not ready, falling back to direct prefetch");
+                        tracer.RelatedInfo(10787, "TryPrefetchBlobsViaMountProcess: Mount not ready, falling back to direct prefetch");
                         return false;
 
                     default:
-                        tracer.RelatedInfo("TryPrefetchBlobsViaMountProcess: Unexpected response '{0}', falling back to direct prefetch", response.Header);
+                        tracer.RelatedInfo(10788, "TryPrefetchBlobsViaMountProcess: Unexpected response '{0}', falling back to direct prefetch", response.Header);
                         return false;
                 }
             }
@@ -517,7 +517,7 @@ namespace GVFS.CommandLine
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                tracer.RelatedWarning(
+                tracer.RelatedWarning(10789,
                     new EventMetadata { { "Exception", ex.ToString() } },
                     "Could not set the history prefetch window title.");
             }
@@ -580,7 +580,7 @@ namespace GVFS.CommandLine
                 }
                 else
                 {
-                    tracer.RelatedWarning($"Invalid value '{cacheSizeValue}' for {BlobPrefetcher.PrefetchCacheSizeConfigKey}, using default {BlobPrefetcher.DefaultPrefetchCacheSize}");
+                    tracer.RelatedWarning(10790, $"Invalid value '{cacheSizeValue}' for {BlobPrefetcher.PrefetchCacheSizeConfigKey}, using default {BlobPrefetcher.DefaultPrefetchCacheSize}");
                 }
             }
 
@@ -594,7 +594,7 @@ namespace GVFS.CommandLine
                         out prefetchCache,
                         out error))
                 {
-                    tracer.RelatedWarning("Unable to load prefetch cache: " + error);
+                    tracer.RelatedWarning(10791, "Unable to load prefetch cache: " + error);
                 }
             }
 
@@ -678,7 +678,7 @@ namespace GVFS.CommandLine
                     }
                     catch (BlobPrefetcher.FetchException e)
                     {
-                        tracer.RelatedError(e.Message);
+                        tracer.RelatedError(10792, e.Message);
                         return false;
                     }
                 };
@@ -803,7 +803,7 @@ namespace GVFS.CommandLine
 
             if (filesToHydrate.Count == 0)
             {
-                tracer.RelatedInfo("HydrateMatchingFiles: No files to hydrate");
+                tracer.RelatedInfo(10793, "HydrateMatchingFiles: No files to hydrate");
                 return;
             }
 
@@ -830,7 +830,7 @@ namespace GVFS.CommandLine
                             // RelatedWarning defaults to Keywords.None, which the telemetry pipe
                             // filters out — pass Keywords.Telemetry explicitly so this failure is
                             // actually visible, matching RelatedError's default elsewhere.
-                            tracer.RelatedWarning(metadata, "HydrateMatchingFiles: Failed to hydrate " + filePath, Keywords.Telemetry);
+                            tracer.RelatedWarning(10794, metadata, "HydrateMatchingFiles: Failed to hydrate " + filePath, Keywords.Telemetry);
                             Interlocked.Increment(ref failedCount);
                         }
                     });

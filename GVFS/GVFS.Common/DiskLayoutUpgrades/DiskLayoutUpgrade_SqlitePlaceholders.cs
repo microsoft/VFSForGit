@@ -25,7 +25,7 @@ namespace GVFS.Common.DiskLayoutUpgrades
                     out placeholderList,
                     out error))
                 {
-                    tracer.RelatedError("Failed to open placeholder list database: " + error);
+                    tracer.RelatedError(10055, "Failed to open placeholder list database: " + error);
                     return false;
                 }
 
@@ -42,7 +42,7 @@ namespace GVFS.Common.DiskLayoutUpgrades
             }
             catch (Exception ex)
             {
-                tracer.RelatedError("Error updating placeholder list database to SQLite: " + ex.ToString());
+                tracer.RelatedError(10056, "Error updating placeholder list database to SQLite: " + ex.ToString());
                 return false;
             }
 

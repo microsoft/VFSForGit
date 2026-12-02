@@ -46,7 +46,7 @@ namespace GVFS.Service.Handlers
                 return;
             }
 
-            using (ITracer activity = this.tracer.StartActivity(message.Header, EventLevel.Informational, new EventMetadata { { nameof(request), request } }))
+            using (ITracer activity = this.tracer.StartActivity(10552, message.Header, EventLevel.Informational, new EventMetadata { { nameof(request), request } }))
             {
                 try
                 {
@@ -59,7 +59,7 @@ namespace GVFS.Service.Handlers
                     metadata.Add("Header", message.Header);
                     metadata.Add("Exception", ex.ToString());
 
-                    activity.RelatedError(metadata, $"Could not deserialize {this.requestDescription} request: {ex.Message}");
+                    activity.RelatedError(10553, metadata, $"Could not deserialize {this.requestDescription} request: {ex.Message}");
                 }
             }
         }
@@ -117,7 +117,7 @@ namespace GVFS.Service.Handlers
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Area", this.etwArea);
                     metadata.Add("Header", message.Header);
-                    tracer.RelatedWarning(metadata, "HandleNewConnection: Unknown request", Keywords.Telemetry);
+                    tracer.RelatedWarning(10554, metadata, "HandleNewConnection: Unknown request", Keywords.Telemetry);
 
                     this.TrySendResponse(tracer, NamedPipeMessages.UnknownRequest, connection);
                     break;
@@ -131,7 +131,7 @@ namespace GVFS.Service.Handlers
         {
             if (!connection.TrySendResponse(message))
             {
-                tracer.RelatedError($"{nameof(this.TrySendResponse)}: Could not send response to client. Reply Info: {message}");
+                tracer.RelatedError(10555, $"{nameof(this.TrySendResponse)}: Could not send response to client. Reply Info: {message}");
             }
         }
 
@@ -154,7 +154,7 @@ namespace GVFS.Service.Handlers
                     this.pendingUpgradeTimer = new Timer(
                         _ =>
                         {
-                            tracer.RelatedInfo("TryDeferredPendingUpgradeCheck: Checking pending upgrade after unmount");
+                            tracer.RelatedInfo(10556, "TryDeferredPendingUpgradeCheck: Checking pending upgrade after unmount");
                             PendingUpgradeHandler.TryApplyPendingUpgrade(tracer);
                         },
                         null,

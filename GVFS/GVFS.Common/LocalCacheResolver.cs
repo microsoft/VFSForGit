@@ -72,7 +72,7 @@ namespace GVFS.Common
                     if (!this.TryAcquireLockWithRetries(tracer, mappingLock))
                     {
                         errorMessage = "Failed to acquire lock file at " + lockPath;
-                        tracer.RelatedError(nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": " + errorMessage);
+                        tracer.RelatedError(10210, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": " + errorMessage);
                         return false;
                     }
 
@@ -87,7 +87,7 @@ namespace GVFS.Common
                                 if (mappingDataVersion != CurrentMappingDataVersion)
                                 {
                                     errorMessage = string.Format("Mapping file has different version than expected: {0} Actual: {1}", CurrentMappingDataVersion, mappingDataVersion);
-                                    tracer.RelatedError(nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": " + errorMessage);
+                                    tracer.RelatedError(10211, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": " + errorMessage);
                                     return false;
                                 }
                             }
@@ -104,7 +104,7 @@ namespace GVFS.Common
                                 metadata.Add("this.enlistment.RepoUrl", this.enlistment.RepoUrl);
                                 metadata.Add("currentCacheServer", currentCacheServer.ToString());
                                 metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": Found existing local cache key");
-                                tracer.RelatedEvent(EventLevel.Informational, "LocalCacheResolver_ExistingKey", metadata);
+                                tracer.RelatedEvent(10212, EventLevel.Informational, "LocalCacheResolver_ExistingKey", metadata);
 
                                 return true;
                             }
@@ -119,12 +119,12 @@ namespace GVFS.Common
                                 {
                                     metadata.Add("localCacheKey", localCacheKey);
                                     metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": Generated new local cache key");
-                                    tracer.RelatedEvent(EventLevel.Informational, "LocalCacheResolver_NewKey", metadata);
+                                    tracer.RelatedEvent(10213, EventLevel.Informational, "LocalCacheResolver_NewKey", metadata);
                                     return true;
                                 }
 
                                 metadata.Add("getLocalCacheKeyError", getLocalCacheKeyError);
-                                tracer.RelatedError(metadata, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": TryGetLocalCacheKeyFromRemoteCacheServers failed");
+                                tracer.RelatedError(10214, metadata, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": TryGetLocalCacheKeyFromRemoteCacheServers failed");
 
                                 errorMessage = "Failed to generate local cache key";
                                 return false;
@@ -144,7 +144,7 @@ namespace GVFS.Common
                 EventMetadata metadata = CreateEventMetadata(e);
                 metadata.Add("this.enlistment.RepoUrl", this.enlistment.RepoUrl);
                 metadata.Add("currentCacheServer", currentCacheServer.ToString());
-                tracer.RelatedError(metadata, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": Caught exception");
+                tracer.RelatedError(10215, metadata, nameof(this.TryGetLocalCacheKeyFromLocalConfigOrRemoteCacheServers) + ": Caught exception");
 
                 errorMessage = string.Format("Exception while getting local cache key: {0}", e.Message);
                 return false;
@@ -182,7 +182,7 @@ namespace GVFS.Common
                 EventMetadata metadata = CreateEventMetadata();
                 metadata.Add("mappingFilePath", mappingFilePath);
                 metadata.Add("error", error);
-                tracer.RelatedError(metadata, "TryOpenMappingFile: Could not open mapping file for local cache");
+                tracer.RelatedError(10216, metadata, "TryOpenMappingFile: Could not open mapping file for local cache");
 
                 return false;
             }
@@ -210,7 +210,7 @@ namespace GVFS.Common
                     metadata.Add("localCacheKey", localCacheKey);
                     metadata.Add("this.enlistment.RepoUrl", this.enlistment.RepoUrl);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.TryGetLocalCacheKeyFromRemoteCacheServers) + ": Found an existing a local key by cross referencing");
-                    tracer.RelatedEvent(EventLevel.Informational, "LocalCacheResolver_ExistingKeyFromCrossReferencing", metadata);
+                    tracer.RelatedEvent(10217, EventLevel.Informational, "LocalCacheResolver_ExistingKeyFromCrossReferencing", metadata);
                 }
                 else
                 {
@@ -221,7 +221,7 @@ namespace GVFS.Common
                     metadata.Add("localCacheKey", localCacheKey);
                     metadata.Add("this.enlistment.RepoUrl", this.enlistment.RepoUrl);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.TryGetLocalCacheKeyFromRemoteCacheServers) + ": Generated a new local key after cross referencing");
-                    tracer.RelatedEvent(EventLevel.Informational, "LocalCacheResolver_NewKeyAfterCrossReferencing", metadata);
+                    tracer.RelatedEvent(10218, EventLevel.Informational, "LocalCacheResolver_NewKeyAfterCrossReferencing", metadata);
                 }
 
                 List<KeyValuePair<string, string>> mappingFileUpdates = new List<KeyValuePair<string, string>>();
@@ -246,7 +246,7 @@ namespace GVFS.Common
                             metadata.Add("localCacheKey", localCacheKey);
                             metadata.Add("currentCacheServer", currentCacheServer.ToString());
                             metadata.Add("this.enlistment.RepoUrl", this.enlistment.RepoUrl);
-                            tracer.RelatedWarning(metadata, nameof(this.TryGetLocalCacheKeyFromRemoteCacheServers) + ": Overwriting persisted cache key with new value");
+                            tracer.RelatedWarning(10219, metadata, nameof(this.TryGetLocalCacheKeyFromRemoteCacheServers) + ": Overwriting persisted cache key with new value");
 
                             mappingFileUpdates.Add(new KeyValuePair<string, string>(this.ToMappingKey(cacheServer.Url), localCacheKey));
                         }
@@ -262,7 +262,7 @@ namespace GVFS.Common
             catch (Exception e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                tracer.RelatedError(metadata, nameof(this.TryGetLocalCacheKeyFromRemoteCacheServers) + ": Caught exception while getting local key");
+                tracer.RelatedError(10220, metadata, nameof(this.TryGetLocalCacheKeyFromRemoteCacheServers) + ": Caught exception while getting local key");
                 error = string.Format("Exception while getting local cache key: {0}", e.Message);
                 return false;
             }
@@ -287,7 +287,7 @@ namespace GVFS.Common
 
                     if (i % 20 == 0)
                     {
-                        tracer.RelatedInfo("Waiting to acquire local cacke metadata lock file");
+                        tracer.RelatedInfo(10221, "Waiting to acquire local cacke metadata lock file");
                     }
                 }
             }

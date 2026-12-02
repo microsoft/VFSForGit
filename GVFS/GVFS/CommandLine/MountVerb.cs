@@ -162,7 +162,7 @@ namespace GVFS.CommandLine
         {
             string errorMessage = null;
             string mountExecutableLocation = null;
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "ExecuteMount"))
+            using (JsonTracer tracer = new JsonTracer(10766, GVFSConstants.GVFSEtwProviderName, "ExecuteMount"))
             {
                 // Validate these before handing them to the background process
                 // which cannot tell the user when they are bad
@@ -188,7 +188,7 @@ namespace GVFS.CommandLine
 
                 if (!GVFSPlatform.Instance.KernelDriver.IsReady(tracer, enlistment.WorkingDirectoryRoot, this.Output, out errorMessage))
                 {
-                    tracer.RelatedEvent(
+                    tracer.RelatedEvent(10767,
                         EventLevel.Informational,
                         $"{nameof(MountVerb)}_{nameof(this.Execute)}_EnablingKernelDriverViaService",
                         new EventMetadata
@@ -257,18 +257,18 @@ namespace GVFS.CommandLine
 
                 if (!this.Unattended)
                 {
-                    tracer.RelatedInfo($"{nameof(this.Execute)}: Registering for automount");
+                    tracer.RelatedInfo(10768, $"{nameof(this.Execute)}: Registering for automount");
 
                     if (this.ShowStatusWhileRunning(
                         () => { return this.RegisterMount(enlistment, out errorMessage); },
                         "Registering for automount"))
                     {
-                        tracer.RelatedInfo($"{nameof(this.Execute)}: Registered for automount");
+                        tracer.RelatedInfo(10769, $"{nameof(this.Execute)}: Registered for automount");
                     }
                     else
                     {
                         this.Output.WriteLine("    WARNING: " + errorMessage);
-                        tracer.RelatedInfo($"{nameof(this.Execute)}: Failed to register for automount");
+                        tracer.RelatedInfo(10770, $"{nameof(this.Execute)}: Failed to register for automount");
                     }
                 }
             }
@@ -289,7 +289,7 @@ namespace GVFS.CommandLine
                 ? enlistment.WorkingDirectoryRoot
                 : enlistment.PrimaryEnlistmentRoot;
 
-            tracer.RelatedInfo($"{nameof(this.TryMount)}: Launching background process('{mountExecutableLocation}') for {mountPath}");
+            tracer.RelatedInfo(10771, $"{nameof(this.TryMount)}: Launching background process('{mountExecutableLocation}') for {mountPath}");
 
             this.mountProcess = GVFSPlatform.Instance.StartBackgroundVFS4GProcess(
                 tracer,
@@ -307,7 +307,7 @@ namespace GVFS.CommandLine
                     true.ToString()
                 });
 
-            tracer.RelatedInfo($"{nameof(this.TryMount)}: Waiting for repo to be mounted");
+            tracer.RelatedInfo(10772, $"{nameof(this.TryMount)}: Waiting for repo to be mounted");
 
             Process process = this.mountProcess;
             Func<GVFSEnlistment.MountProcessSnapshot> snapshot = () =>

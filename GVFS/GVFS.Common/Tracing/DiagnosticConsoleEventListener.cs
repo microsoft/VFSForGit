@@ -15,7 +15,7 @@ namespace GVFS.Common.Tracing
 
         protected override void RecordMessageInternal(TraceEventMessage message)
         {
-            Console.WriteLine(this.GetLogString(message.EventName, message.Opcode, message.Payload));
+            Console.WriteLine(this.GetLogString(message.TracepointId, message.EventName, message.Opcode, message.Payload));
         }
     }
 }

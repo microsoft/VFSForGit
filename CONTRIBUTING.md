@@ -46,6 +46,83 @@ The design review process is as follows:
 
 ## Tracing and Logging
 
+### Tracepoint identity
+
+Each instrumentation callsite requires a positive `int` tracepoint ID.
+The valid range is 1 through 2147483647.
+The ID identifies the source, not an individual event occurrence.
+Message edits and line changes do not change the ID.
+The initial IDs start at 10000, with each file's sites together in source order.
+The allocation script suggests IDs after the highest active or retired value.
+CI rejects duplicate IDs in the source tree under test.
+Open-PR reservations depend on the coordination rules, not on independent CI runs.
+Activity start and stop events share the ID from `StartActivity` or the root `JsonTracer` constructor.
+`Stop` and `WriteStartEvent` use that captured ID.
+
+To add an instrumentation callsite:
+
+1. Build the managed projects. Then run `scripts\Export-Tracepoints.ps1`.
+2. Inspect IDs on both `master` and `vnext`, including retired IDs.
+3. Coordinate a disjoint range with open PRs, as described in [AGENTS.md](AGENTS.md#tracepoint-coordination).
+4. Run `scripts\New-Tracepoint.ps1 -Count 3 -MinimumId 11000` for the agreed range.
+5. Pass the suggested literals as the first arguments to the tracing APIs.
+
+The script reads the generated catalog and the retired-ID ledger. It does not reserve IDs or edit source files.
+Use `-CatalogPath` for a different build configuration or architecture.
+Local suggestions do not include IDs on another branch or in open PRs.
+Use one suggested range for the change. Repeated calls against the same catalog can return the same IDs.
+
+Never reuse a retired ID.
+Do not renumber existing IDs.
+When you remove an instrumentation site, append its ID to `RetiredTracepointIds.txt`.
+The ledger contains only retired IDs, one per line. Active IDs need no separate checked-in entry.
+Source file moves require no inventory update.
+For a wrapper, require a `[TracepointId] int` parameter.
+Forward that parameter unchanged.
+For deferred events, capture it in a read-only `[TracepointId]` class member.
+Assign each capture directly from a marked constructor parameter on every normal constructor path.
+Do not pass a marked value by reference or declare a marked lambda parameter.
+Use explicit call arguments for marked parameters.
+Do not mark extension receivers, operators, conversions, or attribute/interpolated-string-handler parameters.
+Do not use marked parameters in `Add` or `Slice` methods.
+Overrides and implementations must preserve the marker on every base or interface dispatch parameter.
+
+The Roslyn compiler checker resolves constants, overloads, and marked parameters.
+It rejects retired IDs, duplicate callsites, mutable forwarders, and tracing method groups.
+CI merges the generated manifests to detect duplicate IDs across projects.
+Repeated builds of linked source do not define new callsites.
+Generated source receives the same checks.
+Source generators must forward IDs from compiler input so that each callsite also has a manifest entry.
+Compiler checks use the Roslyn assemblies from the pinned .NET SDK.
+
+After all managed producers compile, `scripts\Export-Tracepoints.ps1` checks their compiled manifests for duplicate IDs.
+CI exports the manifest as a separate artifact.
+CI also compares manifests across architectures.
+Each manifest entry contains the ID, repository-relative path, line, column, and symbol.
+The manifest contains no build-user paths.
+Generated module initializers register each assembly's source IDs before its code runs.
+The runtime accepts only IDs from those generated registrations.
+
+The pipe envelope carries a numeric Int32 `tracepointId`.
+Samples and summaries retain `TelemetrySchemaVersion = 3`.
+Only summaries add numeric `OriginalTracepointId` to their JSON payload.
+Samples carry the source ID in the envelope, not in an additional payload field.
+Each summary retains the original source ID, not a generic summary-emitter ID.
+Detailed summaries also add numeric `OriginalEventLevel` and `OriginalEventOpcode`.
+Detailed counters separate source IDs, event names, severity, opcode, and aggregation dimensions.
+After 64 detailed counters, overflow retains one counter per registered ID.
+This bound depends on the finite compiled inventory, not on event frequency or dimension cardinality.
+Overflow summaries have `SampleCount = 0` and `ObservedCount = SuppressedCount = OverflowCount`.
+Overflow summaries set `Operation`, `FailureCategory`, and `AggregationResult` to `Overflow`.
+Every overflow summary retains the legacy `OriginalEventName = Overflow` marker.
+Overflow summaries omit `OriginalEventLevel` or `OriginalEventOpcode` when that dimension has mixed values.
+Counts remain exact per source. Overflow rows do not identify individual aggregation dimensions.
+Several summary rows can share the same legacy dimensions.
+Decoded observation weights, rather than summary-row counts, determine totals.
+These additive fields preserve the schema-3 sample, summary, and overflow contracts.
+
+### Event content and severity
+
 - *The "Error" logging level is reserved for non-retryable errors that result in I/O failures or the VFS4G process shutting down*
 
   The expectation from our customers is that when VFS4G logs an "Error" level message in its log file either:

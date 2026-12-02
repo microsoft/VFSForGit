@@ -45,7 +45,7 @@ namespace GVFS.Common.Prefetch.Pipeline
             GitObjects gitObjects)
             : base(maxParallel)
         {
-            this.tracer = tracer.StartActivity(AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
+            this.tracer = tracer.StartActivity(10311, AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
 
             this.downloadRequests = new DownloadRequestAggregator(missingBlobs, chunkSize);
 
@@ -80,7 +80,7 @@ namespace GVFS.Common.Prefetch.Pipeline
                 metadata.Add("ActiveDownloads", this.activeDownloadCount);
                 metadata.Add("NumberOfObjects", request.ObjectIds.Count);
 
-                using (ITracer activity = this.tracer.StartActivity(DownloadAreaPath, EventLevel.Informational, Keywords.Telemetry, metadata))
+                using (ITracer activity = this.tracer.StartActivity(10312, DownloadAreaPath, EventLevel.Informational, Keywords.Telemetry, metadata))
                 {
                     try
                     {
@@ -195,7 +195,7 @@ namespace GVFS.Common.Prefetch.Pipeline
         {
             EventMetadata metadata = new EventMetadata();
             metadata["ActiveDownloads"] = this.activeDownloadCount;
-            this.tracer.RelatedEvent(EventLevel.Verbose, "DownloadHeartbeat", metadata);
+            this.tracer.RelatedEvent(10313, EventLevel.Verbose, "DownloadHeartbeat", metadata);
         }
 
         private class DownloadRequestAggregator

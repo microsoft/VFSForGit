@@ -9,7 +9,7 @@ namespace GVFS.Service.Handlers
         {
             if (!connection.TrySendResponse(message))
             {
-                tracer.RelatedError("Failed to send line to client: {0}", message);
+                tracer.RelatedError(10549, "Failed to send line to client: {0}", message);
             }
         }
     }

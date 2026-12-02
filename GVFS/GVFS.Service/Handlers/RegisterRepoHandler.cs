@@ -30,13 +30,13 @@ namespace GVFS.Service.Handlers
             if (this.registry.TryRegisterRepo(this.request.EnlistmentRoot, this.request.OwnerSID, out errorMessage))
             {
                 response.State = NamedPipeMessages.CompletionState.Success;
-                this.tracer.RelatedInfo("Registered repo {0}", this.request.EnlistmentRoot);
+                this.tracer.RelatedInfo(10550, "Registered repo {0}", this.request.EnlistmentRoot);
             }
             else
             {
                 response.ErrorMessage = errorMessage;
                 response.State = NamedPipeMessages.CompletionState.Failure;
-                this.tracer.RelatedError("Failed to register repo {0} with error: {1}", this.request.EnlistmentRoot, errorMessage);
+                this.tracer.RelatedError(10551, "Failed to register repo {0} with error: {1}", this.request.EnlistmentRoot, errorMessage);
             }
 
             this.WriteToClient(response.ToMessage(), this.connection, this.tracer);

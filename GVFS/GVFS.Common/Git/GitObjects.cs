@@ -74,11 +74,11 @@ namespace GVFS.Common.Git
 
                     if (eArgs.WillRetry)
                     {
-                        this.Tracer.RelatedWarning(metadata, eArgs.Error.ToString(), Keywords.Network | Keywords.Telemetry);
+                        this.Tracer.RelatedWarning(10082, metadata, eArgs.Error.ToString(), Keywords.Network | Keywords.Telemetry);
                     }
                     else
                     {
-                        this.Tracer.RelatedError(metadata, eArgs.Error.ToString(), Keywords.Network);
+                        this.Tracer.RelatedError(10083, metadata, eArgs.Error.ToString(), Keywords.Network);
                     }
                 },
                 preferBatchedLooseObjects: PreferLooseObjects);
@@ -104,7 +104,7 @@ namespace GVFS.Common.Git
                 this.fileSystem.TryDeleteFile(staleIdxPath, metadataKey: nameof(staleIdxPath), metadata: metadata);
                 this.fileSystem.TryDeleteFile(stalePackPath, metadataKey: nameof(stalePackPath), metadata: metadata);
 
-                this.Tracer.RelatedEvent(EventLevel.Informational, nameof(this.DeleteStaleTempPrefetchPackAndIdxs), metadata);
+                this.Tracer.RelatedEvent(10084, EventLevel.Informational, nameof(this.DeleteStaleTempPrefetchPackAndIdxs), metadata);
             }
         }
 
@@ -135,7 +135,7 @@ namespace GVFS.Common.Git
                     this.fileSystem.TryDeleteFile(markerPath, metadataKey: nameof(markerPath), metadata: metadata);
                 }
 
-                this.Tracer.RelatedEvent(EventLevel.Informational, nameof(this.DeleteStaleIncompletePrefetchPackAndIdxs), metadata);
+                this.Tracer.RelatedEvent(10085, EventLevel.Informational, nameof(this.DeleteStaleIncompletePrefetchPackAndIdxs), metadata);
             }
         }
 
@@ -150,7 +150,7 @@ namespace GVFS.Common.Git
 
                 this.fileSystem.TryDeleteFile(temporaryFilePath, metadataKey: nameof(temporaryFilePath), metadata: metadata);
 
-                this.Tracer.RelatedEvent(EventLevel.Informational, nameof(this.DeleteTemporaryFiles), metadata);
+                this.Tracer.RelatedEvent(10086, EventLevel.Informational, nameof(this.DeleteTemporaryFiles), metadata);
             }
         }
 
@@ -161,7 +161,7 @@ namespace GVFS.Common.Git
             long requestId = HttpRequestor.GetNewRequestId();
             metadata.Add("RequestId", requestId);
 
-            using (ITracer activity = this.Tracer.StartActivity("TryDownloadPrefetchPacks", EventLevel.Informational, Keywords.Telemetry, metadata))
+            using (ITracer activity = this.Tracer.StartActivity(10087, "TryDownloadPrefetchPacks", EventLevel.Informational, Keywords.Telemetry, metadata))
             {
                 long bytesDownloaded = 0;
 
@@ -203,14 +203,14 @@ namespace GVFS.Common.Git
                         EventMetadata warning = CreateEventMetadata();
                         warning.Add(TracingConstants.MessageKey.WarningMessage, "The server does not support " + GVFSConstants.Endpoints.GVFSPrefetch);
                         warning.Add("PrefetchEndpointUrl", requestAuthority);
-                        activity.RelatedEvent(EventLevel.Warning, "CommandNotSupported", warning);
+                        activity.RelatedEvent(10088, EventLevel.Warning, "CommandNotSupported", warning);
                     }
                     else
                     {
                         EventMetadata error = CreateEventMetadata(result.Error);
                         error.Add("latestTimestamp", latestTimestamp);
                         error.Add("PrefetchEndpointUrl", requestAuthority);
-                        activity.RelatedWarning(error, "DownloadPrefetchPacks failed.", Keywords.Telemetry);
+                        activity.RelatedWarning(10089, error, "DownloadPrefetchPacks failed.", Keywords.Telemetry);
                     }
                 }
 
@@ -252,7 +252,7 @@ namespace GVFS.Common.Git
                             {
                                 string message = $"Requested object with hash {sha} but received object with hash {actualSha}.";
                                 message += $"\nFind the incorrect data at '{toWrite.TempFile}'";
-                                this.Tracer.RelatedError(message);
+                                this.Tracer.RelatedError(10090, message);
                                 throw new SecurityException(message);
                             }
                         }
@@ -261,7 +261,7 @@ namespace GVFS.Common.Git
                     {
                         string message = $"Requested object with hash {sha} but received data that failed decompression.";
                         message += $"\nFind the incorrect data at '{toWrite.TempFile}'";
-                        this.Tracer.RelatedError(message);
+                        this.Tracer.RelatedError(10091, message);
                         throw new RetryableException(message);
                     }
                 }
@@ -377,7 +377,7 @@ namespace GVFS.Common.Git
                 {
                     EventMetadata metadata = CreateEventMetadata(ex);
                     metadata.Add("tempFilePath", tempFilePath);
-                    tracer.RelatedWarning(metadata, $"{nameof(this.TryWriteTempFile)}: Exception caught while writing temp file", Keywords.Telemetry);
+                    tracer.RelatedWarning(10092, metadata, $"{nameof(this.TryWriteTempFile)}: Exception caught while writing temp file", Keywords.Telemetry);
                 }
 
                 if (throwOnError)
@@ -421,7 +421,7 @@ namespace GVFS.Common.Git
 
                 this.fileSystem.TryDeleteFile(tempPackPath, metadataKey: nameof(tempPackPath), metadata: failureMetadata);
 
-                this.Tracer.RelatedWarning(failureMetadata, $"{nameof(this.IndexTempPackFile): Exception caught while trying to move temp pack file}");
+                this.Tracer.RelatedWarning(10093, failureMetadata, $"{nameof(this.IndexTempPackFile): Exception caught while trying to move temp pack file}");
 
                 return new GitProcess.Result(
                     string.Empty,
@@ -456,7 +456,7 @@ namespace GVFS.Common.Git
                     {
                         EventMetadata metadata = CreateEventMetadata(exception);
                         metadata.Add("tempIdxPath", tempIdxPath);
-                        this.Tracer.RelatedWarning(metadata, $"{nameof(this.IndexPackFile)}: Failed to cleanup temp idx file after index pack failure");
+                        this.Tracer.RelatedWarning(10094, metadata, $"{nameof(this.IndexPackFile)}: Failed to cleanup temp idx file after index pack failure");
                     }
                 }
                 else
@@ -471,7 +471,7 @@ namespace GVFS.Common.Git
                             metadata.Add("packfilePath", packfilePath);
                             metadata.Add("tempIndexPath", tempIdxPath);
                             metadata.Add("error", error);
-                            this.Tracer.RelatedWarning(metadata, $"{nameof(this.IndexPackFile)}: Failed to flush temp idx file buffers");
+                            this.Tracer.RelatedWarning(10095, metadata, $"{nameof(this.IndexPackFile)}: Failed to flush temp idx file buffers");
                         }
                     }
 
@@ -501,7 +501,7 @@ namespace GVFS.Common.Git
             this.fileSystem.TryDeleteFile(tempIdxPath, metadataKey: nameof(tempIdxPath), metadata: failureMetadata);
             this.fileSystem.TryDeleteFile(idxPath, metadataKey: nameof(idxPath), metadata: failureMetadata);
 
-            this.Tracer.RelatedWarning(failureMetadata, $"{nameof(this.IndexPackFile): Exception caught while trying to index pack file}");
+            this.Tracer.RelatedWarning(10096, failureMetadata, $"{nameof(this.IndexPackFile): Exception caught while trying to index pack file}");
 
             return new GitProcess.Result(
                 string.Empty,
@@ -523,7 +523,7 @@ namespace GVFS.Common.Git
                     metadata.Add("packFolderPath", packFolderPath);
                     metadata.Add("prefixFilter", prefixFilter);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, "${nameof(this.ReadPackFileNames)}: Caught DirectoryNotFoundException exception");
-                    this.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.ReadPackFileNames)}_DirectoryNotFound", metadata);
+                    this.Tracer.RelatedEvent(10097, EventLevel.Informational, $"{nameof(this.ReadPackFileNames)}_DirectoryNotFound", metadata);
 
                     return new string[0];
                 }
@@ -591,7 +591,7 @@ namespace GVFS.Common.Git
                 this.fileSystem.TryDeleteFile(sourcePackPath, metadataKey: nameof(sourcePackPath), metadata: metadata);
                 this.fileSystem.TryDeleteFile(targetPackPath, metadataKey: nameof(targetPackPath), metadata: metadata);
 
-                this.Tracer.RelatedWarning(metadata, $"{nameof(this.TryMovePackAndIdx): Failed to move pack and idx from temp folder}");
+                this.Tracer.RelatedWarning(10098, metadata, $"{nameof(this.TryMovePackAndIdx): Failed to move pack and idx from temp folder}");
 
                 return false;
             }
@@ -640,7 +640,7 @@ namespace GVFS.Common.Git
                 {
                     EventMetadata metadata = CreateEventMetadata(setAttributesException);
                     metadata.Add("path", path);
-                    this.Tracer.RelatedWarning(metadata, $"{nameof(this.TryFlushFileBuffers)}: Failed to re-enable read-only bit");
+                    this.Tracer.RelatedWarning(10099, metadata, $"{nameof(this.TryFlushFileBuffers)}: Failed to re-enable read-only bit");
                 }
             }
 
@@ -735,7 +735,7 @@ namespace GVFS.Common.Git
                 packIndexes = new List<string>();
             }
 
-            using (ITracer activity = this.Tracer.StartActivity("DeserializePrefetchPacks", EventLevel.Informational))
+            using (ITracer activity = this.Tracer.StartActivity(10100, "DeserializePrefetchPacks", EventLevel.Informational))
             {
                 PrefetchPacksDeserializer deserializer = new PrefetchPacksDeserializer(response.Stream);
 
@@ -774,7 +774,7 @@ namespace GVFS.Common.Git
                         data["ResponseId"] = response.ResponseId;
                         data["RequestId"] = requestId;
                         data["PackBytes"] = pack.PackStream.Length;
-                        activity.RelatedEvent(EventLevel.Informational, "Receiving Pack/Index", data, Keywords.Telemetry);
+                        activity.RelatedEvent(10101, EventLevel.Informational, "Receiving Pack/Index", data, Keywords.Telemetry);
 
                         // Write the pack
                         // If it fails, TryWriteTempFile cleans up the file and we retry the prefetch
@@ -840,7 +840,7 @@ namespace GVFS.Common.Git
                                 catch (Exception e) when (!(e is OperationCanceledException))
                                 {
                                     EventMetadata metadata = CreateEventMetadata(e);
-                                    activity.RelatedWarning(metadata, "Failed to read to end of index stream");
+                                    activity.RelatedWarning(10102, metadata, "Failed to read to end of index stream");
                                     allSucceeded = false;
                                     break;
                                 }
@@ -857,7 +857,7 @@ namespace GVFS.Common.Git
                         allSucceeded = false;
                         if (!responseLoopExitedNormally)
                         {
-                            activity.RelatedWarning(
+                            activity.RelatedWarning(10103,
                                 new EventMetadata
                                 {
                                     { "Area", EtwArea },
@@ -1010,7 +1010,7 @@ namespace GVFS.Common.Git
 
                 errorMetadata.Add("Operation", nameof(this.TryBuildIndex));
                 errorMetadata.Add("packFullPath", packFullPath);
-                activity.RelatedWarning(errorMetadata, result.Errors, Keywords.Telemetry);
+                activity.RelatedWarning(10104, errorMetadata, result.Errors, Keywords.Telemetry);
             }
 
             return result.ExitCodeIsSuccess;
@@ -1023,7 +1023,7 @@ namespace GVFS.Common.Git
             {
                 EventMetadata info = CreateEventMetadata(e);
                 info.Add("file", fullPath);
-                activity.RelatedWarning(info, "Failed to cleanup temp file");
+                activity.RelatedWarning(10105, info, "Failed to cleanup temp file");
             }
         }
 
@@ -1040,7 +1040,7 @@ namespace GVFS.Common.Git
                         metadata.Add("file", toWrite.ActualFile);
                         metadata.Add("tempFile", toWrite.TempFile);
                         metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.FinalizeTempFile)}: Overwriting existing loose object");
-                        this.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.FinalizeTempFile)}_OverwriteExistingObject", metadata);
+                        this.Tracer.RelatedEvent(10106, EventLevel.Informational, $"{nameof(this.FinalizeTempFile)}_OverwriteExistingObject", metadata);
 
                         this.ValidateTempFile(toWrite.TempFile, sha);
                         this.fileSystem.MoveAndOverwriteFile(toWrite.TempFile, toWrite.ActualFile);
@@ -1060,7 +1060,7 @@ namespace GVFS.Common.Git
                         // That implies they are doing what we're doing, which should be a success
                         EventMetadata info = CreateEventMetadata(ex);
                         info.Add("file", toWrite.ActualFile);
-                        this.Tracer.RelatedWarning(info, $"{nameof(this.FinalizeTempFile)}: Exception moving temp file");
+                        this.Tracer.RelatedWarning(10107, info, $"{nameof(this.FinalizeTempFile)}: Exception moving temp file");
                     }
                 }
             }
@@ -1092,7 +1092,7 @@ namespace GVFS.Common.Git
                         EventMetadata eventInfo = CreateEventMetadata(ex);
                         eventInfo.Add("file", tempFilePath);
                         eventInfo.Add("finalFilePath", finalFilePath);
-                        this.Tracer.RelatedWarning(eventInfo, $"{nameof(this.ValidateTempFile)}: Temp file invalid");
+                        this.Tracer.RelatedWarning(10108, eventInfo, $"{nameof(this.ValidateTempFile)}: Temp file invalid");
 
                         throw ex;
                     }

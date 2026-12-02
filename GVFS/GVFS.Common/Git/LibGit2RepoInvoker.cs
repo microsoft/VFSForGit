@@ -61,7 +61,7 @@ namespace GVFS.Common.Git
             }
             catch (Exception e)
             {
-                this.tracer.RelatedWarning("Exception while invoking libgit2: " + e.ToString(), Keywords.Telemetry);
+                this.tracer.RelatedWarning(10144, "Exception while invoking libgit2: " + e.ToString(), Keywords.Telemetry);
                 throw;
             }
             finally

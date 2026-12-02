@@ -112,7 +112,7 @@ namespace GVFS.Common.Prefetch.Git
             EventMetadata metadata = new EventMetadata();
             metadata.Add("TargetTreeSha", targetTreeSha);
             metadata.Add("HeadTreeSha", sourceTreeSha);
-            using (ITracer activity = this.tracer.StartActivity("PerformDiff", EventLevel.Informational, Keywords.Telemetry, metadata))
+            using (ITracer activity = this.tracer.StartActivity(10296, "PerformDiff", EventLevel.Informational, Keywords.Telemetry, metadata))
             {
                 metadata = new EventMetadata();
                 if (sourceTreeSha == null)
@@ -144,7 +144,7 @@ namespace GVFS.Common.Prefetch.Git
                         }
                         else
                         {
-                            this.tracer.RelatedWarning("ls-files -s failed, falling back to ls-tree: " + result.Errors);
+                            this.tracer.RelatedWarning(10297, "ls-files -s failed, falling back to ls-tree: " + result.Errors);
                         }
                     }
 
@@ -198,7 +198,7 @@ namespace GVFS.Common.Prefetch.Git
         public void ParseDiffFile(string filename)
         {
             this.EnsureSingleUse();
-            using (ITracer activity = this.tracer.StartActivity("PerformDiff", EventLevel.Informational))
+            using (ITracer activity = this.tracer.StartActivity(10298, "PerformDiff", EventLevel.Informational))
             {
                 using (StreamReader file = new StreamReader(File.OpenRead(filename)))
                 {
@@ -214,7 +214,7 @@ namespace GVFS.Common.Prefetch.Git
 
         private void FlushStagedQueues()
         {
-            using (ITracer activity = this.tracer.StartActivity("FlushStagedQueues", EventLevel.Informational))
+            using (ITracer activity = this.tracer.StartActivity(10299, "FlushStagedQueues", EventLevel.Informational))
             {
                 HashSet<string> deletedDirectories =
                     new HashSet<string>(
@@ -243,7 +243,7 @@ namespace GVFS.Common.Prefetch.Git
                                 EventMetadata metadata = new EventMetadata();
                                 metadata.Add(nameof(result.TargetPath), result.TargetPath);
                                 metadata.Add(TracingConstants.MessageKey.WarningMessage, "An operation is intended to go inside of a deleted folder");
-                                activity.RelatedError("InvalidOperation", metadata);
+                                activity.RelatedError(10300, "InvalidOperation", metadata);
                             }
                         }
                     }
@@ -292,7 +292,7 @@ namespace GVFS.Common.Prefetch.Git
                         return true;
                     }
 
-                    this.tracer.RelatedInfo(
+                    this.tracer.RelatedInfo(10301,
                         "TargetMatchesHeadTree: target {0} (tree {1}) != HEAD tree {2}, will use ls-tree",
                         targetTreeSha,
                         targetResolvedTreeSha,
@@ -302,7 +302,7 @@ namespace GVFS.Common.Prefetch.Git
             }
             catch (Exception e)
             {
-                this.tracer.RelatedWarning("TargetMatchesHeadTree: failed to resolve HEAD tree: " + e.Message);
+                this.tracer.RelatedWarning(10302, "TargetMatchesHeadTree: failed to resolve HEAD tree: " + e.Message);
                 return false;
             }
         }
@@ -312,7 +312,7 @@ namespace GVFS.Common.Prefetch.Git
             DiffTreeResult result = DiffTreeResult.ParseFromLsTreeLine(line);
             if (result == null)
             {
-                this.tracer.RelatedError("Unrecognized ls-tree line: {0}", line);
+                this.tracer.RelatedError(10303, "Unrecognized ls-tree line: {0}", line);
             }
 
             if (!this.ShouldIncludeResult(result))
@@ -327,7 +327,7 @@ namespace GVFS.Common.Prefetch.Git
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add(nameof(result.TargetPath), result.TargetPath);
                     metadata.Add(TracingConstants.MessageKey.WarningMessage, "File exists in tree with two different cases. Taking the last one.");
-                    this.tracer.RelatedEvent(EventLevel.Warning, "CaseConflict", metadata);
+                    this.tracer.RelatedEvent(10304, EventLevel.Warning, "CaseConflict", metadata);
 
                     // Two entries in the same tree differ only in case. Keep the
                     // last one parsed, matching the historical HashSet behavior.
@@ -345,7 +345,7 @@ namespace GVFS.Common.Prefetch.Git
             DiffTreeResult result = DiffTreeResult.ParseFromLsFilesStagingLine(line);
             if (result == null)
             {
-                this.tracer.RelatedError("Unrecognized ls-files -s line: {0}", line);
+                this.tracer.RelatedError(10305, "Unrecognized ls-files -s line: {0}", line);
                 return;
             }
 
@@ -381,7 +381,7 @@ namespace GVFS.Common.Prefetch.Git
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add(nameof(result.TargetPath), result.TargetPath);
                 metadata.Add(nameof(line), line);
-                activity.RelatedError(metadata, "Unexpected diff operation: " + result.Operation);
+                activity.RelatedError(10306, metadata, "Unexpected diff operation: " + result.Operation);
                 this.HasFailures = true;
                 return;
             }
@@ -442,7 +442,7 @@ namespace GVFS.Common.Prefetch.Git
 
                         break;
                     default:
-                        activity.RelatedError("Unexpected diff operation from line: {0}", line);
+                        activity.RelatedError(10307, "Unexpected diff operation from line: {0}", line);
                         break;
                 }
             }
@@ -459,7 +459,7 @@ namespace GVFS.Common.Prefetch.Git
                         this.EnqueueFileAddOperation(activity, result);
                         break;
                     default:
-                        activity.RelatedError("Unexpected diff operation from line: {0}", line);
+                        activity.RelatedError(10308, "Unexpected diff operation from line: {0}", line);
                         break;
                 }
             }
@@ -574,7 +574,7 @@ namespace GVFS.Common.Prefetch.Git
             metadata.Add("Kind", kind);
             metadata.Add("OldPath", oldPath);
             metadata.Add("NewPath", newPath);
-            activity.RelatedEvent(EventLevel.Informational, "CaseRename", metadata);
+            activity.RelatedEvent(10309, EventLevel.Informational, "CaseRename", metadata);
         }
 
         private static void TraceDuplicate(ITracer activity, string kind, string operation, string targetPath)
@@ -584,7 +584,7 @@ namespace GVFS.Common.Prefetch.Git
             metadata.Add("Operation", operation);
             metadata.Add(nameof(targetPath), targetPath);
             metadata.Add(TracingConstants.MessageKey.WarningMessage, "Duplicate diff entry for the same path; later occurrence collapsed into earlier.");
-            activity.RelatedEvent(EventLevel.Warning, "DuplicateDiffEntry", metadata);
+            activity.RelatedEvent(10310, EventLevel.Warning, "DuplicateDiffEntry", metadata);
         }
 
         private void EnsureSingleUse()

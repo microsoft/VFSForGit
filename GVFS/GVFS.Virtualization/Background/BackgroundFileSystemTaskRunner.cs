@@ -47,7 +47,7 @@ namespace GVFS.Virtualization.Background
                 out error))
             {
                 string message = "Failed to create new background tasks folder: " + error;
-                context.Tracer.RelatedError(message);
+                context.Tracer.RelatedError(10640, message);
                 throw new InvalidRepoException(message);
             }
 
@@ -163,7 +163,7 @@ namespace GVFS.Virtualization.Background
                 ++attempts;
                 if (attempts > RetryFailuresLogThreshold)
                 {
-                    this.context.Tracer.RelatedWarning($"{nameof(this.WaitToAcquireGVFSLock)}: {nameof(BackgroundFileSystemTaskRunner)} unable to acquire lock, retrying");
+                    this.context.Tracer.RelatedWarning(10641, $"{nameof(this.WaitToAcquireGVFSLock)}: {nameof(BackgroundFileSystemTaskRunner)} unable to acquire lock, retrying");
                     attempts = 0;
                 }
 
@@ -253,7 +253,7 @@ namespace GVFS.Virtualization.Background
                         metadata.Add("Area", EtwArea);
                         metadata.Add("TasksProcessed", tasksProcessed);
                         metadata.Add(TracingConstants.MessageKey.InfoMessage, "Processing background tasks complete");
-                        this.context.Tracer.RelatedEvent(EventLevel.Informational, "TaskProcessingStatus", metadata);
+                        this.context.Tracer.RelatedEvent(10642, EventLevel.Informational, "TaskProcessingStatus", metadata);
                     }
 
                     if (this.isStopping)
@@ -311,7 +311,7 @@ namespace GVFS.Virtualization.Background
                         ++attempts;
                         if (attempts > RetryFailuresLogThreshold)
                         {
-                            this.context.Tracer.RelatedWarning("RunCallbackUntilSuccess(" + errorHeader + "): callback failed, retrying");
+                            this.context.Tracer.RelatedWarning(10643, "RunCallbackUntilSuccess(" + errorHeader + "): callback failed, retrying");
                             attempts = 0;
                         }
 
@@ -338,7 +338,7 @@ namespace GVFS.Virtualization.Background
                 metadata.Add("Exception", e.ToString());
             }
 
-            this.context.Tracer.RelatedError(metadata, message);
+            this.context.Tracer.RelatedError(10644, metadata, message);
             Environment.Exit(1);
         }
 
@@ -348,7 +348,7 @@ namespace GVFS.Virtualization.Background
             metadata.Add("BackgroundOperations", EtwArea);
             metadata.Add("TasksProcessed", tasksProcessed);
             metadata.Add("TasksRemaining", this.backgroundTasks.Count);
-            this.context.Tracer.RelatedEvent(EventLevel.Informational, "TaskProcessingStatus", metadata);
+            this.context.Tracer.RelatedEvent(10645, EventLevel.Informational, "TaskProcessingStatus", metadata);
         }
     }
 }

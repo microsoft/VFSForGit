@@ -349,7 +349,7 @@ namespace GVFS.Common
             string enlistmentId = Guid.NewGuid().ToString("N");
             EventMetadata metadata = new EventMetadata();
             metadata.Add(nameof(enlistmentId), enlistmentId);
-            tracer.RelatedEvent(EventLevel.Informational, nameof(CreateNewEnlistmentId), metadata);
+            tracer.RelatedEvent(10320, EventLevel.Informational, nameof(CreateNewEnlistmentId), metadata);
             return enlistmentId;
         }
 

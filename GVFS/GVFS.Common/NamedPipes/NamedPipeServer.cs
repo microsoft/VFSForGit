@@ -134,7 +134,7 @@ namespace GVFS.Common.NamedPipes
                     metadata.Add("Area", "NamedPipeServer");
                     metadata.Add("Exception", e.ToString());
                     metadata.Add(TracingConstants.MessageKey.WarningMessage, "OnNewConnection: Connection broken");
-                    this.tracer.RelatedEvent(EventLevel.Warning, "OnNewConnectionn_EndWaitForConnection_IOException", metadata);
+                    this.tracer.RelatedEvent(10282, EventLevel.Warning, "OnNewConnectionn_EndWaitForConnection_IOException", metadata);
                 }
                 catch (Exception e)
                 {
@@ -175,7 +175,7 @@ namespace GVFS.Common.NamedPipes
                     metadata.Add("Exception", e.ToString());
                 }
 
-                this.tracer.RelatedError(metadata, message);
+                this.tracer.RelatedError(10283, metadata, message);
             }
 
             Environment.Exit((int)ReturnCode.GenericError);
@@ -219,7 +219,7 @@ namespace GVFS.Common.NamedPipes
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("ExceptionMessage", e.Message);
                     metadata.Add("StackTrace", e.StackTrace);
-                    this.tracer.RelatedWarning(
+                    this.tracer.RelatedWarning(10284,
                         metadata: metadata,
                         message: $"Error reading message from NamedPipe: {e.Message}",
                         keywords: Keywords.Telemetry);

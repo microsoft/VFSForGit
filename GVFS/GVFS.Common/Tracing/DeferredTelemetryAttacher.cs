@@ -136,7 +136,7 @@ namespace GVFS.Common.Tracing
                 this.StopRetryTimer();
                 this.attached = true;
 
-                this.tracer.RelatedInfo(
+                this.tracer.RelatedInfo(10327,
                     "DeferredTelemetryAttacher: Attached, replayed {0} buffered messages",
                     replayed);
 

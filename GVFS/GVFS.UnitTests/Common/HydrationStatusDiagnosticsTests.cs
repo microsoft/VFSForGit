@@ -307,7 +307,7 @@ namespace GVFS.UnitTests.Common
         [Category(CategoryConstants.ExceptionExpected)]
         public void TerminalFailureRetainsIdentityWithoutLeakingExceptionText()
         {
-            using (JsonTracer tracer = new JsonTracer("test", "health", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10602, "test", "health", disableTelemetry: true))
             {
                 MetadataListener telemetry = new MetadataListener(Keywords.Telemetry);
                 MetadataListener local = new MetadataListener(Keywords.Any);

@@ -309,6 +309,28 @@ jobs:
         TreatCompilerWarningsAsErrors: ${{ github.event_name == 'pull_request' }}
       run: src\scripts\Build.bat ${{ matrix.configuration }} 0.2.173.2 minimal ${{ matrix.architecture }}
 
+    - name: Validate and export tracepoint catalog
+      if: steps.skip.outputs.result != 'true'
+      shell: pwsh
+      run: src\scripts\Export-Tracepoints.ps1 -Configuration ${{ matrix.configuration }} -Arch ${{ matrix.architecture }}
+
+    - name: Upload tracepoint catalog
+      if: steps.skip.outputs.result != 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: Tracepoints_${{ matrix.configuration }}_${{ matrix.architecture }}
+        path: out/tracepoints-${{ matrix.configuration }}-${{ matrix.architecture }}.json
+        if-no-files-found: error
+
+    - name: Test tracepoint compiler checks
+      if: steps.skip.outputs.result != 'true'
+      shell: pwsh
+      run: |
+        dotnet build src\GVFS\GVFS.Tracepoints.Tests\GVFS.Tracepoints.Tests.csproj -c ${{ matrix.configuration }}
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        dotnet out\GVFS.Tracepoints.Tests\bin\${{ matrix.configuration }}\net10.0\GVFS.Tracepoints.Tests.dll --noresult
+        exit $LASTEXITCODE
+
     - name: Test PowerShell scripts
       if: steps.skip.outputs.result != 'true'
       shell: pwsh
@@ -316,6 +338,14 @@ jobs:
         Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -ErrorAction Stop
         Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
         Invoke-Pester -Path src\scripts\*.Tests.ps1 -CI
+
+    - name: Test tracepoint allocation in Windows PowerShell
+      if: steps.skip.outputs.result != 'true' && matrix.architecture == 'x64'
+      shell: powershell
+      run: |
+        Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -ErrorAction Stop
+        Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
+        Invoke-Pester -Path src\scripts\New-Tracepoint.Tests.ps1 -CI
 
     - name: Locate coverage collector
       if: steps.skip.outputs.result != 'true' && env.AotMsCodeCoverageInstrumentation == 'true'
@@ -482,10 +512,46 @@ jobs:
         "[Download coverage reports for attempt $env:GITHUB_RUN_ATTEMPT]($env:COVERAGE_ARTIFACT_URL): ChangedLines.md contains per-line evidence and source links." >> $env:GITHUB_STEP_SUMMARY
         'Separate report folders: unit-x64, unit-arm64, component-x64, component-arm64, functional-x64, functional-arm64, and upgrade-x64.' >> $env:GITHUB_STEP_SUMMARY
 
+  tracepoints:
+    runs-on: windows-2025
+    name: Cross-Architecture Tracepoint IDs
+    needs: [validate, build]
+    steps:
+    - name: Checkout tested source
+      if: needs.validate.outputs.skip == ''
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: src
+        persist-credentials: false
+
+    - name: Install .NET SDK
+      if: needs.validate.outputs.skip == ''
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        global-json-file: src/global.json
+
+    - name: Download tracepoint manifests
+      if: needs.validate.outputs.skip == ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: Tracepoints_*
+        path: tracepoint-inputs
+        merge-multiple: true
+
+    - name: Check IDs across architectures
+      if: needs.validate.outputs.skip == ''
+      shell: pwsh
+      run: |
+        dotnet build src\GVFS\GVFS.TracepointCatalog\GVFS.TracepointCatalog.csproj -c Release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $manifests = @('tracepoint-inputs\tracepoints-Release-x64.json', 'tracepoint-inputs\tracepoints-Release-arm64.json')
+        dotnet out\GVFS.TracepointCatalog\bin\Release\net10.0\GVFS.TracepointCatalog.dll --merge tracepoints.json @manifests
+        exit $LASTEXITCODE
+
   result:
     runs-on: ubuntu-latest
     name: Build, Unit and Functional Tests Successful
-    needs: [validate, build, functional_tests, upgrade_tests]
+    needs: [validate, build, functional_tests, upgrade_tests, tracepoints]
     # Run even when a needed job failed, was cancelled or timed out: a skipped
     # job counts as a *passing* required check, so this job must not be skipped.
     # Jobs in this workflow never skip themselves on purpose (they skip their

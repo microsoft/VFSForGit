@@ -43,14 +43,14 @@ namespace GVFS.UnitTests.Http
             public Action<string> Callback { get; set; }
             public Action<string, EventMetadata> EventCallback { get; set; }
 
-            public override void RelatedEvent(EventLevel level, string eventName, EventMetadata metadata)
+            public override void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string eventName, EventMetadata metadata)
             {
-                this.RelatedEvent(level, eventName, metadata, Keywords.None);
+                this.RelatedEvent(tracepointId, level, eventName, metadata, Keywords.None);
             }
 
-            public override void RelatedEvent(EventLevel level, string eventName, EventMetadata metadata, Keywords keyword)
+            public override void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string eventName, EventMetadata metadata, Keywords keyword)
             {
-                base.RelatedEvent(level, eventName, metadata, keyword);
+                base.RelatedEvent(tracepointId, level, eventName, metadata, keyword);
                 this.EventCallback?.Invoke(eventName, metadata);
                 this.Callback?.Invoke(eventName);
             }

@@ -371,7 +371,7 @@ namespace GVFS.Virtualization.FileSystem
 
         protected void LogUnhandledExceptionAndExit(string methodName, EventMetadata metadata)
         {
-            this.Context.Tracer.RelatedError(metadata, methodName + " caught unhandled exception, exiting process");
+            this.Context.Tracer.RelatedError(10652, metadata, methodName + " caught unhandled exception, exiting process");
             Environment.Exit(1);
         }
 

@@ -60,7 +60,7 @@ namespace GVFS.Common
         public void RemoveEntriesWithParentFolderEntry(ITracer tracer)
         {
             int startingCount = this.modifiedPaths.Count;
-            using (ITracer activity = tracer.StartActivity(nameof(this.RemoveEntriesWithParentFolderEntry), EventLevel.Informational))
+            using (ITracer activity = tracer.StartActivity(10276, nameof(this.RemoveEntriesWithParentFolderEntry), EventLevel.Informational))
             {
                 foreach (string modifiedPath in this.modifiedPaths)
                 {
@@ -205,7 +205,7 @@ namespace GVFS.Common
             if (this.Tracer != null)
             {
                 EventMetadata metadata = CreateEventMetadata(isFolder, entry, e);
-                this.Tracer.RelatedWarning(metadata, $"{e.GetType().Name} caught while processing {method}");
+                this.Tracer.RelatedWarning(10277, metadata, $"{e.GetType().Name} caught while processing {method}");
             }
         }
 
@@ -214,7 +214,7 @@ namespace GVFS.Common
             if (this.Tracer != null)
             {
                 EventMetadata metadata = CreateEventMetadata(isFolder, entry, e);
-                this.Tracer.RelatedError(metadata, $"{e.GetType().Name} caught while processing {method}");
+                this.Tracer.RelatedError(10278, metadata, $"{e.GetType().Name} caught while processing {method}");
             }
         }
 

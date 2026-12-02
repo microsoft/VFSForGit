@@ -159,7 +159,7 @@ namespace GVFS.Mount
             // synchronously even if a cache server is configured (pre-existing behavior).
             bool useBackgroundAuth = hasCacheServer && this.IsBackgroundCacheAuthEnabled();
 
-            this.tracer.RelatedEvent(
+            this.tracer.RelatedEvent(10345,
                 EventLevel.Informational,
                 "MountPhase",
                 new EventMetadata
@@ -189,7 +189,7 @@ namespace GVFS.Mount
                 {
                     if (hasCacheServer)
                     {
-                        this.tracer.RelatedWarning("Mount will proceed with fallback cache server: " + authConfigError);
+                        this.tracer.RelatedWarning(10346, "Mount will proceed with fallback cache server: " + authConfigError);
                         config = null;
                     }
                     else
@@ -210,7 +210,7 @@ namespace GVFS.Mount
 
                 this.ValidateGVFSVersion(config, failOnError: !hasCacheServer);
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10347,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -222,7 +222,7 @@ namespace GVFS.Mount
                     Keywords.Telemetry);
 
 
-                this.tracer.RelatedInfo("ParallelMount: Auth + config completed in {0}ms", sw.ElapsedMilliseconds);
+                this.tracer.RelatedInfo(10348, "ParallelMount: Auth + config completed in {0}ms", sw.ElapsedMilliseconds);
                 return config;
             });
             // We must initialize repo metadata before starting the pipe server so it
@@ -251,7 +251,7 @@ namespace GVFS.Mount
                 this.FailMountAndExit("Failed to determine blob sizes root from repo metadata: " + error);
             }
 
-            this.tracer.RelatedEvent(
+            this.tracer.RelatedEvent(10349,
                 EventLevel.Informational,
                 "CachePathsLoaded",
                 new EventMetadata
@@ -276,7 +276,7 @@ namespace GVFS.Mount
             {
                 this.mountFailureReporter.OnNamedPipeReady();
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10350,
                     EventLevel.Informational,
                     $"{nameof(this.Mount)}_StartedNamedPipe",
                     new EventMetadata { { "NamedPipeName", this.enlistment.NamedPipeName } });
@@ -287,7 +287,7 @@ namespace GVFS.Mount
                     Stopwatch sw = Stopwatch.StartNew();
 
                     this.ValidateGitVersion();
-                    this.tracer.RelatedInfo("ParallelMount: ValidateGitVersion completed in {0}ms", sw.ElapsedMilliseconds);
+                    this.tracer.RelatedInfo(10351, "ParallelMount: ValidateGitVersion completed in {0}ms", sw.ElapsedMilliseconds);
 
                     this.ValidateHooksVersion();
                     this.ValidateFileSystemSupportsRequiredFeatures();
@@ -303,7 +303,7 @@ namespace GVFS.Mount
                         this.FailMountAndExit("FileSystem unsupported: " + fsError);
                     }
 
-                    this.tracer.RelatedInfo("ParallelMount: Local validations completed in {0}ms", sw.ElapsedMilliseconds);
+                    this.tracer.RelatedInfo(10352, "ParallelMount: Local validations completed in {0}ms", sw.ElapsedMilliseconds);
 
                     if (!RequiredGitConfig.TrySetRequiredSettings(this.enlistment, this.tracer, out string configError))
                     {
@@ -312,7 +312,7 @@ namespace GVFS.Mount
 
                     this.LogEnlistmentInfoAndSetConfigValues();
 
-                    this.tracer.RelatedEvent(
+                    this.tracer.RelatedEvent(10353,
                         EventLevel.Informational,
                         "MountPhase",
                         new EventMetadata
@@ -323,7 +323,7 @@ namespace GVFS.Mount
                         },
                         Keywords.Telemetry);
 
-                    this.tracer.RelatedInfo("ParallelMount: Local validations + git config completed in {0}ms", sw.ElapsedMilliseconds);
+                    this.tracer.RelatedInfo(10354, "ParallelMount: Local validations + git config completed in {0}ms", sw.ElapsedMilliseconds);
                 });
 
                 try
@@ -337,7 +337,7 @@ namespace GVFS.Mount
 
                         // Observe background task exceptions so they don't go unhandled.
                         networkTask.ContinueWith(
-                            t => this.tracer.RelatedWarning("Background auth task failed: " + t.Exception.Flatten().InnerExceptions[0].Message),
+                            t => this.tracer.RelatedWarning(10355, "Background auth task failed: " + t.Exception.Flatten().InnerExceptions[0].Message),
                             TaskContinuationOptions.OnlyOnFaulted);
                     }
                     else
@@ -351,9 +351,9 @@ namespace GVFS.Mount
                 }
 
                 parallelTimer.Stop();
-                this.tracer.RelatedInfo("ParallelMount: All parallel tasks completed in {0}ms", parallelTimer.ElapsedMilliseconds);
+                this.tracer.RelatedInfo(10356, "ParallelMount: All parallel tasks completed in {0}ms", parallelTimer.ElapsedMilliseconds);
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10357,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -376,7 +376,7 @@ namespace GVFS.Mount
                     .ResolveNameFromRemote(cacheServerFromConfig.Url, serverGVFSConfig)
                     .WithEndpointOverridesFrom(cacheServerFromConfig);
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10358,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -389,7 +389,7 @@ namespace GVFS.Mount
 
                 this.EnsureLocalCacheIsHealthy(serverGVFSConfig);
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10359,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -402,7 +402,7 @@ namespace GVFS.Mount
                 this.mountProgressMessage = "Preparing mount";
                 this.context = this.CreateContext();
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10360,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -414,7 +414,7 @@ namespace GVFS.Mount
 
                 if (this.context.Unattended)
                 {
-                    this.tracer.RelatedEvent(EventLevel.Critical, GVFSConstants.UnattendedEnvironmentVariable, null);
+                    this.tracer.RelatedEvent(10361, EventLevel.Critical, GVFSConstants.UnattendedEnvironmentVariable, null);
                 }
 
                 this.ValidateMountPoints();
@@ -428,7 +428,7 @@ namespace GVFS.Mount
                     this.FailMountAndExit(errorMessage);
                 }
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10362,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -443,7 +443,7 @@ namespace GVFS.Mount
 
                 this.mountProgressMessage = "Starting virtualization";
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10363,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -455,7 +455,7 @@ namespace GVFS.Mount
 
                 this.MountAndStartWorkingDirectoryCallbacks(this.cacheServer);
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10364,
                     EventLevel.Informational,
                     "MountPhase",
                     new EventMetadata
@@ -474,7 +474,7 @@ namespace GVFS.Mount
                     // Console.Title throws when the process has no console (e.g. started as background/hidden process)
                 }
 
-                this.tracer.RelatedEvent(
+                this.tracer.RelatedEvent(10365,
                     EventLevel.Informational,
                     "Mount",
                     new EventMetadata
@@ -556,7 +556,7 @@ namespace GVFS.Mount
                 try
                 {
                     Directory.CreateDirectory(dotGVFSRoot);
-                    this.tracer.RelatedInfo($"Created worktree metadata directory: {dotGVFSRoot}");
+                    this.tracer.RelatedInfo(10366, $"Created worktree metadata directory: {dotGVFSRoot}");
                 }
                 catch (Exception e)
                 {
@@ -608,7 +608,7 @@ namespace GVFS.Mount
             string worktreeEnlistmentId = null;
             if (string.IsNullOrWhiteSpace(this.primaryEnlistmentId))
             {
-                this.tracer.RelatedWarning(
+                this.tracer.RelatedWarning(10367,
                     new EventMetadata(),
                     "The primary enlistment ID is not available. The worktree keeps its stored enlistment ID.",
                     Keywords.Telemetry);
@@ -719,7 +719,7 @@ namespace GVFS.Mount
 
             this.currentState = MountState.MountFailed;
 
-            this.tracer.RelatedError(failureMessage);
+            this.tracer.RelatedError(10368, failureMessage);
             if (this.showDebugWindow)
             {
                 Console.WriteLine("\nPress Enter to Exit");
@@ -742,7 +742,7 @@ namespace GVFS.Mount
             {
                 // Disposal must not stop the process from exiting with the reported failure.
                 // The telemetry keyword keeps a disposal failure visible.
-                this.tracer.RelatedWarning(
+                this.tracer.RelatedWarning(10369,
                     null,
                     $"{nameof(this.FailMountAndExit)}: Exception while disposing file system callbacks: {e}",
                     Keywords.Telemetry);
@@ -860,7 +860,7 @@ namespace GVFS.Mount
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("Area", "Mount");
                         metadata.Add("Header", message.Header);
-                        this.tracer.RelatedError(metadata, "HandleRequest: Unknown request");
+                        this.tracer.RelatedError(10370, metadata, "HandleRequest: Unknown request");
 
                         connection.TrySendResponse(NamedPipeMessages.UnknownRequest);
                         break;
@@ -872,7 +872,7 @@ namespace GVFS.Mount
                 metadata.Add("Area", "Mount");
                 metadata.Add("Header", message.Header);
                 metadata.Add("Exception", e.ToString());
-                this.tracer.RelatedError(metadata, "HandleRequest: Unhandled exception in request handler");
+                this.tracer.RelatedError(10371, metadata, "HandleRequest: Unhandled exception in request handler");
                 throw;
             }
         }
@@ -883,7 +883,7 @@ namespace GVFS.Mount
             EnlistmentHydrationSummary summary = this.fileSystemCallbacks?.GetCachedHydrationSummary(out info);
             if (summary == null || !summary.IsValid)
             {
-                this.tracer.RelatedInfo(
+                this.tracer.RelatedInfo(10372,
                     $"{nameof(this.HandleGetHydrationStatusRequest)}: " +
                     (summary == null ? "No cached hydration summary available yet" : "Cached hydration summary is invalid"));
 
@@ -905,7 +905,7 @@ namespace GVFS.Mount
             EventMetadata metadata = new EventMetadata();
             metadata.Add(nameof(request.Folders), request.Folders);
             metadata.Add(TracingConstants.MessageKey.InfoMessage, "Received dehydrate folders request");
-            this.tracer.RelatedEvent(EventLevel.Informational, nameof(this.HandleDehydrateFolders), metadata);
+            this.tracer.RelatedEvent(10373, EventLevel.Informational, nameof(this.HandleDehydrateFolders), metadata);
 
             NamedPipeMessages.DehydrateFolders.Response response;
             if (this.currentState == MountState.Ready)
@@ -954,7 +954,7 @@ namespace GVFS.Mount
                 resetIndexMetadata.Add(nameof(refreshIndexResult.Output), refreshIndexResult.Output);
                 resetIndexMetadata.Add(nameof(refreshIndexResult.Errors), refreshIndexResult.Errors);
                 resetIndexMetadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.HandleDehydrateFolders)}: Reset git index");
-                this.tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.HandleDehydrateFolders)}_ResetIndex", resetIndexMetadata);
+                this.tracer.RelatedEvent(10374, EventLevel.Informational, $"{nameof(this.HandleDehydrateFolders)}_ResetIndex", resetIndexMetadata);
             }
             else
             {
@@ -1021,7 +1021,7 @@ namespace GVFS.Mount
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("LockRequest", requester.ToString());
                 metadata.Add(TracingConstants.MessageKey.InfoMessage, "Request denied, unmount in progress");
-                this.tracer.RelatedEvent(EventLevel.Informational, "HandleLockRequest_UnmountInProgress", metadata);
+                this.tracer.RelatedEvent(10375, EventLevel.Informational, "HandleLockRequest_UnmountInProgress", metadata);
             }
             else if (this.currentState != MountState.Ready)
             {
@@ -1070,7 +1070,7 @@ namespace GVFS.Mount
 
             if (request.RequestData == null)
             {
-                this.tracer.RelatedError($"{nameof(this.HandleReleaseLockRequest)} received invalid lock request with body '{messageBody}'");
+                this.tracer.RelatedError(10376, $"{nameof(this.HandleReleaseLockRequest)} received invalid lock request with body '{messageBody}'");
                 this.UnmountAndStopWorkingDirectoryCallbacks();
                 Environment.Exit((int)ReturnCode.NullRequestData);
             }
@@ -1143,7 +1143,7 @@ namespace GVFS.Mount
                     metadata.Add("addedToModifiedPaths", addedCount);
                     metadata.Add("pathspec", pathspec ?? "(all)");
                     metadata.Add("success", success);
-                    this.tracer.RelatedEvent(
+                    this.tracer.RelatedEvent(10377,
                         EventLevel.Informational,
                         nameof(this.HandlePrepareForUnstageRequest),
                         metadata);
@@ -1157,7 +1157,7 @@ namespace GVFS.Mount
                 {
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Exception", e.ToString());
-                    this.tracer.RelatedError(metadata, nameof(this.HandlePrepareForUnstageRequest) + " failed");
+                    this.tracer.RelatedError(10378, metadata, nameof(this.HandlePrepareForUnstageRequest) + " failed");
                     response = new NamedPipeMessages.PrepareForUnstage.Response(NamedPipeMessages.PrepareForUnstage.FailureResult);
                 }
             }
@@ -1221,7 +1221,7 @@ namespace GVFS.Mount
                         metadata.Add("Area", "Mount");
                         metadata.Add("objectSha", objectSha);
                         metadata.Add("Exception", e.ToString());
-                        this.tracer.RelatedWarning(metadata, nameof(this.HandleDownloadObjectRequest) + ": Exception downloading object");
+                        this.tracer.RelatedWarning(10379, metadata, nameof(this.HandleDownloadObjectRequest) + ": Exception downloading object");
 
                         response = new NamedPipeMessages.DownloadObject.Response(NamedPipeMessages.DownloadObject.DownloadFailed);
                     }
@@ -1334,7 +1334,7 @@ namespace GVFS.Mount
         {
             NamedPipeMessages.RunPostFetchJob.Request request = new NamedPipeMessages.RunPostFetchJob.Request(message);
 
-            this.tracer.RelatedInfo("Received post-fetch job request with body {0}", message.Body);
+            this.tracer.RelatedInfo(10380, "Received post-fetch job request with body {0}", message.Body);
 
             NamedPipeMessages.RunPostFetchJob.Response response;
             if (this.currentState == MountState.Ready)
@@ -1354,7 +1354,7 @@ namespace GVFS.Mount
 
         private void HandlePrefetchCommitsRequest(NamedPipeServer.Connection connection)
         {
-            this.tracer.RelatedInfo("Received prefetch commits request");
+            this.tracer.RelatedInfo(10381, "Received prefetch commits request");
 
             if (this.currentState != MountState.Ready)
             {
@@ -1374,7 +1374,7 @@ namespace GVFS.Mount
                 {
                     if (!cacheLock.TryAcquireLock())
                     {
-                        this.tracer.RelatedInfo("Commit prefetch offload declined because the cache lock is unavailable.");
+                        this.tracer.RelatedInfo(10382, "Commit prefetch offload declined because the cache lock is unavailable.");
                         connection.TrySendResponse(
                             new NamedPipeMessages.Message(NamedPipeMessages.PrefetchCommits.MountNotReadyResult, null));
                         return;
@@ -1389,7 +1389,7 @@ namespace GVFS.Mount
                     bool success = prefetchStep.TryPrefetchCommitsAndTreesForOffload(out string error, out bool offloadDeclined);
                     if (offloadDeclined)
                     {
-                        this.tracer.RelatedInfo("Commit prefetch offload declined because prefetch is active or no completed baseline is available.");
+                        this.tracer.RelatedInfo(10383, "Commit prefetch offload declined because prefetch is active or no completed baseline is available.");
                         connection.TrySendResponse(
                             new NamedPipeMessages.Message(NamedPipeMessages.PrefetchCommits.MountNotReadyResult, null));
                         return;
@@ -1410,7 +1410,7 @@ namespace GVFS.Mount
             }
             catch (Exception e)
             {
-                this.tracer.RelatedError("HandlePrefetchCommitsRequest: Exception: {0}", e.ToString());
+                this.tracer.RelatedError(10384, "HandlePrefetchCommitsRequest: Exception: {0}", e.ToString());
                 response = new NamedPipeMessages.PrefetchCommits.Response
                 {
                     Success = false,
@@ -1423,7 +1423,7 @@ namespace GVFS.Mount
 
         private void HandlePrefetchBlobsRequest(NamedPipeMessages.Message message, NamedPipeServer.Connection connection)
         {
-            this.tracer.RelatedInfo("Received prefetch blobs request");
+            this.tracer.RelatedInfo(10385, "Received prefetch blobs request");
 
             if (this.currentState != MountState.Ready)
             {
@@ -1481,7 +1481,7 @@ namespace GVFS.Mount
                             this.tracer, lastPrefetchPath, new PhysicalFileSystem(),
                             out lastPrefetchArgs, out dictError))
                     {
-                        this.tracer.RelatedWarning("HandlePrefetchBlobsRequest: Unable to load last prefetch args: " + dictError);
+                        this.tracer.RelatedWarning(10386, "HandlePrefetchBlobsRequest: Unable to load last prefetch args: " + dictError);
                         lastPrefetchArgs = null;
                     }
 
@@ -1525,7 +1525,7 @@ namespace GVFS.Mount
             }
             catch (BlobPrefetcher.FetchException e)
             {
-                this.tracer.RelatedError("HandlePrefetchBlobsRequest: FetchException: {0}", e.Message);
+                this.tracer.RelatedError(10387, "HandlePrefetchBlobsRequest: FetchException: {0}", e.Message);
                 response = new NamedPipeMessages.PrefetchBlobs.Response
                 {
                     Success = false,
@@ -1534,7 +1534,7 @@ namespace GVFS.Mount
             }
             catch (Exception e)
             {
-                this.tracer.RelatedError("HandlePrefetchBlobsRequest: Exception: {0}", e.ToString());
+                this.tracer.RelatedError(10388, "HandlePrefetchBlobsRequest: Exception: {0}", e.ToString());
                 response = new NamedPipeMessages.PrefetchBlobs.Response
                 {
                     Success = false,
@@ -1638,11 +1638,11 @@ namespace GVFS.Mount
             GitStatusCache gitStatusCache = (!this.context.Unattended && GVFSPlatform.Instance.IsGitStatusCacheSupported()) ? new GitStatusCache(this.context, this.gitStatusCacheConfig) : null;
             if (gitStatusCache != null)
             {
-                this.tracer.RelatedInfo("Git status cache enabled. Backoff time: {0}ms", this.gitStatusCacheConfig.BackoffTime.TotalMilliseconds);
+                this.tracer.RelatedInfo(10389, "Git status cache enabled. Backoff time: {0}ms", this.gitStatusCacheConfig.BackoffTime.TotalMilliseconds);
             }
             else
             {
-                this.tracer.RelatedInfo("Git status cache is not enabled");
+                this.tracer.RelatedInfo(10390, "Git status cache is not enabled");
                 this.DeleteStatusCacheFileOrExit();
             }
 
@@ -1771,7 +1771,7 @@ namespace GVFS.Mount
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Exception", e.ToString());
-                this.tracer.RelatedError(metadata, "Failed to determine if file system supports features required by GVFS");
+                this.tracer.RelatedError(10391, metadata, "Failed to determine if file system supports features required by GVFS");
                 this.FailMountAndExit("Error: Failed to determine if file system supports features required by GVFS.");
             }
         }
@@ -1789,7 +1789,7 @@ namespace GVFS.Mount
                     // If we have a valid cache server, continue without config (matches verb fallback behavior)
                     if (this.cacheServer != null && !string.IsNullOrWhiteSpace(this.cacheServer.Url))
                     {
-                        this.tracer.RelatedWarning("Unable to query /gvfs/config: " + errorMessage);
+                        this.tracer.RelatedWarning(10392, "Unable to query /gvfs/config: " + errorMessage);
                         serverGVFSConfig = null;
                     }
                     else
@@ -1806,7 +1806,7 @@ namespace GVFS.Mount
 
         private void ValidateGVFSVersion(ServerGVFSConfig config, bool failOnError = true)
         {
-            using (ITracer activity = this.tracer.StartActivity("ValidateGVFSVersion", EventLevel.Informational))
+            using (ITracer activity = this.tracer.StartActivity(10393, "ValidateGVFSVersion", EventLevel.Informational))
             {
                 if (ProcessHelper.IsDevelopmentVersion())
                 {
@@ -1833,7 +1833,7 @@ namespace GVFS.Mount
                         warningMessage += "Server not configured to provide supported GVFS versions";
                     }
 
-                    this.tracer.RelatedWarning(warningMessage);
+                    this.tracer.RelatedWarning(10394, warningMessage);
                     return;
                 }
 
@@ -1842,7 +1842,7 @@ namespace GVFS.Mount
                     if (currentVersion >= versionRange.Min &&
                         (versionRange.Max == null || currentVersion <= versionRange.Max))
                     {
-                        activity.RelatedEvent(
+                        activity.RelatedEvent(10395,
                             EventLevel.Informational,
                             "GVFSVersionValidated",
                             new EventMetadata
@@ -1855,7 +1855,7 @@ namespace GVFS.Mount
                     }
                 }
 
-                activity.RelatedError("GVFS version {0} is not supported", currentVersion);
+                activity.RelatedError(10396, "GVFS version {0} is not supported", currentVersion);
                 if (failOnError)
                 {
                     this.FailMountAndExit("ERROR: Your GVFS version is no longer supported. Install the latest and try again.");
@@ -1869,7 +1869,7 @@ namespace GVFS.Mount
             {
                 try
                 {
-                    this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Local cache root: {this.enlistment.LocalCacheRoot} missing, recreating it");
+                    this.tracer.RelatedInfo(10397, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Local cache root: {this.enlistment.LocalCacheRoot} missing, recreating it");
                     Directory.CreateDirectory(this.enlistment.LocalCacheRoot);
                 }
                 catch (Exception e)
@@ -1877,7 +1877,7 @@ namespace GVFS.Mount
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Exception", e.ToString());
                     metadata.Add("enlistment.LocalCacheRoot", this.enlistment.LocalCacheRoot);
-                    this.tracer.RelatedError(metadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create local cache root");
+                    this.tracer.RelatedError(10398, metadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create local cache root");
                     this.FailMountAndExit("Failed to create local cache: " + this.enlistment.LocalCacheRoot);
                 }
             }
@@ -1915,18 +1915,18 @@ namespace GVFS.Mount
                     {
                         EventMetadata exceptionMetadata = new EventMetadata();
                         exceptionMetadata.Add("Exception", e.ToString());
-                        this.tracer.RelatedError(exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to validate alternates file");
+                        this.tracer.RelatedError(10399, exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to validate alternates file");
                         this.FailMountAndExit($"Failed to validate that alternates file includes git objects root: {e.Message}");
                     }
                 }
                 else
                 {
-                    this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Alternates file not found");
+                    this.tracer.RelatedInfo(10400, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Alternates file not found");
                 }
 
                 if (!gitObjectsRootInAlternates)
                 {
-                    this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({this.enlistment.GitObjectsRoot}) missing from alternates files, recreating alternates");
+                    this.tracer.RelatedInfo(10401, $"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({this.enlistment.GitObjectsRoot}) missing from alternates files, recreating alternates");
                     string error;
                     if (!this.TryCreateAlternatesFile(fileSystem, out error))
                     {
@@ -1936,7 +1936,7 @@ namespace GVFS.Mount
             }
             else
             {
-                this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({this.enlistment.GitObjectsRoot}) missing, determining new root");
+                this.tracer.RelatedInfo(10402, $"{nameof(this.EnsureLocalCacheIsHealthy)}: GitObjectsRoot ({this.enlistment.GitObjectsRoot}) missing, determining new root");
 
                 if (serverGVFSConfig == null)
                 {
@@ -1968,10 +1968,10 @@ namespace GVFS.Mount
                 keyMetadata.Add("localCacheRoot", this.enlistment.LocalCacheRoot);
                 keyMetadata.Add("localCacheKey", localCacheKey);
                 keyMetadata.Add(TracingConstants.MessageKey.InfoMessage, "Initializing and persisting updated paths");
-                this.tracer.RelatedEvent(EventLevel.Informational, "EnsureLocalCacheIsHealthy_InitializePathsFromKey", keyMetadata);
+                this.tracer.RelatedEvent(10403, EventLevel.Informational, "EnsureLocalCacheIsHealthy_InitializePathsFromKey", keyMetadata);
                 this.enlistment.InitializeCachePathsFromKey(this.enlistment.LocalCacheRoot, localCacheKey);
 
-                this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating GitObjectsRoot ({this.enlistment.GitObjectsRoot}), GitPackRoot ({this.enlistment.GitPackRoot}), and BlobSizesRoot ({this.enlistment.BlobSizesRoot})");
+                this.tracer.RelatedInfo(10404, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating GitObjectsRoot ({this.enlistment.GitObjectsRoot}), GitPackRoot ({this.enlistment.GitPackRoot}), and BlobSizesRoot ({this.enlistment.BlobSizesRoot})");
                 try
                 {
                     Directory.CreateDirectory(this.enlistment.GitObjectsRoot);
@@ -1983,26 +1983,26 @@ namespace GVFS.Mount
                     exceptionMetadata.Add("Exception", e.ToString());
                     exceptionMetadata.Add("enlistment.GitObjectsRoot", this.enlistment.GitObjectsRoot);
                     exceptionMetadata.Add("enlistment.GitPackRoot", this.enlistment.GitPackRoot);
-                    this.tracer.RelatedError(exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create objects and pack folders");
+                    this.tracer.RelatedError(10405, exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create objects and pack folders");
                     this.FailMountAndExit("Failed to create objects and pack folders");
                 }
 
-                this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating new alternates file");
+                this.tracer.RelatedInfo(10406, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Creating new alternates file");
                 if (!this.TryCreateAlternatesFile(fileSystem, out error))
                 {
                     this.FailMountAndExit($"Failed to update alternates file with new objects path: {error}");
                 }
 
-                this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving git objects root ({this.enlistment.GitObjectsRoot}) in repo metadata");
+                this.tracer.RelatedInfo(10407, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving git objects root ({this.enlistment.GitObjectsRoot}) in repo metadata");
                 RepoMetadata.Instance.SetGitObjectsRoot(this.enlistment.GitObjectsRoot);
 
-                this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving blob sizes root ({this.enlistment.BlobSizesRoot}) in repo metadata");
+                this.tracer.RelatedInfo(10408, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Saving blob sizes root ({this.enlistment.BlobSizesRoot}) in repo metadata");
                 RepoMetadata.Instance.SetBlobSizesRoot(this.enlistment.BlobSizesRoot);
             }
 
             if (!Directory.Exists(this.enlistment.BlobSizesRoot))
             {
-                this.tracer.RelatedInfo($"{nameof(this.EnsureLocalCacheIsHealthy)}: BlobSizesRoot ({this.enlistment.BlobSizesRoot}) not found, re-creating");
+                this.tracer.RelatedInfo(10409, $"{nameof(this.EnsureLocalCacheIsHealthy)}: BlobSizesRoot ({this.enlistment.BlobSizesRoot}) not found, re-creating");
                 try
                 {
                     Directory.CreateDirectory(this.enlistment.BlobSizesRoot);
@@ -2012,7 +2012,7 @@ namespace GVFS.Mount
                     EventMetadata exceptionMetadata = new EventMetadata();
                     exceptionMetadata.Add("Exception", e.ToString());
                     exceptionMetadata.Add("enlistment.BlobSizesRoot", this.enlistment.BlobSizesRoot);
-                    this.tracer.RelatedError(exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create blob sizes folder");
+                    this.tracer.RelatedError(10410, exceptionMetadata, $"{nameof(this.EnsureLocalCacheIsHealthy)}: Exception while trying to create blob sizes folder");
                     this.FailMountAndExit("Failed to create blob sizes folder");
                 }
             }
@@ -2046,7 +2046,7 @@ namespace GVFS.Mount
             metadata.Add("mountId", this.mountId);
             metadata.Add("Enlistment", this.enlistment);
             metadata.Add("PhysicalDiskInfo", GVFSPlatform.Instance.GetPhysicalDiskInfo(this.enlistment.WorkingDirectoryRoot, sizeStatsOnly: false));
-            this.tracer.RelatedEvent(EventLevel.Informational, "EnlistmentInfo", metadata, Keywords.Telemetry);
+            this.tracer.RelatedEvent(10411, EventLevel.Informational, "EnlistmentInfo", metadata, Keywords.Telemetry);
 
             GitProcess git = this.enlistment.CreateGitProcess(this.tracer);
             GitProcess.Result configResult;
@@ -2056,7 +2056,7 @@ namespace GVFS.Mount
                 configResult = git.SetInFileConfig(this.enlistment.WorktreeConfigPath, GVFSConstants.GitConfig.MountId, this.mountId, replaceAll: true);
                 if (configResult.ExitCodeIsFailure)
                 {
-                    this.tracer.RelatedWarning(
+                    this.tracer.RelatedWarning(10412,
                         new EventMetadata { { "Error", configResult.Errors } },
                         "Could not update worktree config with mount id",
                         Keywords.Telemetry);
@@ -2070,14 +2070,14 @@ namespace GVFS.Mount
             if (configResult.ExitCodeIsFailure)
             {
                 string error = "Could not update config with enlistment id, error: " + configResult.Errors;
-                this.tracer.RelatedWarning(error);
+                this.tracer.RelatedWarning(10413, error);
             }
 
             configResult = git.SetInLocalConfig(GVFSConstants.GitConfig.MountId, this.mountId, replaceAll: true);
             if (configResult.ExitCodeIsFailure)
             {
                 string error = "Could not update config with mount id, error: " + configResult.Errors;
-                this.tracer.RelatedWarning(error);
+                this.tracer.RelatedWarning(10414, error);
             }
         }
 
@@ -2095,7 +2095,7 @@ namespace GVFS.Mount
             GitProcess.ConfigResult sharedResult = git.GetFromLocalConfig(GVFSConstants.GitConfig.EnlistmentId);
             if (!sharedResult.TryParseAsString(out string sharedEnlistmentId, out string readError))
             {
-                this.tracer.RelatedWarning(
+                this.tracer.RelatedWarning(10415,
                     new EventMetadata { { "Error", readError } },
                     "Could not read the shared enlistment ID",
                     Keywords.Telemetry);
@@ -2110,7 +2110,7 @@ namespace GVFS.Mount
             GitProcess.Result configResult = git.SetInLocalConfig(GVFSConstants.GitConfig.EnlistmentId, this.primaryEnlistmentId, replaceAll: true);
             if (configResult.ExitCodeIsFailure)
             {
-                this.tracer.RelatedWarning(
+                this.tracer.RelatedWarning(10416,
                     new EventMetadata { { "Error", configResult.Errors } },
                     "Could not restore the shared enlistment ID of the primary",
                     Keywords.Telemetry);

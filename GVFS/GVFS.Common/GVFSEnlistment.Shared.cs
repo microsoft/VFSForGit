@@ -21,7 +21,7 @@ namespace GVFS.Common
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Area", nameof(GVFSEnlistment));
                     metadata.Add("Exception", e.ToString());
-                    tracer.RelatedError(metadata, "Unable to read environment variable " + GVFSConstants.UnattendedEnvironmentVariable);
+                    tracer.RelatedError(10178, metadata, "Unable to read environment variable " + GVFSConstants.UnattendedEnvironmentVariable);
                 }
 
                 return false;

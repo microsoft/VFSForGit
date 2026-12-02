@@ -149,7 +149,7 @@ namespace GVFS.Common.Prefetch
                 bool hasEntry = prefetchCache.TryGetValue(cacheKey, out string cachedCommitId);
                 bool isNoop = hasEntry && commitId == cachedCommitId;
 
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10285,
                     EventLevel.Informational,
                     "BlobPrefetcher.IsNoopPrefetch",
                     new EventMetadata
@@ -258,7 +258,7 @@ namespace GVFS.Common.Prefetch
                 previousCommit = File.ReadAllLines(shallowFile).Where(line => !string.IsNullOrWhiteSpace(line)).LastOrDefault();
                 if (string.IsNullOrWhiteSpace(previousCommit))
                 {
-                    this.Tracer.RelatedError("Shallow file exists, but contains no valid SHAs.");
+                    this.Tracer.RelatedError(10286, "Shallow file exists, but contains no valid SHAs.");
                     this.HasFailures = true;
                     return;
                 }
@@ -413,7 +413,7 @@ namespace GVFS.Common.Prefetch
 
             if (usePackIdx)
             {
-                this.Tracer.RelatedInfo("Prefetch: Using pack-index object existence checker");
+                this.Tracer.RelatedInfo(10287, "Prefetch: Using pack-index object existence checker");
                 try
                 {
                     PackIndexObjectExistenceChecker sharedChecker = new PackIndexObjectExistenceChecker(
@@ -426,13 +426,13 @@ namespace GVFS.Common.Prefetch
                 }
                 catch (Exception ex)
                 {
-                    this.Tracer.RelatedWarning(
+                    this.Tracer.RelatedWarning(10288,
                         "Failed to create pack-index checker, falling back to revparse: {0}",
                         ex.Message);
                 }
             }
 
-            this.Tracer.RelatedInfo("Prefetch: Using revparse object existence checker");
+            this.Tracer.RelatedInfo(10289, "Prefetch: Using revparse object existence checker");
             return () => new LibGit2ObjectExistenceChecker(this.Tracer, this.Enlistment.WorkingDirectoryBackingRoot);
         }
 
@@ -463,7 +463,7 @@ namespace GVFS.Common.Prefetch
 
         protected bool UpdateRefSpec(ITracer tracer, Enlistment enlistment, string branchOrCommit, GitRefs refs)
         {
-            using (ITracer activity = tracer.StartActivity("UpdateRefSpec", EventLevel.Informational, Keywords.Telemetry, metadata: null))
+            using (ITracer activity = tracer.StartActivity(10290, "UpdateRefSpec", EventLevel.Informational, Keywords.Telemetry, metadata: null))
             {
                 const string OriginRefMapSettingName = "remote.origin.fetch";
 
@@ -480,7 +480,7 @@ namespace GVFS.Common.Prefetch
                 GitProcess.Result setResult = git.SetInLocalConfig(OriginRefMapSettingName, refSpec, replaceAll: true);
                 if (setResult.ExitCodeIsFailure)
                 {
-                    activity.RelatedError("Could not update ref spec to {0}: {1}", refSpec, setResult.Errors);
+                    activity.RelatedError(10291, "Could not update ref spec to {0}: {1}", refSpec, setResult.Errors);
                     return false;
                 }
             }
@@ -517,7 +517,7 @@ namespace GVFS.Common.Prefetch
             EventMetadata metadata = new EventMetadata();
             metadata.Add("RefName", refName);
             metadata.Add("TargetCommitish", targetCommitish);
-            using (ITracer activity = tracer.StartActivity(AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata))
+            using (ITracer activity = tracer.StartActivity(10292, AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata))
             {
                 GitProcess gitProcess = new GitProcess(this.Enlistment);
                 GitProcess.Result result = null;
@@ -533,7 +533,7 @@ namespace GVFS.Common.Prefetch
 
                 if (result.ExitCodeIsFailure)
                 {
-                    activity.RelatedError(result.Errors);
+                    activity.RelatedError(10293, result.Errors);
                     return false;
                 }
 
@@ -546,7 +546,7 @@ namespace GVFS.Common.Prefetch
             EventMetadata startMetadata = new EventMetadata();
             startMetadata.Add("CommitSha", commitSha);
 
-            using (ITracer activity = this.Tracer.StartActivity("DownloadTrees", EventLevel.Informational, Keywords.Telemetry, startMetadata))
+            using (ITracer activity = this.Tracer.StartActivity(10294, "DownloadTrees", EventLevel.Informational, Keywords.Telemetry, startMetadata))
             {
                 using (LibGit2Repo repo = new LibGit2Repo(this.Tracer, this.Enlistment.WorkingDirectoryBackingRoot))
                 {
@@ -559,7 +559,7 @@ namespace GVFS.Common.Prefetch
                         {
                             EventMetadata metadata = new EventMetadata();
                             metadata.Add("ObjectsEndpointUrl", this.ObjectRequestor.CacheServer.ObjectsEndpointUrl);
-                            activity.RelatedError(metadata, "Could not download commits");
+                            activity.RelatedError(10295, metadata, "Could not download commits");
                             throw new FetchException("Could not download commits from {0}", this.ObjectRequestor.CacheServer.ObjectsEndpointUrl);
                         }
                     }

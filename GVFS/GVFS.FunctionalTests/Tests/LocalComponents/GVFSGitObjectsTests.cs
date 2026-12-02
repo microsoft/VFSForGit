@@ -198,9 +198,9 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         {
             public ManualResetEventSlim WaiterJoined { get; } = new ManualResetEventSlim();
 
-            public override void RelatedEvent(EventLevel level, string name, EventMetadata metadata)
+            public override void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string name, EventMetadata metadata)
             {
-                base.RelatedEvent(level, name, metadata);
+                base.RelatedEvent(tracepointId, level, name, metadata);
                 if (name == "TryDownloadAndSaveObject_CoalescedRequest")
                 {
                     this.WaiterJoined.Set();

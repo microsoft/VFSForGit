@@ -23,7 +23,7 @@ namespace GVFS.Service
                 string error;
                 if (!EnableAndAttachProjFSHandler.TryEnablePrjFlt(this.tracer, out error))
                 {
-                    this.tracer.RelatedError($"{nameof(this.MountRepository)}: Could not enable PrjFlt: {error}");
+                    this.tracer.RelatedError(10511, $"{nameof(this.MountRepository)}: Could not enable PrjFlt: {error}");
                     return false;
                 }
             }
@@ -34,7 +34,7 @@ namespace GVFS.Service
                 int mountProcessId;
                 if (!this.TryCallGVFSMount(repoRoot, currentUser, out mountHandle, out mountProcessId))
                 {
-                    this.tracer.RelatedError($"{nameof(this.MountRepository)}: Unable to start the GVFS.exe process.");
+                    this.tracer.RelatedError(10512, $"{nameof(this.MountRepository)}: Unable to start the GVFS.exe process.");
                     return false;
                 }
 
@@ -48,7 +48,7 @@ namespace GVFS.Service
                     GVFSEnlistment.WorktreeInfo wtInfo = GVFSEnlistment.TryGetWorktreeInfo(repoRoot, out worktreeError);
                     if (worktreeError != null)
                     {
-                        this.tracer.RelatedError($"Failed to check worktree status for '{repoRoot}': {worktreeError}");
+                        this.tracer.RelatedError(10513, $"Failed to check worktree status for '{repoRoot}': {worktreeError}");
                         return false;
                     }
 
@@ -77,7 +77,7 @@ namespace GVFS.Service
 
                     if (!GVFSEnlistment.WaitUntilMounted(this.tracer, pipeName, repoRoot, unattended: false, snapshot, out errorMessage))
                     {
-                        this.tracer.RelatedError(errorMessage);
+                        this.tracer.RelatedError(10514, errorMessage);
                         return false;
                     }
                 }

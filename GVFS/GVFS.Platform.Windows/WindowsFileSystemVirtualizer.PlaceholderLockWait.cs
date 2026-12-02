@@ -15,7 +15,7 @@ namespace GVFS.Platform.Windows
             if (!this.TryRegisterCommand(commandId, out CancellationTokenSource cancellation))
             {
                 cancellation.Dispose();
-                this.Context.Tracer.RelatedWarning(this.CreateEventMetadata(virtualPath), "Cannot register deferred placeholder command");
+                this.Context.Tracer.RelatedWarning(10505, this.CreateEventMetadata(virtualPath), "Cannot register deferred placeholder command");
                 return HResult.InternalError;
             }
 
@@ -35,7 +35,7 @@ namespace GVFS.Platform.Windows
                     () => cancellation.Dispose());
                 if (!this.TryScheduleFileOrNetworkRequest(work, out Exception error))
                 {
-                    this.Context.Tracer.RelatedWarning(this.CreateEventMetadata(virtualPath, error), "Cannot schedule placeholder command");
+                    this.Context.Tracer.RelatedWarning(10506, this.CreateEventMetadata(virtualPath, error), "Cannot schedule placeholder command");
                     this.TryCompleteCommand(commandId, (HResult)HResultExtensions.HResultFromNtStatus.DeviceNotReady);
                     cancellation.Dispose();
                 }
@@ -111,7 +111,7 @@ namespace GVFS.Platform.Windows
             metadata.Add("completionResult", request.Result?.ToString("X"));
             EventLevel level = outcome == "OwnerOrDescendantRejected" || outcome == "DependencyUnknown" ?
                 EventLevel.Verbose : EventLevel.Informational;
-            this.Context.Tracer.RelatedEvent(level, "PlaceholderLockWait", metadata);
+            this.Context.Tracer.RelatedEvent(10507, level, "PlaceholderLockWait", metadata);
         }
 
         private sealed class PlaceholderCreationWaitQueue : IDisposable
@@ -321,7 +321,7 @@ namespace GVFS.Platform.Windows
                     () => this.FinishAttempt(request, completed));
                 if (!this.owner.TryScheduleFileOrNetworkRequest(work, out Exception error))
                 {
-                    this.owner.Context.Tracer.RelatedWarning(this.owner.CreateEventMetadata(request.Path, error), "Cannot schedule deferred placeholder command");
+                    this.owner.Context.Tracer.RelatedWarning(10508, this.owner.CreateEventMetadata(request.Path, error), "Cannot schedule deferred placeholder command");
                     request.Result = (HResult)HResultExtensions.HResultFromNtStatus.DeviceNotReady;
                     this.owner.TryCompleteCommand(request.CommandId, (HResult)HResultExtensions.HResultFromNtStatus.DeviceNotReady);
                     this.FinishAttempt(request, completed: true, outcome: "ScheduleFailed");

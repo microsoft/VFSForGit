@@ -63,7 +63,7 @@ namespace GVFS.CommandLine
 
         protected override void Execute(GVFSEnlistment enlistment)
         {
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, HealthVerbName))
+            using (JsonTracer tracer = new JsonTracer(10763, GVFSConstants.GVFSEtwProviderName, HealthVerbName))
             {
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Health),
@@ -93,7 +93,7 @@ namespace GVFS.CommandLine
                 metadata["Outcome"] = HealthCommandOutcome.Failed;
                 metadata["ExceptionType"] = e.GetType().FullName;
                 metadata["ExceptionHResult"] = e.HResult;
-                tracer.RelatedWarning(new EventMetadata { ["Exception"] = e.ToString() }, "Health command failed.", Keywords.None);
+                tracer.RelatedWarning(10764, new EventMetadata { ["Exception"] = e.ToString() }, "Health command failed.", Keywords.None);
                 throw;
             }
             finally
@@ -149,7 +149,7 @@ namespace GVFS.CommandLine
             metadata["Cache"] = cache.GetMetadata();
             if (cache.Exception != null)
             {
-                tracer.RelatedWarning(new EventMetadata { ["Exception"] = cache.Exception.ToString() }, "Hydration cache lookup failed.", Keywords.None);
+                tracer.RelatedWarning(10765, new EventMetadata { ["Exception"] = cache.Exception.ToString() }, "Hydration cache lookup failed.", Keywords.None);
             }
 
             if (cache.Response != null && cache.Outcome == CacheLookupOutcome.Success)

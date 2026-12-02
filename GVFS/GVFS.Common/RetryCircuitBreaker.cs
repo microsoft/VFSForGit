@@ -87,7 +87,7 @@ namespace GVFS.Common
                 { "ObservedAtUtc", observedAtUtc.ToString("O") },
             };
             metadata.SetTelemetryAggregation(nameof(RetryCircuitBreaker), TelemetryFailureCategory.BreakerState, states[state], previousState: previousStateName);
-            tracer.RelatedEvent(EventLevel.Informational, "RetryCircuitBreakerState", metadata, Keywords.Telemetry);
+            tracer.RelatedEvent(10321, EventLevel.Informational, "RetryCircuitBreakerState", metadata, Keywords.Telemetry);
         }
 
         /// <summary>
