@@ -927,12 +927,13 @@ namespace GVFS.Common.Git
                 }
                 return 0;
             };
-            if (Native.Config.GetMultivarForeach(
+            Native.ResultCode result = Native.Config.GetMultivarForeach(
                 configHandle,
                 key,
                 regex:"",
                 nativeCallback,
-                IntPtr.Zero) != Native.ResultCode.Success)
+                IntPtr.Zero);
+            if (result != Native.ResultCode.Success && result != Native.ResultCode.NotFound)
             {
                 throw new LibGit2Exception($"Failed to get multivar config for '{key}': {Native.GetLastError()}");
             }
