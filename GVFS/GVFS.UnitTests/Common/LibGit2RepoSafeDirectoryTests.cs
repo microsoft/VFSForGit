@@ -1,6 +1,8 @@
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using GVFS.Tests.Should;
+using GVFS.UnitTests.Category;
+using GVFS.UnitTests.Mock.Git;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
@@ -172,6 +174,59 @@ namespace GVFS.UnitTests.Common
                 // Only one Open call (the initial one), no retry.
                 repo.OpenedPaths.Count.ShouldEqual(1);
                 repo.OpenedPaths.ShouldContain(p => p == requestedPath);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void Constructor_OwnershipError_UnsetSafeDirectory_PreservesOwnershipError(bool globalConfigExists)
+        {
+            using (IsolatedLibGit2Config config = new IsolatedLibGit2Config())
+            {
+                if (globalConfigExists)
+                {
+                    File.WriteAllText(config.GlobalConfigPath, "[user]\n\tname = Test User\n");
+                }
+
+                InvalidDataException exception = Assert.Throws<InvalidDataException>(
+                    () => new NativeConfigOwnershipRejectedRepo());
+
+                exception.Message.ShouldContain("is not owned by current user");
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void Constructor_OwnershipError_InvalidSafeDirectoryConfig_PreservesConfigError()
+        {
+            using (IsolatedLibGit2Config config = new IsolatedLibGit2Config())
+            {
+                File.WriteAllText(config.GlobalConfigPath, "[safe\n");
+
+                LibGit2Exception exception = Assert.Throws<LibGit2Exception>(
+                    () => new NativeConfigOwnershipRejectedRepo());
+
+                exception.Message.ShouldContain("Failed to get global and system config handle:");
+            }
+        }
+
+        private class NativeConfigOwnershipRejectedRepo : LibGit2Repo
+        {
+            public NativeConfigOwnershipRejectedRepo()
+                : base(NullTracer.Instance, @"mock:\Repos\Untrusted")
+            {
+            }
+
+            protected override Native.ResultCode TryOpenRepo(string path, out IntPtr repoHandle)
+            {
+                repoHandle = IntPtr.Zero;
+                return Native.ResultCode.Failure;
+            }
+
+            protected override string GetLastNativeError()
+            {
+                return "repository path 'mock:/Repos/Untrusted' is not owned by current user";
             }
         }
 
