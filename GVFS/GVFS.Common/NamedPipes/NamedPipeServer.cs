@@ -1,5 +1,6 @@
 ﻿using GVFS.Common.Tracing;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
 using System.Threading;
@@ -22,7 +23,9 @@ namespace GVFS.Common.NamedPipes
     /// </summary>
     public class NamedPipeServer : IDisposable
     {
-        private bool isStopping;
+        private volatile bool isStopping;
+        private readonly Lock pipeLock = new Lock();
+        private readonly HashSet<NamedPipeServerStream> pipes = new HashSet<NamedPipeServerStream>();
         private string pipeName;
         private Action<Connection> handleConnection;
         private ITracer tracer;
@@ -52,10 +55,16 @@ namespace GVFS.Common.NamedPipes
 
         public void Dispose()
         {
-            this.isStopping = true;
+            List<NamedPipeServerStream> closing;
+            lock (this.pipeLock)
+            {
+                this.isStopping = true;
+                this.listeningPipe = null;
+                closing = new List<NamedPipeServerStream>(this.pipes);
+                this.pipes.Clear();
+            }
 
-            NamedPipeServerStream pipe = Interlocked.Exchange(ref this.listeningPipe, null);
-            if (pipe != null)
+            foreach (NamedPipeServerStream pipe in closing)
             {
                 pipe.Dispose();
             }
@@ -81,13 +90,22 @@ namespace GVFS.Common.NamedPipes
         {
             try
             {
-                if (this.listeningPipe != null)
+                lock (this.pipeLock)
                 {
-                    throw new InvalidOperationException("There is already a pipe listening for a connection");
-                }
+                    if (this.isStopping)
+                    {
+                        return;
+                    }
 
-                this.listeningPipe = GVFSPlatform.Instance.CreatePipeByName(this.pipeName);
-                this.listeningPipe.BeginWaitForConnection(this.OnNewConnection, this.listeningPipe);
+                    if (this.listeningPipe != null)
+                    {
+                        throw new InvalidOperationException("There is already a pipe listening for a connection");
+                    }
+
+                    this.listeningPipe = GVFSPlatform.Instance.CreatePipeByName(this.pipeName);
+                    this.pipes.Add(this.listeningPipe);
+                    this.listeningPipe.BeginWaitForConnection(this.OnNewConnection, this.listeningPipe);
+                }
             }
             catch (Exception e)
             {
@@ -116,15 +134,26 @@ namespace GVFS.Common.NamedPipes
                 return;
             }
 
-            this.listeningPipe = null;
             bool connectionBroken = false;
 
             NamedPipeServerStream pipe = (NamedPipeServerStream)ar.AsyncState;
+            lock (this.pipeLock)
+            {
+                if (this.listeningPipe == pipe)
+                {
+                    this.listeningPipe = null;
+                }
+            }
+
             try
             {
                 try
                 {
                     pipe.EndWaitForConnection(ar);
+                }
+                catch (Exception e) when (this.isStopping && (e is IOException || e is ObjectDisposedException))
+                {
+                    return;
                 }
                 catch (IOException e)
                 {
@@ -151,6 +180,10 @@ namespace GVFS.Common.NamedPipes
                         {
                             this.handleConnection(new Connection(pipe, this.tracer, () => this.isStopping));
                         }
+                        catch (Exception e) when (this.isStopping && (e is IOException || e is ObjectDisposedException))
+                        {
+                            // Disposal closes active connections as well as the listener.
+                        }
                         catch (Exception e)
                         {
                             this.LogErrorAndExit("Unhandled exception in connection handler", e);
@@ -160,6 +193,11 @@ namespace GVFS.Common.NamedPipes
             }
             finally
             {
+                lock (this.pipeLock)
+                {
+                    this.pipes.Remove(pipe);
+                }
+
                 pipe.Dispose();
             }
         }

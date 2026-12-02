@@ -78,7 +78,7 @@ namespace GVFS.Virtualization.BlobSize
         {
             this.isStopping = true;
             this.wakeUpFlushThread.Set();
-            this.flushDataThread.Join();
+            this.flushDataThread?.Join();
         }
 
         public virtual void AddSize(Sha1Id sha, long size)

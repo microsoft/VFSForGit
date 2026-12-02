@@ -112,8 +112,8 @@ namespace GVFS.Virtualization.Background
         public virtual void Shutdown()
         {
             this.isStopping = true;
-            this.wakeUpThread.Set();
-            this.backgroundThread.Wait();
+            this.wakeUpThread?.Set();
+            this.backgroundThread?.Wait();
         }
 
         public void Dispose()

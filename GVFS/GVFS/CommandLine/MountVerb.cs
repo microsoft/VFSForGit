@@ -223,21 +223,7 @@ namespace GVFS.CommandLine
                     {
                         try
                         {
-                            if (!this.mountProcess.HasExited)
-                            {
-                                this.mountProcess.WaitForExit(1000);
-                            }
-
-                            if (this.mountProcess.HasExited)
-                            {
-                                // TryMount already reported a failure, so a child exit
-                                // code of Success (0) is itself abnormal (e.g. the
-                                // mount process exited before its named pipe was
-                                // ready). Reporting Success here would make gvfs
-                                // mount's own exit code say the mount worked when it
-                                // did not, so keep the GenericError default instead.
-                                mountExitCode = GetMountFailureReturnCode(this.mountProcess.ExitCode);
-                            }
+                            mountExitCode = WaitForMountFailureExit(this.mountProcess);
                         }
                         catch (InvalidOperationException)
                         {
@@ -278,6 +264,19 @@ namespace GVFS.CommandLine
         {
             ReturnCode returnCode = (ReturnCode)childExitCode;
             return returnCode == ReturnCode.Success ? ReturnCode.GenericError : returnCode;
+        }
+
+        internal static ReturnCode WaitForMountFailureExit(Process mountProcess)
+        {
+            if (!mountProcess.HasExited)
+            {
+                // Allow the two-second telemetry flush and the failure-response drain.
+                mountProcess.WaitForExit(3000);
+            }
+
+            return mountProcess.HasExited
+                ? GetMountFailureReturnCode(mountProcess.ExitCode)
+                : ReturnCode.GenericError;
         }
 
         private bool TryMount(ITracer tracer, GVFSEnlistment enlistment, string mountExecutableLocation, out string errorMessage)
