@@ -151,7 +151,7 @@ namespace GVFS.Common.NamedPipes
                 {
                     pipe.EndWaitForConnection(ar);
                 }
-                catch (Exception e) when (this.isStopping && (e is IOException || e is ObjectDisposedException))
+                catch (Exception e) when (this.isStopping && (e is IOException || e is ObjectDisposedException || e is OperationCanceledException))
                 {
                     return;
                 }
@@ -180,7 +180,7 @@ namespace GVFS.Common.NamedPipes
                         {
                             this.handleConnection(new Connection(pipe, this.tracer, () => this.isStopping));
                         }
-                        catch (Exception e) when (this.isStopping && (e is IOException || e is ObjectDisposedException))
+                        catch (Exception e) when (this.isStopping && (e is IOException || e is ObjectDisposedException || e is OperationCanceledException))
                         {
                             // Disposal closes active connections as well as the listener.
                         }
