@@ -652,6 +652,13 @@ namespace GVFS.Common.Git
             out Dictionary<string, List<string>> entries,
             out string error)
         {
+            if (!Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
+            {
+                entries = null;
+                error = "The Git configuration metadata path is unavailable.";
+                return false;
+            }
+
             Result result = GitProcessConfigReader.ReadRaw(
                 pattern,
                 () => this.GetGitProcess(
