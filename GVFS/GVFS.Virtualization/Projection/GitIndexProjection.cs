@@ -243,8 +243,8 @@ namespace GVFS.Virtualization.Projection
         public virtual void Shutdown()
         {
             this.isStopping = true;
-            this.wakeUpIndexParsingThread.Set();
-            this.indexParsingThread.Wait();
+            this.wakeUpIndexParsingThread?.Set();
+            this.indexParsingThread?.Wait();
         }
 
         public void WaitForProjectionUpdate()

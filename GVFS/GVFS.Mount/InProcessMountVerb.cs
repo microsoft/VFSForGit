@@ -5,6 +5,7 @@ using GVFS.Common.Tracing;
 using System;
 using System.CommandLine;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -137,7 +138,7 @@ namespace GVFS.Mount
                 enlistmentId = enlistment.GetEnlistmentId();
             }
 
-            JsonTracer tracer = this.CreateTracer(enlistment, enlistmentId, mountId, verbosity, keywords);
+            (JsonTracer tracer, MountProcessResources mountResources) = this.CreateTracer(enlistment, enlistmentId, mountId, verbosity, keywords);
             if (primaryEnlistmentIdError != null)
             {
                 tracer.RelatedWarning(10417,
@@ -183,7 +184,7 @@ namespace GVFS.Mount
                     gitStatusCacheConfig = GitStatusCacheConfig.DefaultConfig;
                 }
 
-                InProcessMount mountHelper = new InProcessMount(tracer, enlistment, mountId, primaryEnlistmentId, cacheServer, retryConfig, gitStatusCacheConfig, this.ShowDebugWindow);
+                InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, retryConfig, gitStatusCacheConfig, this.ShowDebugWindow);
 
                 try
                 {
@@ -207,6 +208,36 @@ namespace GVFS.Mount
             }
         }
 
+        internal static (JsonTracer Tracer, MountProcessResources Resources) CreateTracer(string enlistmentId, string mountId, bool disableTelemetry = false)
+        {
+            JsonTracer tracer = new JsonTracer(10421, GVFSConstants.GVFSEtwProviderName, "GVFSMount", enlistmentId, mountId, disableTelemetry);
+            MountProcessResources resources = new MountProcessResources(tracer);
+            // Environment.Exit bypasses tracer disposal. Do not use Dispose here:
+            // its pipe drain can wait indefinitely if the collector stops reading.
+            AppDomain.CurrentDomain.ProcessExit += (sender, args) =>
+            {
+                Stopwatch elapsed = Stopwatch.StartNew();
+                TimeSpan budget = TimeSpan.FromSeconds(2);
+                tracer.TryFlushTelemetry(budget);
+                if (!resources.WaitForTeardown(GetRemainingExitBudget(budget, elapsed)))
+                {
+                    tracer.RelatedWarning(11201, "Mount teardown timed out. Process exit will close any remaining mount resources.");
+                }
+                TimeSpan remaining = GetRemainingExitBudget(budget, elapsed);
+                if (remaining > TimeSpan.Zero)
+                {
+                    tracer.TryFlushTelemetry(remaining);
+                }
+            };
+            return (tracer, resources);
+        }
+
+        private static TimeSpan GetRemainingExitBudget(TimeSpan budget, Stopwatch elapsed)
+        {
+            TimeSpan remaining = budget - elapsed.Elapsed;
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+
         private void UnhandledGVFSExceptionHandler(ITracer tracer, object sender, UnhandledExceptionEventArgs e)
         {
             Exception exception = e.ExceptionObject as Exception;
@@ -217,9 +248,9 @@ namespace GVFS.Mount
             tracer.RelatedError(10420, metadata, "UnhandledGVFSExceptionHandler caught unhandled exception");
         }
 
-        private JsonTracer CreateTracer(GVFSEnlistment enlistment, string enlistmentId, string mountId, EventLevel verbosity, Keywords keywords)
+        private (JsonTracer Tracer, MountProcessResources Resources) CreateTracer(GVFSEnlistment enlistment, string enlistmentId, string mountId, EventLevel verbosity, Keywords keywords)
         {
-            JsonTracer tracer = new JsonTracer(10421, GVFSConstants.GVFSEtwProviderName, "GVFSMount", enlistmentId, mountId);
+            (JsonTracer tracer, MountProcessResources resources) = CreateTracer(enlistmentId, mountId);
             tracer.AddLogFileEventListener(
                 GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountProcess),
                 verbosity,
@@ -229,7 +260,7 @@ namespace GVFS.Mount
                 tracer.AddDiagnosticConsoleEventListener(verbosity, keywords);
             }
 
-            return tracer;
+            return (tracer, resources);
         }
 
         private void ParseEnumArgs(out EventLevel verbosity, out Keywords keywords)

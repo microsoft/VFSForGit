@@ -82,9 +82,12 @@ namespace GVFS.Virtualization.FileSystem
         public virtual void PrepareToStop()
         {
             this.fileAndNetworkRequests.CompleteAdding();
-            foreach (Thread t in this.fileAndNetworkWorkerThreads)
+            foreach (Thread t in this.fileAndNetworkWorkerThreads ?? Array.Empty<Thread>())
             {
-                t.Join();
+                if (t?.IsAlive == true)
+                {
+                    t.Join();
+                }
             }
         }
 

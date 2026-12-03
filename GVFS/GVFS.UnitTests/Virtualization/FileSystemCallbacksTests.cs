@@ -12,6 +12,7 @@ using GVFS.UnitTests.Mock.Virtualization.Projection;
 using GVFS.UnitTests.Virtual;
 using GVFS.Virtualization;
 using GVFS.Virtualization.Background;
+using GVFS.Virtualization.BlobSize;
 using Moq;
 using NUnit.Framework;
 using System;
@@ -23,6 +24,57 @@ namespace GVFS.UnitTests.Virtualization
     [TestFixture]
     public class FileSystemCallbacksTests : TestsWithCommonRepo
     {
+        [TestCase]
+        public void VirtualizerShutdownBeforeInitializeDoesNotRequireWorkerThreads()
+        {
+            using (MockFileSystemVirtualizer virtualizer = new MockFileSystemVirtualizer(this.Repo.Context, this.Repo.GitObjects))
+            {
+                Assert.DoesNotThrow(virtualizer.PrepareToStop);
+            }
+        }
+
+        [TestCase]
+        public void BlobSizeShutdownBeforeInitializeDoesNotRequireAFlushThread()
+        {
+            using (BlobSizes sizes = new BlobSizes(@"mock:\blob-sizes", this.Repo.Context.FileSystem, this.Repo.Context.Tracer))
+            {
+                Assert.DoesNotThrow(sizes.Shutdown);
+            }
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void ShutdownStopsNativeVirtualizationOnlyAfterSuccessfulStartup(bool attemptStart, bool startSucceeds)
+        {
+            Mock<IPlaceholderCollection> placeholders = new Mock<IPlaceholderCollection>();
+            Mock<ISparseCollection> sparse = new Mock<ISparseCollection>();
+            Mock<MockFileSystemVirtualizer> virtualizer = new Mock<MockFileSystemVirtualizer>(this.Repo.Context, this.Repo.GitObjects) { CallBase = true };
+            string startError = string.Empty;
+            virtualizer.Setup(instance => instance.TryStart(out startError)).Returns(startSucceeds);
+            using (MockBackgroundFileSystemTaskRunner runner = new MockBackgroundFileSystemTaskRunner())
+            using (MockGitIndexProjection projection = new MockGitIndexProjection(new[] { "test.txt" }))
+            using (FileSystemCallbacks callbacks = new FileSystemCallbacks(
+                this.Repo.Context,
+                this.Repo.GitObjects,
+                RepoMetadata.Instance,
+                new MockBlobSizes(),
+                projection,
+                runner,
+                virtualizer.Object,
+                placeholders.Object,
+                sparse.Object))
+            {
+                if (attemptStart)
+                {
+                    Assert.That(callbacks.TryStart(out _), Is.EqualTo(startSucceeds));
+                }
+
+                callbacks.Stop();
+                virtualizer.Verify(instance => instance.Stop(), attemptStart && startSucceeds ? Times.Once() : Times.Never());
+            }
+        }
+
         [TestCase]
         public void EmptyStringIsNotInsideDotGitPath()
         {

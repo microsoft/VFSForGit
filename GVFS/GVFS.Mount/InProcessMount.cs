@@ -70,6 +70,7 @@ namespace GVFS.Mount
         // Keeps the pipe answering GetStatus after a failure so the client can read the
         // reason, instead of racing this process to exit and seeing a broken pipe.
         private readonly MountFailureReporter mountFailureReporter;
+        private readonly MountProcessResources mountResources;
 
         // When false (default), the mount process does not surface progress phase
         // strings over the named pipe, so the CLI falls back to its static spinner.
@@ -86,7 +87,7 @@ namespace GVFS.Mount
         // a folder dehydrate request
         private volatile bool resetForDehydrateInProgress;
 
-        public InProcessMount(ITracer tracer, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, RetryConfig retryConfig, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
+        internal InProcessMount(ITracer tracer, MountProcessResources mountResources, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, RetryConfig retryConfig, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
         {
             this.tracer = tracer;
             this.mountId = mountId;
@@ -98,6 +99,7 @@ namespace GVFS.Mount
             this.showDebugWindow = showDebugWindow;
             this.unmountEvent = new ManualResetEvent(false);
             this.mountFailureReporter = new MountFailureReporter(tracer);
+            this.mountResources = mountResources;
             this.missingTreeTracker = new MissingTreeTracker(tracer, TrackedTreeCapacity);
         }
 
@@ -123,11 +125,14 @@ namespace GVFS.Mount
             }
 
             string mountLockPath = Path.Combine(this.enlistment.DotGVFSRoot, GVFSConstants.DotGVFS.MountLock);
-            using (FileBasedLock mountLock = GVFSPlatform.Instance.CreateFileBasedLock(
-                new PhysicalFileSystem(),
-                this.tracer,
-                mountLockPath))
+            using (this.mountResources)
             {
+                using MountProcessResources.Operation operation = this.BeginMountOperation();
+                FileBasedLock mountLock = GVFSPlatform.Instance.CreateFileBasedLock(
+                    new PhysicalFileSystem(),
+                    this.tracer,
+                    mountLockPath);
+                this.mountResources.SetMountLock(mountLock);
                 if (!mountLock.TryAcquireLock(out Exception lockException))
                 {
                     if (lockException is IOException)
@@ -138,11 +143,13 @@ namespace GVFS.Mount
                     this.FailMountAndExit("Mount: Failed to acquire mount lock: {0}", lockException.Message);
                 }
 
-                this.MountWithLockAcquired(verbosity, keywords);
+                this.mountResources.RunWithFailureCleanup(
+                    () => this.MountWithLockAcquired(verbosity, keywords, operation),
+                    () => this.UnmountAndStopWorkingDirectoryCallbacks(disposeTracer: false));
             }
         }
 
-        private void MountWithLockAcquired(EventLevel verbosity, Keywords keywords)
+        private void MountWithLockAcquired(EventLevel verbosity, Keywords keywords, MountProcessResources.Operation startupOperation)
         {
             // Start auth + config query immediately — these are network-bound and don't
             // depend on repo metadata or cache paths. Every millisecond of network latency
@@ -177,6 +184,7 @@ namespace GVFS.Mount
             // longer credential timeout is acceptable only because we don't block.
             var networkTask = Task.Run(() =>
             {
+                using MountProcessResources.Operation operation = this.BeginMountOperation();
                 Stopwatch sw = Stopwatch.StartNew();
                 ServerGVFSConfig config;
                 string authConfigError;
@@ -272,7 +280,8 @@ namespace GVFS.Mount
             // during the parallel validation phase. Only GetStatus requests are
             // handled while currentState == Mounting (see HandleRequest guard).
             this.mountProgressMessage = "Authenticating and validating";
-            using (NamedPipeServer pipeServer = this.StartNamedPipe())
+            NamedPipeServer pipeServer = this.StartNamedPipe();
+            this.mountResources.SetMountPipe(pipeServer);
             {
                 this.mountFailureReporter.OnNamedPipeReady();
 
@@ -284,6 +293,7 @@ namespace GVFS.Mount
                 // Local validations and git config run while we wait for the network
                 Task localTask = Task.Run(() =>
                 {
+                    using MountProcessResources.Operation operation = this.BeginMountOperation();
                     Stopwatch sw = Stopwatch.StartNew();
 
                     this.ValidateGitVersion();
@@ -326,6 +336,7 @@ namespace GVFS.Mount
                     this.tracer.RelatedInfo(10354, "ParallelMount: Local validations + git config completed in {0}ms", sw.ElapsedMilliseconds);
                 });
 
+                startupOperation.Pause();
                 try
                 {
                     if (useBackgroundAuth)
@@ -348,6 +359,11 @@ namespace GVFS.Mount
                 catch (AggregateException ae)
                 {
                     this.FailMountAndExit(ae.Flatten().InnerExceptions[0].Message);
+                }
+
+                if (!startupOperation.TryResume())
+                {
+                    WaitForProcessExit();
                 }
 
                 parallelTimer.Stop();
@@ -489,8 +505,25 @@ namespace GVFS.Mount
                 this.mountProgressMessage = null;
                 this.currentState = MountState.Ready;
 
+                startupOperation.Pause();
                 this.unmountEvent.WaitOne();
             }
+        }
+
+        private MountProcessResources.Operation BeginMountOperation()
+        {
+            if (this.mountResources.TryBeginOperation(out MountProcessResources.Operation operation))
+            {
+                return operation;
+            }
+
+            WaitForProcessExit();
+            throw new InvalidOperationException("The mount process did not exit.");
+        }
+
+        private static void WaitForProcessExit()
+        {
+            Thread.Sleep(Timeout.Infinite);
         }
 
         private GVFSContext CreateContext()
@@ -710,6 +743,7 @@ namespace GVFS.Mount
             // Format once, before taking ownership. RelatedError would otherwise format a
             // second time without protection, and a throw there re-enters this method.
             string failureMessage = MountFailureReporter.FormatFailure(error, args);
+            this.mountResources.EndCurrentThreadOperations();
 
             if (!this.mountFailureReporter.TryBeginFailure((int)returnCode, failureMessage))
             {
@@ -730,23 +764,7 @@ namespace GVFS.Mount
             // report it before tearing anything down.
             this.mountFailureReporter.WaitForClientToReadFailure();
 
-            try
-            {
-                if (this.fileSystemCallbacks != null)
-                {
-                    this.fileSystemCallbacks.Dispose();
-                    this.fileSystemCallbacks = null;
-                }
-            }
-            catch (Exception e)
-            {
-                // Disposal must not stop the process from exiting with the reported failure.
-                // The telemetry keyword keeps a disposal failure visible.
-                this.tracer.RelatedWarning(10369,
-                    null,
-                    $"{nameof(this.FailMountAndExit)}: Exception while disposing file system callbacks: {e}",
-                    Keywords.Telemetry);
-            }
+            this.mountResources.RequestTeardown(() => this.UnmountAndStopWorkingDirectoryCallbacks(disposeTracer: false));
 
             Environment.Exit((int)returnCode);
         }
@@ -800,6 +818,7 @@ namespace GVFS.Mount
                 return;
             }
 
+            using MountProcessResources.Operation operation = this.BeginMountOperation();
             try
             {
                 switch (message.Header)
@@ -2117,7 +2136,7 @@ namespace GVFS.Mount
             }
         }
 
-        private void UnmountAndStopWorkingDirectoryCallbacks(bool willRemountInSameProcess = false)
+        private void UnmountAndStopWorkingDirectoryCallbacks(bool willRemountInSameProcess = false, bool disposeTracer = true)
         {
             if (this.maintenanceScheduler != null)
             {
@@ -2143,7 +2162,15 @@ namespace GVFS.Mount
 
             if (!willRemountInSameProcess)
             {
-                this.context?.Dispose();
+                if (disposeTracer)
+                {
+                    this.context?.Dispose();
+                }
+                else
+                {
+                    this.context?.DisposeWithoutTracer();
+                }
+
                 this.context = null;
             }
         }
