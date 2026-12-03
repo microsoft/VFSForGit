@@ -24,6 +24,12 @@ namespace GVFS.Common.Http
             this.repoUrl = enlistment.RepoUrl;
         }
 
+        internal ConfigHttpRequestor(ITracer tracer, Enlistment enlistment, IOptionsMonitor<RetryConfig> retryOptions, HttpMessageHandler handler)
+            : base(tracer, null, enlistment, handler, retryOptions)
+        {
+            this.repoUrl = enlistment.RepoUrl;
+        }
+
         public bool TryQueryGVFSConfig(bool logErrors, out ServerGVFSConfig serverGVFSConfig, out HttpStatusCode? httpStatus, out string errorMessage)
         {
             serverGVFSConfig = null;

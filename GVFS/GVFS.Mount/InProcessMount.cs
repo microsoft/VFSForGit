@@ -11,7 +11,6 @@ using GVFS.PlatformLoader;
 using GVFS.Virtualization;
 using GVFS.Virtualization.FileSystem;
 using GVFS.Virtualization.Projection;
-using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -59,7 +58,7 @@ namespace GVFS.Mount
         private GitMaintenanceScheduler maintenanceScheduler;
 
         private CacheServerInfo cacheServer;
-        private readonly IOptionsMonitor<RetryConfig> retryOptions;
+        private readonly GitConfigOptionsMonitor<RetryConfig> retryOptions;
         private GitStatusCacheConfig gitStatusCacheConfig;
 
         private GVFSContext context;
@@ -87,7 +86,7 @@ namespace GVFS.Mount
         // a folder dehydrate request
         private volatile bool resetForDehydrateInProgress;
 
-        public InProcessMount(ITracer tracer, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, IOptionsMonitor<RetryConfig> retryOptions, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
+        public InProcessMount(ITracer tracer, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, GitConfigOptionsMonitor<RetryConfig> retryOptions, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
         {
             this.tracer = tracer;
             this.mountId = mountId;
@@ -733,6 +732,7 @@ namespace GVFS.Mount
 
             try
             {
+                this.retryOptions.Dispose();
                 if (this.fileSystemCallbacks != null)
                 {
                     this.fileSystemCallbacks.Dispose();
@@ -2144,6 +2144,7 @@ namespace GVFS.Mount
 
             if (!willRemountInSameProcess)
             {
+                this.retryOptions.Dispose();
                 this.context?.Dispose();
                 this.context = null;
             }

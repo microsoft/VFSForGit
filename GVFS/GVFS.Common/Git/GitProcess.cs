@@ -646,12 +646,16 @@ namespace GVFS.Common.Git
             return new ConfigResult(result, settingName);
         }
 
-        public ConfigResult GetFromConfig(string settingName, CancellationToken cancellation)
+        internal bool TryGetConfigEntries(
+            string pattern,
+            CancellationToken cancellation,
+            out Dictionary<string, List<string>> entries,
+            out string error)
         {
             Result result = GitProcessConfigReader.ReadRaw(
-                settingName,
+                pattern,
                 () => this.GetGitProcess(
-                    "config " + settingName,
+                    "config --includes --null --get-regexp \"" + pattern + "\"",
                     Environment.SystemDirectory,
                     Directory.Exists(this.workingDirectoryRoot) ? this.gitDirPath : null,
                     useReadObjectHook: false,
@@ -660,12 +664,38 @@ namespace GVFS.Common.Git
                 string.Empty,
                 cancellation,
                 this.tracer);
+            return TryParseConfigQuery(result, out entries, out error);
+        }
+
+        internal static bool TryParseConfigQuery(Result result, out Dictionary<string, List<string>> entries, out string error)
+        {
+            entries = null;
+            error = null;
             if (result.OutputTruncated || result.ErrorsTruncated)
             {
-                result = new Result(string.Empty, "Git configuration output exceeded the read limit.", Result.GenericFailureCode);
+                error = "Git configuration output exceeded the read limit.";
+                return false;
             }
 
-            return new ConfigResult(result, settingName);
+            if (result.ExitCode == 1 && string.IsNullOrEmpty(result.Output) && string.IsNullOrWhiteSpace(result.Errors))
+            {
+                entries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                return true;
+            }
+
+            if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.Errors))
+            {
+                error = $"Git configuration query failed with exit code {result.ExitCode}: {result.Errors}";
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(result.Output) || !result.Output.EndsWith('\0'))
+            {
+                error = "Git configuration output contains an incomplete entry.";
+                return false;
+            }
+
+            return TryParseConfigEntries(result, out entries);
         }
 
         /// <summary>

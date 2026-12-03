@@ -378,6 +378,16 @@ namespace GVFS.Common.Git
 
         private static string GetStringFromSnapshot(IntPtr configHandle, string name, bool rejectIncludesLibGit2Ignores)
         {
+            return ReadConfigSnapshot(configHandle, name, rejectIncludesLibGit2Ignores,
+                snapshot => ReadSnapshotString(snapshot, name));
+        }
+
+        private static TResult ReadConfigSnapshot<TResult>(
+            IntPtr configHandle,
+            string description,
+            bool rejectIncludesLibGit2Ignores,
+            Func<IntPtr, TResult> read)
+        {
             // git_config_get_string returns a borrowed pointer whose lifetime is tied to the
             // config, so libgit2 only allows it on a snapshot (read-only) config. Calling it on
             // the live config returned by git_repository_config fails with "get_string called on
@@ -385,7 +395,7 @@ namespace GVFS.Common.Git
             IntPtr snapshotHandle;
             if (Native.Config.Snapshot(out snapshotHandle, configHandle) != Native.ResultCode.Success)
             {
-                throw new LibGit2Exception($"Failed to snapshot config for '{name}': {Native.GetLastError()}");
+                throw new LibGit2Exception($"Failed to snapshot config for '{description}': {Native.GetLastError()}");
             }
 
             try
@@ -401,27 +411,29 @@ namespace GVFS.Common.Git
                     }
                 }
 
-                // git_config_get_string yields a borrowed pointer owned by the (snapshot)
-                // config, so it is retrieved as an IntPtr and copied manually. Marshalling it
-                // directly as an out string would make the interop marshaller free the pointer
-                // with CoTaskMemFree, corrupting libgit2's heap (mismatched allocator).
-                IntPtr valuePtr;
-                Native.ResultCode resultCode = Native.Config.GetString(out valuePtr, snapshotHandle, name);
-                if (resultCode == Native.ResultCode.NotFound)
-                {
-                    return null;
-                }
-                else if (resultCode != Native.ResultCode.Success)
-                {
-                    throw new LibGit2Exception($"Failed to get config value for '{name}': {Native.GetLastError()}");
-                }
-
-                return valuePtr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(valuePtr);
+                return read(snapshotHandle);
             }
             finally
             {
                 Native.Config.Free(snapshotHandle);
             }
+        }
+
+        private static string ReadSnapshotString(IntPtr snapshotHandle, string name)
+        {
+            // The snapshot owns this UTF-8 pointer. Copy it without transferring ownership.
+            Native.ResultCode resultCode = Native.Config.GetString(out IntPtr valuePtr, snapshotHandle, name);
+            if (resultCode == Native.ResultCode.NotFound)
+            {
+                return null;
+            }
+
+            if (resultCode != Native.ResultCode.Success)
+            {
+                throw new LibGit2Exception($"Failed to get config value for '{name}': {Native.GetLastError()}");
+            }
+
+            return valuePtr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(valuePtr);
         }
 
         /// <summary>
@@ -785,6 +797,69 @@ namespace GVFS.Common.Git
             {
                 error = "Error while reading '" + name + "' from config: " + e.Message;
                 return false;
+            }
+        }
+
+        internal static bool TryGetConfigStrings(
+            ITracer tracer,
+            string repoPath,
+            string[] names,
+            out Dictionary<string, string> values,
+            out string error)
+        {
+            values = null;
+            error = null;
+            Native.Init();
+            try
+            {
+                using (LibGit2Repo repo = repoPath == null ? null : new LibGit2Repo(tracer, repoPath))
+                {
+                    values = GitConfigReadRetry.InvokeCatching(
+                        string.Join(", ", names),
+                        () =>
+                        {
+                            IntPtr configHandle;
+                            Native.ResultCode result = repo == null
+                                ? Native.Config.GetGlobalAndSystemConfig(out configHandle)
+                                : Native.Config.GetConfig(out configHandle, repo.RepoHandle);
+                            if (result != Native.ResultCode.Success)
+                            {
+                                throw new LibGit2Exception($"Failed to get config handle: {Native.GetLastError()}");
+                            }
+
+                            try
+                            {
+                                return ReadConfigSnapshot(configHandle, "configuration group", true, snapshot =>
+                                {
+                                    Dictionary<string, string> entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                    foreach (string name in names)
+                                    {
+                                        entries.Add(name, ReadSnapshotString(snapshot, name));
+                                    }
+
+                                    return entries;
+                                });
+                            }
+                            finally
+                            {
+                                Native.Config.Free(configHandle);
+                            }
+                        },
+                        GitConfigReadRetry.IsTransientLibGit2Error,
+                        tracer,
+                        GitConfigReadRetry.Delay);
+                }
+
+                return true;
+            }
+            catch (Exception e) when (e is InvalidDataException || e is LibGit2Exception)
+            {
+                error = "Error while reading Git configuration: " + e.Message;
+                return false;
+            }
+            finally
+            {
+                Native.Shutdown();
             }
         }
 

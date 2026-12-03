@@ -13,6 +13,42 @@ namespace GVFS.UnitTests.Git
     [TestFixture]
     public class GitProcessTests
     {
+        [TestCase(2, "", "", false, false)]
+        [TestCase(0, "", "", false, false)]
+        [TestCase(128, "", "", false, false)]
+        [TestCase(1, "", "warning: unable to access 'config': Permission denied", false, false)]
+        [TestCase(0, "gvfs.max-retries\n2\0", "warning: unable to access 'config': Permission denied", false, false)]
+        [TestCase(0, "gvfs.max-retries\n2\0", "", true, false)]
+        [TestCase(0, "gvfs.max-retries\n2\0", "", false, true)]
+        [TestCase(0, "gvfs.max-retries\n2", "", false, false)]
+        public void GroupedConfigQueriesRejectFailedOrIncompleteReads(
+            int exitCode, string output, string errors, bool outputTruncated, bool errorsTruncated)
+        {
+            GitProcess.Result result = new GitProcess.Result(output, errors, exitCode, outputTruncated, errorsTruncated);
+            GitProcess.TryParseConfigQuery(result, out Dictionary<string, List<string>> entries, out string error).ShouldBeFalse();
+            entries.ShouldBeNull();
+            string.IsNullOrEmpty(error).ShouldBeFalse();
+        }
+
+        [TestCase(1, "")]
+        [TestCase(0, "gvfs.max-retries\n1\0gvfs.max-retries\n2\0gvfs.read-timeout-seconds\0")]
+        public void GroupedConfigQueriesDistinguishAbsentAndRepeatedValues(int exitCode, string output)
+        {
+            GitProcess.TryParseConfigQuery(
+                new GitProcess.Result(output, string.Empty, exitCode),
+                out Dictionary<string, List<string>> entries,
+                out string error).ShouldBeTrue(error);
+            if (exitCode == 1)
+            {
+                entries.Count.ShouldEqual(0);
+            }
+            else
+            {
+                entries["gvfs.max-retries"].ShouldMatchInOrder("1", "2");
+                entries["gvfs.read-timeout-seconds"][0].ShouldBeNull();
+            }
+        }
+
         // What git.exe prints on Windows while another process holds .git\config.
         private const string LockedConfigErrors =
             "warning: unable to access '.git/config': Permission denied\n" +
