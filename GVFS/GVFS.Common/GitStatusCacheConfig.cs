@@ -1,23 +1,17 @@
 ﻿using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using System;
-using System.Linq;
 
 namespace GVFS.Common
 {
     /// <summary>
-    /// Manage the reading of GitStatusCache configuration data from git config.
+    /// The accepted backoff policy for the Git status cache.
     /// </summary>
     public class GitStatusCacheConfig
     {
         private const string EtwArea = nameof(GitStatusCacheConfig);
 
         private static readonly TimeSpan DefaultBackoffTime = TimeSpan.FromSeconds(2);
-
-        public GitStatusCacheConfig()
-            : this(DefaultBackoffTime)
-        {
-        }
 
         public GitStatusCacheConfig(TimeSpan backOffTime)
         {
@@ -28,7 +22,7 @@ namespace GVFS.Common
 
         public TimeSpan BackoffTime { get; private set; }
 
-        internal static GitConfigOptionsMonitor<GitStatusCacheConfig> CreateOptionsRegistration()
+        internal static GitConfigOptionsMonitor<GitStatusCacheConfig> CreateOptionsRegistration(ITracer tracer)
         {
             return new GitConfigOptionsMonitor<GitStatusCacheConfig>(
                 new[] { GVFSConstants.GitConfig.GitStatusCacheBackoffConfig },
@@ -47,37 +41,12 @@ namespace GVFS.Common
                     options = new GitStatusCacheConfig(TimeSpan.FromSeconds(seconds));
                     return true;
                 },
-                (left, right) => left.BackoffTime == right.BackoffTime);
+                (left, right) => left.BackoffTime == right.BackoffTime,
+                value => TraceLoaded(tracer, value));
         }
 
-        public static bool TryLoadFromGitConfig(ITracer tracer, Enlistment enlistment, out GitStatusCacheConfig gitStatusCacheConfig, out string error)
+        private static void TraceLoaded(ITracer tracer, GitStatusCacheConfig options)
         {
-            return TryLoadFromGitConfig(tracer, enlistment.CreateGitProcess(tracer), out gitStatusCacheConfig, out error);
-        }
-
-        public static bool TryLoadFromGitConfig(ITracer tracer, GitProcess git, out GitStatusCacheConfig gitStatusCacheConfig, out string error)
-        {
-            gitStatusCacheConfig = DefaultConfig;
-
-            int backOffTimeSeconds = (int)DefaultBackoffTime.TotalSeconds;
-            if (!TryLoadBackOffTime(git, out backOffTimeSeconds, out error))
-            {
-                if (tracer != null)
-                {
-                    tracer.RelatedError(10165,
-                        new EventMetadata
-                        {
-                            { "Area", EtwArea },
-                            { "error", error }
-                        },
-                        $"{nameof(GitStatusCacheConfig.TryLoadFromGitConfig)}: TryLoadBackOffTime failed");
-                }
-
-                return false;
-            }
-
-            gitStatusCacheConfig = new GitStatusCacheConfig(TimeSpan.FromSeconds(backOffTimeSeconds));
-
             if (tracer != null)
             {
                 tracer.RelatedEvent(10166,
@@ -86,31 +55,10 @@ namespace GVFS.Common
                     new EventMetadata
                     {
                         { "Area", EtwArea },
-                        { "BackOffTime", gitStatusCacheConfig.BackoffTime },
+                        { "BackOffTime", options.BackoffTime },
                         { TracingConstants.MessageKey.InfoMessage, "GitStatusCacheConfigLoaded" }
                     });
             }
-
-            return true;
-        }
-
-        private static bool TryLoadBackOffTime(GitProcess git, out int backoffTimeSeconds, out string error)
-        {
-            bool returnVal = TryGetFromGitConfig(
-                git: git,
-                configName: GVFSConstants.GitConfig.GitStatusCacheBackoffConfig,
-                defaultValue: (int)DefaultBackoffTime.TotalSeconds,
-                minValue: 0,
-                value: out backoffTimeSeconds,
-                error: out error);
-
-            return returnVal;
-        }
-
-        private static bool TryGetFromGitConfig(GitProcess git, string configName, int defaultValue, int minValue, out int value, out string error)
-        {
-            GitProcess.ConfigResult result = git.GetFromConfig(configName);
-            return result.TryParseAsInt(defaultValue, minValue, out value, out error);
         }
     }
 }

@@ -51,6 +51,7 @@ namespace GVFS.Platform.Windows
         // Eviction of stale (never-ended) enumerations is OFF by default and enabled only when the
         // gvfs.max-active-enumerations git config is set to a positive value: once activeEnumerations
         // grows past that threshold, a throttled sweep evicts entries idle longer than a timeout.
+        // Zero or key removal disables future sweeps. Invalid live values retain the accepted threshold.
         // The count telemetry below is always emitted on the Heartbeat event so the leak can be
         // observed in the field before eviction is turned on anywhere.
         private static readonly TimeSpan ActiveEnumerationStaleTimeout = TimeSpan.FromMinutes(5);
@@ -139,6 +140,7 @@ namespace GVFS.Platform.Windows
             // collection (and thus whether the never-ended-enumeration leak is a real memory driver)
             // can be observed in the field before enabling eviction anywhere.
             metadata.Add("ActiveEnumerationCount", this.activeEnumerations.Count);
+            metadata.Add("MaxActiveEnumerations", this.activeEnumerationOptions?.CurrentValue.MaxActiveEnumerations ?? 0);
             metadata.Add("ActiveCommandCount", this.activeCommands.Count);
             metadata.Add("PlaceholderLockWaitMs", this.placeholderLockWaitMs);
             if (this.placeholderLockWaitMs > 0)
@@ -212,7 +214,7 @@ namespace GVFS.Platform.Windows
             int maxActiveEnumerations = this.activeEnumerationOptions?.CurrentValue.MaxActiveEnumerations ?? 0;
             if (maxActiveEnumerations <= 0)
             {
-                // Eviction disabled (gvfs.max-active-enumerations unset or non-positive).
+                // The accepted maximum is zero; negative live values retain the previous policy.
                 return;
             }
 

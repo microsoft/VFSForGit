@@ -36,8 +36,9 @@ namespace GVFS.Common.Git
             string[] names,
             TOptions defaults,
             TryParseOptions parse,
-            Func<TOptions, TOptions, bool> valuesEqual)
-            : this(names, defaults, null, parse, valuesEqual)
+            Func<TOptions, TOptions, bool> valuesEqual,
+            Action<TOptions>? onReload = null)
+            : this(names, defaults, null, parse, valuesEqual, onReload)
         {
         }
 
@@ -113,17 +114,22 @@ namespace GVFS.Common.Git
                     ArgumentNullException.ThrowIfNull(value);
                     this._accepted = value;
                 }
-                else if (snapshot != null)
+                else
                 {
-                    if (this._parse(snapshot, out TOptions value, out string? parseError))
+                    if (snapshot != null)
                     {
-                        ArgumentNullException.ThrowIfNull(value);
-                        this._accepted = value;
+                        if (this._parse(snapshot, out TOptions value, out string? parseError))
+                        {
+                            ArgumentNullException.ThrowIfNull(value);
+                            this._accepted = value;
+                        }
+                        else
+                        {
+                            reportFailure(this.OptionsType, "Initialize", parseError ?? "The options value is invalid.");
+                        }
                     }
-                    else
-                    {
-                        reportFailure(this.OptionsType, "Initialize", parseError ?? "The options value is invalid.");
-                    }
+
+                    this._onReload?.Invoke(this._accepted);
                 }
             }
             catch (Exception e)

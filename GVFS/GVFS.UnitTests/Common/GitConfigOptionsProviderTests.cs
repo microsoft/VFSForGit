@@ -87,6 +87,42 @@ namespace GVFS.UnitTests.Common
             CollectionAssert.AreEqual(new[] { 5, 0 }, enumerationValuesAtStatusChange);
             retryChanges.ShouldEqual(0);
             options.ReadCount.ShouldEqual(6);
+            CollectionAssert.AreEqual(
+                new[] { TimeSpan.FromSeconds(10), TimeSpan.Zero, TimeSpan.FromSeconds(2) },
+                tracer.SnapshotRelatedEvents().Where(e => e.Name == "GitStatusCacheConfig_Loaded")
+                    .Select(e => (TimeSpan)e.Metadata["BackOffTime"]).ToArray());
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void StatusPolicyDiagnosticsCannotRejectInitialOrRefreshedValues()
+        {
+            using MockTracer tracer = new MockTracer();
+            bool failDiagnostic = true;
+            tracer.RelatedEventCallback = (name, _) =>
+            {
+                if (name == "GitStatusCacheConfig_Loaded" && failDiagnostic)
+                {
+                    throw new InvalidOperationException("PRIVATE diagnostic failure.");
+                }
+            };
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(tracer, "7", "4");
+            options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(7));
+            options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(4);
+            options.Provider.LastFailure!.ShouldContain("Initialize");
+            failDiagnostic = false;
+            options.Refresh("8", "5");
+            options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(8));
+            failDiagnostic = true;
+            options.Refresh("9", "6");
+            options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(9));
+            options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(6);
+            options.Provider.LastFailure!.ShouldContain("Observer");
+            foreach (MockTracer.RecordedEvent entry in tracer.SnapshotRelatedEvents()
+                .Where(e => (e.Keyword & GVFS.Common.Tracing.Keywords.Telemetry) != 0))
+            {
+                GVFSJsonOptions.Serialize(entry.Metadata).Contains("PRIVATE").ShouldBeFalse();
+            }
         }
 
         [TestCase]

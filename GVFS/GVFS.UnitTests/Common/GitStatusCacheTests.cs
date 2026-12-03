@@ -116,6 +116,7 @@ namespace GVFS.UnitTests.Common
             cache.RefreshAndWait();
             this.gitProcess.CommandsRun.Count.ShouldEqual(2);
             cache.IsCacheReadyAndUpToDate().ShouldBeTrue();
+            options.Refresh("0", null);
             cache.Invalidate();
             options.Refresh(null, null);
             cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);

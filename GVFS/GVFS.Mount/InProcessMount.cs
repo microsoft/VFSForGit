@@ -11,6 +11,7 @@ using GVFS.PlatformLoader;
 using GVFS.Virtualization;
 using GVFS.Virtualization.FileSystem;
 using GVFS.Virtualization.Projection;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -1655,13 +1656,14 @@ namespace GVFS.Mount
                 () => GVFSPlatformLoader.CreateFileSystemVirtualizer(this.context, this.gitObjects, this.optionsProvider.GetActiveEnumerationOptions()),
                 "Failed to create src folder virtualizer");
 
+            IOptionsMonitor<GitStatusCacheConfig> statusCacheOptions = this.optionsProvider.GetStatusCacheOptions();
             GitStatusCache gitStatusCache = (!this.context.Unattended && GVFSPlatform.Instance.IsGitStatusCacheSupported())
-                ? new GitStatusCache(this.context, this.optionsProvider.GetStatusCacheOptions())
+                ? new GitStatusCache(this.context, statusCacheOptions)
                 : null;
             if (gitStatusCache != null)
             {
                 this.tracer.RelatedInfo(10389, "Git status cache enabled. Backoff time: {0}ms",
-                    this.optionsProvider.GetStatusCacheOptions().CurrentValue.BackoffTime.TotalMilliseconds);
+                    statusCacheOptions.CurrentValue.BackoffTime.TotalMilliseconds);
             }
             else
             {

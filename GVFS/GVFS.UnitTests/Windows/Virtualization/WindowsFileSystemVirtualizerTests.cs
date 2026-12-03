@@ -1433,6 +1433,9 @@ namespace GVFS.UnitTests.Windows.Virtualization
                 2, second, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
             tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
             options.Refresh(null, "2");
+            EventMetadata enabledHeartbeat = new EventMetadata();
+            tester.WindowsVirtualizer.AddHeartbeatMetadata(enabledHeartbeat);
+            enabledHeartbeat["MaxActiveEnumerations"].ShouldEqual(2);
             tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeTrue();
             tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
             tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeTrue();
@@ -1452,6 +1455,9 @@ namespace GVFS.UnitTests.Windows.Virtualization
             tester.MockVirtualization.RequiredCallbacks.EndDirectoryEnumerationCallback(second).ShouldEqual(HResult.InternalError);
             tester.MockVirtualization.RequiredCallbacks.EndDirectoryEnumerationCallback(third).ShouldEqual(HResult.InternalError);
             options.Refresh(null, "0");
+            EventMetadata disabledHeartbeat = new EventMetadata();
+            tester.WindowsVirtualizer.AddHeartbeatMetadata(disabledHeartbeat);
+            disabledHeartbeat["MaxActiveEnumerations"].ShouldEqual(0);
             Guid retained = Guid.NewGuid();
             Guid alsoRetained = Guid.NewGuid();
             tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
@@ -1466,6 +1472,7 @@ namespace GVFS.UnitTests.Windows.Virtualization
             options.Refresh(null, "invalid");
             tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
             tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(retained).ShouldBeFalse();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(alsoRetained).ShouldBeFalse();
             Guid removedKeyFirst = Guid.NewGuid();
             Guid removedKeySecond = Guid.NewGuid();
             options.Refresh(null, null);

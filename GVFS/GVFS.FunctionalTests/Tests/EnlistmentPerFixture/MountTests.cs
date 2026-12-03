@@ -472,7 +472,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
-        public async Task RuntimePoliciesChangeWithoutRemountOrStatusCacheRestart()
+        public async Task RuntimePoliciesChangeWithoutRemount()
         {
             string configPath = this.Enlistment.GetDotGitPath("config");
             byte[] originalConfig = File.ReadAllBytes(configPath);
@@ -489,14 +489,14 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     .OrderByDescending(File.GetLastWriteTimeUtc).First();
                 GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).ShouldContain("Git status cache enabled.");
                 GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "status --porcelain").ExitCode.ShouldEqual(0);
-                File.Exists(cachePath).ShouldBeFalse();
+                await AssertCacheRemainsAbsent();
 
                 await ChangePolicies("0", "1");
                 await WaitFor(() => File.Exists(cachePath), "The live zero backoff did not release the pending status scan.");
                 await ChangePolicies("86400", "0");
                 File.WriteAllText(probePath, "Invalidate the status cache.");
                 GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "status --porcelain").ExitCode.ShouldEqual(0);
-                File.Exists(cachePath).ShouldBeFalse("The live backoff did not delay the next status scan.");
+                await AssertCacheRemainsAbsent();
                 await ChangePolicies("0", "1");
                 await WaitFor(() => File.Exists(cachePath), "The pending status scan did not resume after the next live change.");
                 GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
@@ -535,6 +535,16 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             {
                 GitProcess.InvokeProcess(this.Enlistment.RepoBackingRoot, "config --local " + name + " " + value)
                     .ExitCode.ShouldEqual(0);
+            }
+
+            async Task AssertCacheRemainsAbsent()
+            {
+                Stopwatch observation = Stopwatch.StartNew();
+                while (observation.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    File.Exists(cachePath).ShouldBeFalse("The live backoff did not delay the next status scan.");
+                    await Task.Delay(100);
+                }
             }
 
             async Task WaitFor(Func<bool> ready, string error)

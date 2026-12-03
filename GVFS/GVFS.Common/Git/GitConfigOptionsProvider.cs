@@ -173,7 +173,7 @@ namespace GVFS.Common.Git
             new GitConfigOptionsRegistration[]
             {
                 RetryConfig.CreateOptionsRegistration(tracer),
-                GitStatusCacheConfig.CreateOptionsRegistration(),
+                GitStatusCacheConfig.CreateOptionsRegistration(tracer),
                 ActiveEnumerationConfig.CreateOptionsRegistration(),
             };
 

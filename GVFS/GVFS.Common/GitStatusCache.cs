@@ -68,11 +68,6 @@ namespace GVFS.Common
 
         internal static bool? TEST_EnableHydrationSummaryOverride = null;
 
-        public GitStatusCache(GVFSContext context, GitStatusCacheConfig config)
-            : this(context, config.BackoffTime)
-        {
-        }
-
         public GitStatusCache(GVFSContext context, TimeSpan backoffTime)
         {
             this.context = context;
