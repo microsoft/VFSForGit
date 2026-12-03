@@ -655,9 +655,9 @@ namespace GVFS.Common.Git
             Result result = GitProcessConfigReader.ReadRaw(
                 pattern,
                 () => this.GetGitProcess(
-                    "config --includes --null --get-regexp \"" + pattern + "\"",
-                    Environment.SystemDirectory,
-                    Directory.Exists(this.workingDirectoryRoot) ? this.gitDirPath : null,
+                    "config --includes --null --get-regexp -- " + QuoteGitPath(pattern),
+                    this.workingDirectoryRoot,
+                    this.gitDirPath,
                     useReadObjectHook: false,
                     gitObjectsDirectory: null,
                     usePreCommandHook: false),

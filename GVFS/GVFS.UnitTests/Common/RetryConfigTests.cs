@@ -267,6 +267,20 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        public void LibGit2GroupReadsUtf8KeysValuesAndTheLastScalar()
+        {
+            const string Value = "caf\u00e9 \u6771\u4eac \U0001F600";
+            using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                "[gvfs \"\u00fc\"]\n\tvalue = \"" + Value + "\"\n" +
+                "[gvfs]\n\ttest-label = first\n\ttest-label = \"" + Value + "\"\n");
+            LibGit2Repo.TryGetConfigStrings(NullTracer.Instance, repo.WorkingDirectory,
+                new[] { "gvfs.\u00fc.value", "gvfs.test-label" },
+                out Dictionary<string, string> values, out string error).ShouldBeTrue(error);
+            values["gvfs.\u00fc.value"].ShouldEqual(Value);
+            values["gvfs.test-label"].ShouldEqual(Value);
+        }
+
+        [TestCase]
         public void LibGit2RejectsAnIncompatibleGroupWithoutPartialValues()
         {
             using RetryConfigTestRepository repo = new RetryConfigTestRepository(

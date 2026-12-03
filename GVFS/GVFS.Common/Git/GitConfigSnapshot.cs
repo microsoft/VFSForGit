@@ -33,16 +33,28 @@ namespace GVFS.Common.Git
         internal static string[] GetNames(IEnumerable<GitConfigOptionsRegistration> registrations)
         {
             return registrations.SelectMany(registration => registration.Names)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                .Select(NormalizeName)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)
                 .ToArray();
         }
 
         internal static string CreateGitPattern(IEnumerable<string> names)
         {
-            string[] escaped = names.Select(name =>
-                System.Text.RegularExpressions.Regex.Escape(name)).ToArray();
+            string[] escaped = names.Select(name => NormalizeName(name).Replace(".", "\\.")).ToArray();
             return "^(" + string.Join("|", escaped) + ")$";
+        }
+
+        private static string NormalizeName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || !System.Text.RegularExpressions.Regex.IsMatch(
+                name, @"\A[A-Za-z0-9-]+\.[A-Za-z][A-Za-z0-9-]*\z",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+            {
+                throw new ArgumentException("Only two-part Git configuration keys are supported.", nameof(name));
+            }
+
+            return name.ToLowerInvariant();
         }
     }
 }
