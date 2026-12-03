@@ -4,6 +4,7 @@ using GVFS.Common.Http;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.Git;
+using GVFS.UnitTests.Category;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -146,6 +147,7 @@ namespace GVFS.UnitTests.Http
         }
 
         [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
         public void HeaderTimeoutChangesApplyToNewRequestsButNotTheActiveRequest()
         {
             using MockTracer tracer = new MockTracer();
@@ -177,6 +179,7 @@ namespace GVFS.UnitTests.Http
 
         [TestCase(HttpStatusCode.OK)]
         [TestCase(HttpStatusCode.ServiceUnavailable)]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
         public void ResponseBodiesRetainTheReadTimeoutCapturedBeforeHeaders(HttpStatusCode status)
         {
             using MockTracer tracer = new MockTracer();
@@ -220,6 +223,7 @@ namespace GVFS.UnitTests.Http
         }
 
         [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
         public void CallerCancellationIsNotConvertedToARetryableTimeout()
         {
             using MockTracer tracer = new MockTracer();
@@ -235,6 +239,50 @@ namespace GVFS.UnitTests.Http
                 }));
 
             Assert.Catch<OperationCanceledException>(() => requestor.Send(canceled.Token));
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void PlainTransportCancellationUsesTheRetryableTimeoutPath()
+        {
+            using MockTracer tracer = new MockTracer();
+            using TestHttpRequestor requestor = new TestHttpRequestor(
+                tracer,
+                new MockGVFSEnlistment(),
+                new CallbackHandler(cancellation => Task.FromException<HttpResponseMessage>(new OperationCanceledException())));
+
+            using GitEndPointResponseData response = requestor.Send();
+            response.StatusCode.ShouldEqual(HttpStatusCode.RequestTimeout);
+            response.ShouldRetry.ShouldBeTrue();
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void ConfigurationQueriesCaptureOnePolicyAcrossRetries()
+        {
+            using MockTracer tracer = new MockTracer();
+            RetryConfig candidate = new RetryConfig(1, TimeSpan.FromSeconds(10)) { ReadTimeout = TimeSpan.FromSeconds(10) };
+            using GitConfigOptionsMonitor<RetryConfig> options = CreateOptionsMonitor(tracer, candidate, () => candidate);
+            int sends = 0;
+            using ConfigHttpRequestor requestor = new ConfigHttpRequestor(
+                tracer, new MockGVFSEnlistment(), options,
+                new CallbackHandler(async cancellation =>
+                {
+                    ++sends;
+                    candidate = new RetryConfig(0, TimeSpan.FromMilliseconds(20)) { ReadTimeout = TimeSpan.FromMilliseconds(20) };
+                    options.Refresh();
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), cancellation);
+                    return new HttpResponseMessage(sends == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{}"),
+                    };
+                }));
+
+            requestor.TryQueryGVFSConfig(false, out _, out _, out _).ShouldBeTrue();
+            sends.ShouldEqual(2);
+            requestor.TryQueryGVFSConfig(false, out _, out HttpStatusCode? status, out _).ShouldBeFalse();
+            sends.ShouldEqual(3);
+            status.ShouldEqual(HttpStatusCode.RequestTimeout);
         }
 
         private static GitConfigOptionsMonitor<RetryConfig> CreateOptionsMonitor(
@@ -270,7 +318,7 @@ namespace GVFS.UnitTests.Http
             public GitEndPointResponseData Send(CancellationToken cancellation = default)
             {
                 return this.SendRequest(
-                    GetNewRequestId(), new Uri("https://cache.example.com/objects"), HttpMethod.Get, null, cancellation);
+                    this.RetryConfig, GetNewRequestId(), new Uri("https://cache.example.com/objects"), HttpMethod.Get, null, cancellation);
             }
         }
 

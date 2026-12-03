@@ -204,7 +204,8 @@ namespace GVFS.Common.Http
             bool retryOnFailure,
             CancellationToken cancellationToken,
             string requestSource,
-            Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess)
+            Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
+            RetryConfig retryConfig = null)
         {
             long requestId = HttpRequestor.GetNewRequestId();
             EventMetadata metadata = new EventMetadata();
@@ -219,12 +220,13 @@ namespace GVFS.Common.Http
                 onSuccess,
                 eArgs => this.HandleDownloadAndSaveObjectError(retryOnFailure, requestId, eArgs),
                 HttpMethod.Get,
-                new Uri(this.CacheServer.ObjectsGetEndpointUrl + "/" + objectId),
-                new Uri(this.CacheServer.ObjectsEndpointUrl + "/" + objectId),
-                cancellationToken,
-                requestBody: null,
+                () => new Uri(this.CacheServer.ObjectsGetEndpointUrl + "/" + objectId),
+                requestBodyGenerator: () => null,
+                cancellationToken: cancellationToken,
                 acceptType: null,
-                retryOnFailure: retryOnFailure);
+                retryOnFailure: retryOnFailure,
+                fallbackEndPointGenerator: () => new Uri(this.CacheServer.ObjectsEndpointUrl + "/" + objectId),
+                retryConfig: retryConfig);
         }
 
         public virtual RetryWrapper<GitObjectTaskResult>.InvocationResult TryDownloadObjects(
@@ -365,9 +367,10 @@ namespace GVFS.Common.Http
             CancellationToken cancellationToken,
             MediaTypeWithQualityHeaderValue acceptType = null,
             bool retryOnFailure = true,
-            Func<Uri> fallbackEndPointGenerator = null)
+            Func<Uri> fallbackEndPointGenerator = null,
+            RetryConfig retryConfig = null)
         {
-            RetryConfig retryConfig = this.RetryConfig;
+            retryConfig ??= this.RetryConfig;
             Uri endPoint = endPointGenerator();
             Uri fallbackEndPoint = fallbackEndPointGenerator?.Invoke();
             bool hasFallbackEndPoint = fallbackEndPoint != null && endPoint != fallbackEndPoint;

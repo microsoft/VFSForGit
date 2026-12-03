@@ -128,18 +128,6 @@ namespace GVFS.Common.Http
         }
 
         protected GitEndPointResponseData SendRequest(
-            long requestId,
-            Uri requestUri,
-            HttpMethod httpMethod,
-            string requestContent,
-            CancellationToken cancellationToken,
-            MediaTypeWithQualityHeaderValue acceptType = null)
-        {
-            return this.SendRequest(
-                this.RetryConfig, requestId, requestUri, httpMethod, requestContent, cancellationToken, acceptType);
-        }
-
-        protected GitEndPointResponseData SendRequest(
             RetryConfig retryConfig,
             long requestId,
             Uri requestUri,

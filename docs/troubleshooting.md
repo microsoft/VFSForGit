@@ -113,8 +113,14 @@ configuration during initialization. Non-offloaded prefetch also loads it in its
 If prefetch offload is enabled, prefetch uses the mount's current configuration and mount log.
 At startup, invalid or unreadable values use their individual defaults and produce warnings.
 After startup, an invalid or unreadable value prevents publication of the entire replacement policy.
-The mount retains its last valid policy and reports each repeated reload error once until the configuration recovers.
-The underlying readers can also report transient access failures.
+The mount retains its last valid policy after a read error.
+Background reads retain the existing retry budget without repeated lower-level retry diagnostics.
+The mount coalesces repeated reload errors until the configuration recovers.
+Reload diagnostics send only the policy type and failure category to telemetry.
+The local mount log contains bounded error details and the accepted retry values.
+Reader, change-observer, and diagnostic exceptions do not terminate the mount.
+Shutdown cancels the reader before the mount disposes its context and tracer.
+After cancellation, shutdown waits up to two seconds for a reader that does not respond.
 If you delete a key, the next refresh uses a lower-precedence value or its default.
 Commands retain their explicit retry and header-timeout overrides.
 

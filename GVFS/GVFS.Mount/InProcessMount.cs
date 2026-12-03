@@ -11,7 +11,6 @@ using GVFS.PlatformLoader;
 using GVFS.Virtualization;
 using GVFS.Virtualization.FileSystem;
 using GVFS.Virtualization.Projection;
-using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -59,7 +58,7 @@ namespace GVFS.Mount
         private GitMaintenanceScheduler maintenanceScheduler;
 
         private CacheServerInfo cacheServer;
-        private readonly IOptionsMonitor<RetryConfig> retryOptions;
+        private readonly GitConfigOptionsMonitor<RetryConfig> retryOptions;
         private GitStatusCacheConfig gitStatusCacheConfig;
 
         private GVFSContext context;
@@ -88,7 +87,7 @@ namespace GVFS.Mount
         // a folder dehydrate request
         private volatile bool resetForDehydrateInProgress;
 
-        internal InProcessMount(ITracer tracer, MountProcessResources mountResources, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, IOptionsMonitor<RetryConfig> retryOptions, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
+        internal InProcessMount(ITracer tracer, MountProcessResources mountResources, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, GitConfigOptionsMonitor<RetryConfig> retryOptions, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
         {
             this.tracer = tracer;
             this.mountId = mountId;
@@ -765,6 +764,7 @@ namespace GVFS.Mount
             // report it before tearing anything down.
             this.mountFailureReporter.WaitForClientToReadFailure();
 
+            this.retryOptions.RequestStop();
             this.mountResources.RequestTeardown(() => this.UnmountAndStopWorkingDirectoryCallbacks(disposeTracer: false));
 
             Environment.Exit((int)returnCode);
@@ -2163,6 +2163,7 @@ namespace GVFS.Mount
 
             if (!willRemountInSameProcess)
             {
+                this.retryOptions.Dispose();
                 if (disposeTracer)
                 {
                     this.context?.Dispose();
@@ -2171,7 +2172,6 @@ namespace GVFS.Mount
                 {
                     this.context?.DisposeWithoutTracer();
                 }
-
                 this.context = null;
             }
         }

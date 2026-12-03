@@ -21,14 +21,20 @@ namespace GVFS.Common.Git
         private readonly TryReadOptions _readOptions;
         private readonly Func<TOptions, TOptions, bool> _valuesEqual;
         private readonly TimeSpan _refreshInterval;
-        private readonly object _gate = new object();
+        private readonly Lock _gate = new Lock();
         private readonly CancellationTokenSource _stopping = new CancellationTokenSource();
         private readonly OptionsMonitor<TOptions> _monitor;
         private readonly Thread _worker;
+        private readonly TimeSpan _readTimeout;
+        private readonly TimeSpan _shutdownTimeout;
+        private readonly Action<TOptions>? _onReload;
 
         private CancellationTokenSource _changed = new CancellationTokenSource();
         private TOptions _accepted;
         private string? _lastError;
+        private string? _lastFailure;
+        private bool _workerStarted;
+        private int _resourcesReleased;
         private int _disposed;
 
         public GitConfigOptionsMonitor(
@@ -37,6 +43,20 @@ namespace GVFS.Common.Git
             TryReadOptions readOptions,
             Func<TOptions, TOptions, bool> valuesEqual,
             TimeSpan refreshInterval)
+            : this(tracer, initialValue, readOptions, valuesEqual, refreshInterval,
+                  TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(2))
+        {
+        }
+
+        internal GitConfigOptionsMonitor(
+            ITracer tracer,
+            TOptions initialValue,
+            TryReadOptions readOptions,
+            Func<TOptions, TOptions, bool> valuesEqual,
+            TimeSpan refreshInterval,
+            TimeSpan readTimeout,
+            TimeSpan shutdownTimeout,
+            Action<TOptions>? onReload = null)
         {
             ArgumentNullException.ThrowIfNull(tracer);
             ArgumentNullException.ThrowIfNull(initialValue);
@@ -48,11 +68,24 @@ namespace GVFS.Common.Git
                 throw new ArgumentOutOfRangeException(nameof(refreshInterval));
             }
 
+            if (readTimeout <= TimeSpan.Zero || readTimeout.TotalMilliseconds > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(readTimeout));
+            }
+
+            if (shutdownTimeout <= TimeSpan.Zero || shutdownTimeout.TotalMilliseconds > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(shutdownTimeout));
+            }
+
             this._tracer = tracer;
             this._accepted = initialValue;
             this._readOptions = readOptions;
             this._valuesEqual = valuesEqual;
             this._refreshInterval = refreshInterval;
+            this._readTimeout = readTimeout;
+            this._shutdownTimeout = shutdownTimeout;
+            this._onReload = onReload;
             this._monitor = new OptionsMonitor<TOptions>(
                 this,
                 new IOptionsChangeTokenSource<TOptions>[] { this },
@@ -62,12 +95,23 @@ namespace GVFS.Common.Git
                 IsBackground = true,
                 Name = nameof(GitConfigOptionsMonitor<TOptions>),
             };
-            this._worker.Start();
+            try
+            {
+                this._worker.Start();
+                this._workerStarted = true;
+            }
+            catch (Exception e)
+            {
+                this.ReportFailure("WorkerStart", DescribeException(e));
+                this.ReleaseResources();
+            }
         }
 
         public delegate bool TryReadOptions(CancellationToken cancellation, out TOptions options, out string? error);
 
         public TOptions CurrentValue => this._monitor.CurrentValue;
+
+        public string? LastFailure => Volatile.Read(ref this._lastFailure);
 
         string IOptionsChangeTokenSource<TOptions>.Name => Options.DefaultName;
 
@@ -84,19 +128,36 @@ namespace GVFS.Common.Git
         public IDisposable? OnChange(Action<TOptions, string?> listener)
         {
             ArgumentNullException.ThrowIfNull(listener);
-            return this._monitor.OnChange(listener);
+            return this._monitor.OnChange((value, name) =>
+                this.Notify(() => listener(value, name)));
+        }
+
+        public void RequestStop()
+        {
+            if (Interlocked.Exchange(ref this._disposed, 1) == 0)
+            {
+                try
+                {
+                    lock (this._gate)
+                    {
+                        this._stopping.Cancel();
+                    }
+                }
+                catch (Exception e)
+                {
+                    this.ReportFailure("Shutdown", DescribeException(e));
+                }
+            }
+
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref this._disposed, 1) == 0)
+            this.RequestStop();
+            if (this._workerStarted && Thread.CurrentThread != this._worker &&
+                !this._worker.Join(this._shutdownTimeout))
             {
-                this._stopping.Cancel();
-            }
-
-            if (Thread.CurrentThread != this._worker)
-            {
-                this._worker.Join();
+                this.ReportFailure("Shutdown", "The configuration reader did not stop within the shutdown deadline.");
             }
         }
 
@@ -115,69 +176,180 @@ namespace GVFS.Common.Git
 
         internal void Refresh()
         {
-            using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(this._stopping.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(5));
-
-            TOptions candidate;
-            string? error;
             try
             {
-                bool loaded = this._readOptions(deadline.Token, out candidate, out error);
-                deadline.Token.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref this._disposed) != 0)
+                {
+                    return;
+                }
+
+                bool loaded = this.TryReadWithDeadline(out TOptions candidate, out string? error);
                 if (!loaded)
                 {
-                    this.ReportReadFailure(error);
+                    this.ReportFailure("Read", error ?? "The Git configuration read failed.");
                     return;
                 }
-            }
-            catch (OperationCanceledException) when (!this._stopping.IsCancellationRequested)
-            {
-                this.ReportReadFailure("The Git configuration read timed out.");
-                return;
-            }
 
-            CancellationTokenSource previous;
-            lock (this._gate)
-            {
-                this._lastError = null;
-                if (this._valuesEqual(this._accepted, candidate))
+                CancellationTokenSource previous;
+                lock (this._gate)
                 {
-                    return;
+                    if (Volatile.Read(ref this._disposed) != 0)
+                    {
+                        return;
+                    }
+
+                    this._lastError = null;
+                    if (this._valuesEqual(this._accepted, candidate))
+                    {
+                        return;
+                    }
+
+                    CancellationTokenSource next = new CancellationTokenSource();
+                    previous = this._changed;
+                    this._changed = next;
+                    Volatile.Write(ref this._accepted, candidate);
                 }
 
-                Volatile.Write(ref this._accepted, candidate);
-                previous = this._changed;
-                this._changed = new CancellationTokenSource();
-            }
+                using (previous)
+                {
+                    previous.Cancel();
+                }
 
-            using (previous)
+                if (this._onReload != null)
+                {
+                    this.Notify(() => this._onReload(candidate));
+                }
+
+                this._tracer.RelatedEvent(11300,
+                    EventLevel.Informational,
+                    "GitConfigOptionsReloaded",
+                    new EventMetadata { { "OptionsType", typeof(TOptions).Name } });
+            }
+            catch (OperationCanceledException) when (Volatile.Read(ref this._disposed) != 0)
             {
-                previous.Cancel();
             }
-
-            this._tracer.RelatedEvent(11300,
-                EventLevel.Informational,
-                "GitConfigOptionsReloaded",
-                new EventMetadata { { "OptionsType", typeof(TOptions).Name } });
+            catch (OperationCanceledException)
+            {
+                this.ReportFailure("ReadTimeout", "The Git configuration read timed out.");
+            }
+            catch (Exception e)
+            {
+                this.ReportFailure("Refresh", DescribeException(e));
+            }
         }
 
-        private void ReportReadFailure(string? error)
+        private bool TryReadWithDeadline(out TOptions candidate, out string? error)
         {
-            error ??= "The Git configuration read failed.";
-            if (string.Equals(this._lastError, error, StringComparison.Ordinal))
+            CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(this._stopping.Token);
+            Timer? timeout = null;
+            try
             {
-                return;
+                timeout = new Timer(this.CancelDeadline, deadline, this._readTimeout, Timeout.InfiniteTimeSpan);
+                bool loaded = this._readOptions(deadline.Token, out candidate, out error);
+                deadline.Token.ThrowIfCancellationRequested();
+                return loaded;
             }
-
-            this._lastError = error;
-            this._tracer.RelatedWarning(11301,
-                new EventMetadata
+            finally
+            {
+                try
                 {
-                    { "OptionsType", typeof(TOptions).Name },
-                    { "Error", error },
-                },
-                "Git configuration reload failed. The active options retain their last valid values.",
-                Keywords.Telemetry);
+                    timeout?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    lock (this._gate)
+                    {
+                        deadline.Dispose();
+                    }
+                }
+            }
+        }
+
+        private void CancelDeadline(object? state)
+        {
+            try
+            {
+                ((CancellationTokenSource)state!).Cancel();
+            }
+            catch (Exception e)
+            {
+                this.ReportFailure("DeadlineCancellation", DescribeException(e));
+            }
+        }
+
+        private static string DescribeException(Exception error)
+        {
+            try
+            {
+                return error.ToString();
+            }
+            catch
+            {
+                return error.GetType().Name;
+            }
+        }
+
+        private void Notify(Action listener)
+        {
+            try
+            {
+                listener();
+            }
+            catch (Exception e)
+            {
+                this.ReportFailure("Observer", DescribeException(e));
+            }
+        }
+
+        private void ReportFailure(string category, string error)
+        {
+            try
+            {
+                const int MaxErrorLength = 2048;
+                string detail = error.Length > MaxErrorLength ? error.Substring(0, MaxErrorLength) : error;
+                string identity = category + ": " + detail;
+                lock (this._gate)
+                {
+                    Volatile.Write(ref this._lastFailure, identity);
+                    if (string.Equals(this._lastError, identity, StringComparison.Ordinal))
+                    {
+                        return;
+                    }
+
+                    this._lastError = identity;
+                }
+
+                this._tracer.RelatedEvent(11302,
+                    EventLevel.Warning,
+                    "GitConfigOptionsFailure",
+                    new EventMetadata
+                    {
+                        { "OptionsType", typeof(TOptions).Name },
+                        { "FailureCategory", category },
+                    },
+                    Keywords.Telemetry);
+                this._tracer.RelatedWarning(11301,
+                    new EventMetadata
+                    {
+                        { "OptionsType", typeof(TOptions).Name },
+                        { "FailureCategory", category },
+                        { "Error", detail },
+                    },
+                    "Git configuration refresh failed. The last accepted options remain available.",
+                    Keywords.None);
+            }
+            catch (Exception)
+            {
+                Volatile.Write(ref this._lastFailure, "Diagnostics: The configuration diagnostic could not be written.");
+                try
+                {
+                    Console.Error.WriteLine("GVFS could not write the configuration refresh diagnostic.");
+                }
+                catch (Exception)
+                {
+                    Volatile.Write(ref this._lastFailure, "Diagnostics: Configuration diagnostic sinks are unavailable.");
+                }
+            }
         }
 
         private void Run()
@@ -189,21 +361,41 @@ namespace GVFS.Common.Git
                     this.Refresh();
                 }
             }
-            catch (OperationCanceledException) when (this._stopping.IsCancellationRequested)
-            {
-            }
             catch (Exception e)
             {
-                this._tracer.RelatedError(11302,
-                    new EventMetadata { { "Exception", e.ToString() } },
-                    "The Git configuration refresh thread failed.");
-                Environment.Exit(1);
+                // Configuration refresh is optional. Its failures must not terminate the mount.
+                this.ReportFailure("Worker", DescribeException(e));
             }
             finally
             {
-                this._monitor.Dispose();
-                this._changed.Dispose();
-                this._stopping.Dispose();
+                this.ReleaseResources();
+            }
+        }
+
+        private void ReleaseResources()
+        {
+            if (Interlocked.Exchange(ref this._resourcesReleased, 1) != 0)
+            {
+                return;
+            }
+
+            lock (this._gate)
+            {
+                this.ReleaseResource(this._monitor);
+                this.ReleaseResource(this._changed);
+                this.ReleaseResource(this._stopping);
+            }
+        }
+
+        private void ReleaseResource(IDisposable resource)
+        {
+            try
+            {
+                resource.Dispose();
+            }
+            catch (Exception e)
+            {
+                this.ReportFailure("Shutdown", DescribeException(e));
             }
         }
     }

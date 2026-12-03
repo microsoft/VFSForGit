@@ -10,7 +10,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
 {
@@ -464,6 +469,123 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         private void MountShouldFail(string expectedErrorMessage, string mountWorkingDirectory = null)
         {
             this.MountShouldFail(GVFSGenericError, expectedErrorMessage, mountWorkingDirectory);
+        }
+
+        [TestCase]
+        public async Task RetryConfigurationChangesAffectTheMountedRequestorWithoutRemount()
+        {
+            string objectId = Guid.NewGuid().ToString("N") + "01234567";
+            using CancellationTokenSource cancellation = new CancellationTokenSource();
+            using TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            int requests = 0;
+            Task server = ServeRequests();
+            string configPath = this.Enlistment.GetDotGitPath("config");
+            byte[] originalConfig = File.ReadAllBytes(configPath);
+            this.Enlistment.UnmountGVFS();
+            try
+            {
+                GitProcess.InvokeProcess(this.Enlistment.RepoBackingRoot,
+                    $"config --local gvfs.cache-server http://127.0.0.1:{port}").ExitCode.ShouldEqual(0);
+                foreach (string endpoint in new[] { "get", "post", "sizes", "prefetch" })
+                {
+                    GitProcess.InvokeProcess(this.Enlistment.RepoBackingRoot,
+                        $"config --local --unset-all gvfs.{endpoint}.cache-server");
+                }
+
+                GitProcess.InvokeProcess(this.Enlistment.RepoBackingRoot,
+                    "config --local gvfs.max-retries 1").ExitCode.ShouldEqual(0);
+                this.Enlistment.MountGVFS();
+                string mountId = GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim();
+                int before = Volatile.Read(ref requests);
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "cat-file blob " + objectId,
+                    timeoutMs: 30000).ExitCode.ShouldNotEqual(0);
+                int originalAttempts = Volatile.Read(ref requests) - before;
+                originalAttempts.ShouldBeAtLeast(2);
+                (originalAttempts % 2).ShouldEqual(0);
+
+                string mountLog = Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "*mount_process*.log")
+                    .OrderByDescending(File.GetLastWriteTimeUtc).First();
+                int offset = ReadLog(mountLog).Length;
+                GitProcess.InvokeProcess(this.Enlistment.RepoBackingRoot,
+                    "config --local gvfs.max-retries 0").ExitCode.ShouldEqual(0);
+                Stopwatch wait = Stopwatch.StartNew();
+                bool reloaded = false;
+                while (wait.Elapsed < TimeSpan.FromSeconds(30))
+                {
+                    string log = ReadLog(mountLog);
+                    reloaded = log.Substring(Math.Min(offset, log.Length)).Split('\n').Any(
+                        line => line.Contains("RetryConfig_LoadedRetryConfig") && line.Contains("\"MaxRetries\":0"));
+                    if (reloaded)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(100);
+                }
+
+                reloaded.ShouldBeTrue("The mount did not accept the new retry policy.");
+                before = Volatile.Read(ref requests);
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "cat-file blob " + objectId,
+                    timeoutMs: 30000).ExitCode.ShouldNotEqual(0);
+                (Volatile.Read(ref requests) - before).ShouldEqual(originalAttempts / 2);
+                GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
+            }
+            finally
+            {
+                try
+                {
+                    this.Enlistment.UnmountGVFS();
+                    File.WriteAllBytes(configPath, originalConfig);
+                    this.Enlistment.MountGVFS();
+                }
+                finally
+                {
+                    cancellation.Cancel();
+                    listener.Stop();
+                    try
+                    {
+                        await server;
+                    }
+                    catch (Exception e) when (cancellation.IsCancellationRequested &&
+                        (e is OperationCanceledException || e is SocketException || e is ObjectDisposedException))
+                    {
+                    }
+                }
+            }
+
+            string ReadLog(string path)
+            {
+                using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using StreamReader reader = new StreamReader(stream);
+                return reader.ReadToEnd();
+            }
+
+            async Task ServeRequests()
+            {
+                while (!cancellation.IsCancellationRequested)
+                {
+                    using TcpClient client = await listener.AcceptTcpClientAsync(cancellation.Token);
+                    using NetworkStream stream = client.GetStream();
+                    using StreamReader reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
+                    string request = await reader.ReadLineAsync(cancellation.Token);
+                    string line;
+                    do
+                    {
+                        line = await reader.ReadLineAsync(cancellation.Token);
+                    }
+                    while (!string.IsNullOrEmpty(line));
+                    if (request != null && request.Contains(objectId))
+                    {
+                        Interlocked.Increment(ref requests);
+                    }
+
+                    byte[] response = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(response.AsMemory(), cancellation.Token);
+                }
+            }
         }
 
         private void LatestGVFSLogShouldContain(string expectedMessage)
