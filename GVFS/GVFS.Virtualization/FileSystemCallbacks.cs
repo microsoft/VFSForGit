@@ -224,10 +224,10 @@ namespace GVFS.Virtualization
 
         private bool TryLoadBlockedProcesses(out string error)
         {
-            string configuredNames;
+            string[] configuredValues;
             try
             {
-                if (!this.context.Repository.TryGetConfigValue(GVFSConstants.GitConfig.BlockedProcesses, out configuredNames))
+                if (!this.context.Repository.TryGetConfigValues(GVFSConstants.GitConfig.BlockedProcesses, out configuredValues))
                 {
                     error = "Failed to read " + GVFSConstants.GitConfig.BlockedProcesses + ". Check the repository configuration and remount.";
                     return false;
@@ -243,17 +243,28 @@ namespace GVFS.Virtualization
             }
 
             HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string name in (configuredNames ?? GVFSConstants.GitConfig.BlockedProcessesDefault).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            foreach (string configuredValue in configuredValues)
             {
-                if (name == "." || name == ".." ||
-                    name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                    name.Contains('\\') || name.Contains('/'))
+                string[] entries = (configuredValue ?? GVFSConstants.GitConfig.BlockedProcessesDefault)
+                    .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                if (entries.Length == 0)
                 {
-                    error = GVFSConstants.GitConfig.BlockedProcesses + " must contain semicolon-separated executable names, not paths or patterns. Correct the configuration and remount.";
-                    return false;
+                    names.Clear();
+                    continue;
                 }
 
-                names.Add(name);
+                foreach (string name in entries)
+                {
+                    if (name == "." || name == ".." ||
+                        name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                        name.Contains('\\') || name.Contains('/'))
+                    {
+                        error = GVFSConstants.GitConfig.BlockedProcesses + " must contain executable names, not paths or patterns. Correct the configuration and remount.";
+                        return false;
+                    }
+
+                    names.Add(name);
+                }
             }
 
             this.blockedProcessNames = names;

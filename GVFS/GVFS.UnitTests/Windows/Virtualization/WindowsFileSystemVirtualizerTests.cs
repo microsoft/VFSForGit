@@ -70,6 +70,27 @@ namespace GVFS.UnitTests.Windows.Virtualization
             }
         }
 
+        [TestCase(false, false)]
+        [TestCase(true, true, "rg.exe", "windirstat.exe")]
+        [TestCase(true, true, "rg.exe;windirstat.exe", "RG.EXE")]
+        [TestCase(false, false, "rg.exe", "windirstat.exe", "")]
+        [TestCase(false, true, "rg.exe", "", "windirstat.exe")]
+        [TestCase(true, false, "windirstat.exe", "", "rg.exe")]
+        [TestCase(false, false, "rg.exe", "", "windirstat.exe", "")]
+        [TestCase(false, true, "rg.exe", " ", "windirstat.exe")]
+        [TestCase(false, false, "rg.exe", " ; ; ")]
+        [TestCase(false, false, "rg.exe", null)]
+        public void BlockedProcessEntriesAccumulateAndEmptyEntriesReset(bool blockRipgrep, bool blockWinDirStat, params string[] entries)
+        {
+            this.Repo.Repository.MultiValueConfig[GVFSConstants.GitConfig.BlockedProcesses] = entries;
+            using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo))
+            {
+                tester.FileSystemCallbacks.IsProcessBlocked("rg.exe", TriggeringProcessId, "test.txt", "test").ShouldEqual(blockRipgrep);
+                tester.FileSystemCallbacks.IsProcessBlocked("windirstat.exe", TriggeringProcessId, "test.txt", "test").ShouldEqual(blockWinDirStat);
+                tester.FileSystemCallbacks.IsProcessBlocked("git.exe", TriggeringProcessId, "test.txt", "test").ShouldBeFalse();
+            }
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void BlockedEnumerationDoesNotRegisterWorkOrPreventAllowedEnumeration(bool inMemory)
@@ -137,6 +158,48 @@ namespace GVFS.UnitTests.Windows.Virtualization
 
                 tester.InvokeGetFileDataCallback();
                 tester.MockVirtualization.WaitForCompletionStatus().ShouldEqual(HResult.Ok);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BlockedHydrationDoesNotCancelConcurrentAllowedHydration(bool denyFirst)
+        {
+            this.Repo.Repository.Config[GVFSConstants.GitConfig.BlockedProcesses] = "rg.exe";
+            using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo))
+            {
+                if (denyFirst)
+                {
+                    tester.WindowsVirtualizer.GetFileDataCallback(
+                        2, "test.txt", 0, MockGVFSGitObjects.DefaultFileLength, Guid.NewGuid(),
+                        CommonRepoSetup.DefaultContentId, WindowsFileSystemVirtualizer.PlaceholderVersionId,
+                        TriggeringProcessId, "rg.exe").ShouldEqual(HResult.AccessDenied);
+                }
+
+                tester.MockVirtualization.BlockCreateWriteBuffer(willWaitForRequest: true);
+                try
+                {
+                    tester.InvokeGetFileDataCallback();
+                    tester.MockVirtualization.WaitForCreateWriteBuffer(10000).ShouldBeTrue("Allowed hydration did not reach the write barrier.");
+
+                    for (int i = 0; i < 20; i++)
+                    {
+                        tester.WindowsVirtualizer.GetFileDataCallback(
+                            i + 2, "test.txt", 0, MockGVFSGitObjects.DefaultFileLength, Guid.NewGuid(),
+                            CommonRepoSetup.DefaultContentId, WindowsFileSystemVirtualizer.PlaceholderVersionId,
+                            TriggeringProcessId, "rg.exe").ShouldEqual(HResult.AccessDenied);
+                    }
+
+                    EventMetadata metadata = new EventMetadata();
+                    tester.WindowsVirtualizer.AddHeartbeatMetadata(metadata);
+                    metadata.ShouldContain("ActiveCommandCount", 1);
+                }
+                finally
+                {
+                    tester.MockVirtualization.UnblockCreateWriteBuffer();
+                }
+
+                tester.MockVirtualization.WaitForCompletionStatus(10000).ShouldEqual(HResult.Ok);
             }
         }
 

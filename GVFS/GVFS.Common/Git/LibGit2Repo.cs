@@ -399,6 +399,18 @@ namespace GVFS.Common.Git
             }
         }
 
+        /// <summary>
+        /// Reads all values in configuration order, from lower to higher priority.
+        /// An unset key returns an empty array.
+        /// </summary>
+        public virtual string[] GetConfigValues(string key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            List<string> values = new List<string>();
+            this.ForEachMultiVarConfig(key, values.Add);
+            return values.ToArray();
+        }
+
         public void ForEachMultiVarConfig(string key, MultiVarConfigCallback callback)
         {
             if (Native.Config.GetConfig(out IntPtr configHandle, this.RepoHandle) != Native.ResultCode.Success)
@@ -446,12 +458,13 @@ namespace GVFS.Common.Git
                 }
                 return 0;
             };
-            if (Native.Config.GetMultivarForeach(
+            Native.ResultCode result = Native.Config.GetMultivarForeach(
                 configHandle,
                 key,
                 regex:"",
                 nativeCallback,
-                IntPtr.Zero) != Native.ResultCode.Success)
+                IntPtr.Zero);
+            if (result != Native.ResultCode.Success && result != Native.ResultCode.NotFound)
             {
                 throw new LibGit2Exception($"Failed to get multivar config for '{key}': {Native.GetLastError()}");
             }

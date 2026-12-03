@@ -32,7 +32,7 @@ namespace GVFS.UnitTests.Virtualization
         [TestCase("", false)]
         public void InvalidBlockedProcessConfigurationFailsBeforeVirtualizationStarts(string configuration, bool configAvailable)
         {
-            this.Repo.Repository.Config[GVFSConstants.GitConfig.BlockedProcesses] = configuration;
+            this.Repo.Repository.MultiValueConfig[GVFSConstants.GitConfig.BlockedProcesses] = new[] { "rg.exe", configuration };
             this.Repo.Repository.ConfigAvailable = configAvailable;
             Mock<IPlaceholderCollection> placeholderDb = new Mock<IPlaceholderCollection>();
             using (MockBackgroundFileSystemTaskRunner backgroundRunner = new MockBackgroundFileSystemTaskRunner())

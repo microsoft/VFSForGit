@@ -4,6 +4,10 @@ The `gvfs.blocked-processes` configuration prevents selected executables from st
 The default list is empty.
 An empty list preserves normal callback behavior.
 
+A blocked process must not expand the projected namespace.
+This includes directory placeholders, not only file placeholders or file contents.
+A recursive metadata scan must not materialize the enlistment's directory tree.
+
 The policy returns `E_ACCESSDENIED` (`0x80070005`).
 It does not return an empty directory or pretend that a projected file does not exist.
 
@@ -12,11 +16,18 @@ It does not return an empty directory or pretend that a projected file does not 
 Use a build that includes this prototype.
 An older build ignores the key.
 
-From the repository's `src` directory, set a semicolon-separated list of executable names:
+From the repository's `src` directory, add executable names with `--add`:
 
 ```powershell
-git config --local gvfs.blocked-processes "windirstat.exe;rg.exe"
+git config --global --add gvfs.blocked-processes windirstat.exe
+git config --local --add gvfs.blocked-processes rg.exe
 ```
+
+The effective list contains both names.
+Local entries add to global entries instead of replacing them.
+Repeated entries accumulate in Git configuration order, from lower to higher priority.
+Includes retain their position within that order.
+Semicolon-separated names in a single entry remain supported for compatibility with the initial prototype.
 
 Unmount and remount the enlistment:
 
@@ -25,20 +36,45 @@ gvfs unmount ..
 gvfs mount ..
 ```
 
-To disable the policy locally, set an empty value:
+To disable the policy locally, replace all local entries with an empty entry:
 
 ```powershell
-git config --local gvfs.blocked-processes ""
+git config --local --replace-all gvfs.blocked-processes ""
 ```
 
 Then unmount and remount the enlistment.
-An empty local value also overrides a list from the global Git configuration.
-To restore an inherited value, remove the local key instead.
+An empty entry clears all names from earlier entries, including inherited names.
+Later entries add names to the cleared list.
+For example, these commands replace the inherited list with `rg.exe`:
+
+```powershell
+git config --local --replace-all gvfs.blocked-processes ""
+git config --local --add gvfs.blocked-processes rg.exe
+```
+
+To restore the inherited list, remove all local entries:
+
+```powershell
+git config --local --unset-all gvfs.blocked-processes
+```
+
+To inspect the entries and their sources, run:
+
+```powershell
+git config --show-origin --get-all gvfs.blocked-processes
+```
+
+This command shows the raw entries, including reset entries.
+It does not calculate the final list.
+After each configuration change, unmount and remount the enlistment.
 
 Names match without case sensitivity.
 For example, `rg.exe` matches both `RG.EXE` and `C:\tools\rg.exe` in callback metadata.
 It does not match `my-rg.exe`, `rg`, or `rg.exe.backup`.
-Whitespace and duplicate names do not change the policy.
+Duplicate names do not change the policy.
+The parser trims whitespace around names.
+An entry with only whitespace or semicolon separators also clears earlier names.
+
 Paths and wildcard patterns are invalid configuration.
 An invalid value prevents mount.
 The CLI currently reports a generic mount failure and points to the log.
@@ -91,11 +127,94 @@ The allowed WinDirStat metadata scan did not trigger runaway hydration.
 A blanket process block can therefore deny an operation that is safe in this test.
 Other versions, scan modes, and nested trees need separate measurements.
 
+### Whole-enlistment directory expansion
+
+A blocked WinDirStat 2.9.3 report scan covered the entire disposable enlistment, not only a selected projected subdirectory.
+It created zero directory placeholders and zero file placeholders.
+The test repeated the scan after an allowed process created one directory placeholder.
+The blocked scan left that directory's state unchanged and created no additional placeholders.
+
+The automatic regression test also runs recursive CMD scans and direct probes for a projected child directory.
+Those blocked operations create no placeholders.
+An allowed caller can still create the requested directory placeholders afterward.
+
+The tests compare directory paths and placeholder types, not only the total row count.
+They read the placeholder database without enumerating the projection from an allowed observer.
+Existing local entries can still appear in the scanner's report.
+The policy does not remove existing placeholders.
+
+### Antivirus experiment
+
+The explicit antivirus fixture ran bounded Defender custom scans against fresh projected data on December 3, 2026.
+It compared no block, a block for `MsSense.exe`, and a block for both `MsSense.exe` and `MsMpEng.exe`.
+Each case used a fresh disposable enlistment.
+The experiment did not change Defender configuration or exclusions.
+
+`MsSense.exe` is the Defender for Endpoint sensor.
+`MsMpEng.exe` is the Defender Antivirus engine.
+The observed antivirus callbacks came from `MsMpEng.exe`.
+
+| Blocked names | Direct-file scan result | Engine hydrations |
+| --- | --- | --- |
+| None | The placeholder became hydrated | 1 |
+| `MsSense.exe` | The placeholder became hydrated | 1 |
+| `MsSense.exe;MsMpEng.exe` | The placeholder remained unhydrated | 0 |
+
+The directory-only scans did not create additional placeholders in this experiment.
+The explicit scan of an existing unhydrated file triggered the engine hydration in the control cases.
+With the engine blocked, the mount log recorded denied enumeration and hydration callbacks from its actual process.
+Normal user reads still returned bytes with the correct Git blob hash in all three cases.
+
+All six scan commands returned success and reported no threats.
+The user observed a Defender notification that it skipped some files during the experiment.
+The command result alone therefore does not describe the full user-visible experience.
+The blocked direct-file scan left the denied file unhydrated.
+An unchanged placeholder count alone cannot show this difference because hydration does not add a placeholder row.
+The test also records the on-disk hydration state and the process-attributed heartbeat counters.
+
+CAUTION: A successful scan command can omit denied content.
+This policy can reduce security visibility.
+Obtain security approval before use with antivirus processes.
+This experiment does not establish equivalence to approved antivirus exclusions.
+
+The test observed no callbacks from `MsSense.exe`.
+It does not prove that the policy prevents sensor-triggered hydration.
+The sensor has no equivalent custom-scan command in this experiment.
+Deferred activity, other security components, and kernel-attributed requests need separate investigation.
+The policy still permits requests without a process image name.
+
+### Concurrent readers
+
+The concurrency tests use two processes and a private object cache for each disposable enlistment.
+Each attempt starts with a verified unhydrated placeholder.
+The tests compare the allowed reader's bytes with the Git blob and require completion within a timeout.
+
+An exclusive oplock on the cached blob holds an allowed hydration before GVFS can read its content.
+The oplock break signal proves that a reader reached the blob barrier.
+The test then starts a blocked read against the same placeholder.
+Five attempts also start with an explicit denied read before the allowed hydration.
+
+All 10 held-hydration attempts completed successfully for the allowed reader.
+The blocked readers waited until the allowed hydration completed.
+Then they received the same correct bytes.
+This result shows that ProjFS can share an allowed hydration with a blocked reader without another denial callback.
+
+Another 20 attempts start both readers from readiness gates on fresh placeholders.
+The tests alternate the gate-release order.
+The operating system still determines the callback order.
+All 20 allowed reads succeeded with correct bytes.
+All 20 blocked reads returned access denied in this run.
+
+These results came from Windows build 26731 on December 3, 2026.
+They verify the tested overlap and race cases, not every possible kernel interleaving.
+No production delay hook is necessary.
+
 ## Limits
 
 This policy is a resource control, not a security boundary.
 ProjFS does not call GVFS for every access to local data.
 A blocked process can read a file that another process already hydrated.
+It can also share an in-progress hydration that an allowed process started.
 It can also access ordinary local files.
 Existing on-disk entries and already populated directories can bypass some callbacks.
 
@@ -142,6 +261,43 @@ Run the filesystem tests:
 ```powershell
 src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.EnlistmentPerTestCase.BlockedProcessTests
 ```
+
+Run the native configuration tests:
+
+```powershell
+src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.LibGit2ConfigTests
+```
+
+These tests use isolated system and global configuration backends.
+They verify entry order, includes, reset entries, missing keys, and non-ASCII values without changes to user configuration.
+
+Run the concurrent-reader tests:
+
+```powershell
+src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.EnlistmentPerTestCase.ConcurrentBlockedProcessTests
+```
+
+These tests require local filesystem support for exclusive file oplocks.
+The unit-test fixture also holds an allowed request at a write-buffer barrier while it rejects blocked callbacks.
+
+To verify blocked WinDirStat scans across the entire enlistment, select its portable executable:
+
+```powershell
+$env:GVFS_TEST_SCANNER_EXE = "C:\tools\WinDirStat.exe"
+src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.EnlistmentPerTestCase.BlockedProcessTests.BlockedWinDirStatDoesNotCreateFolderPlaceholdersAcrossEnlistment
+```
+
+To repeat the bounded antivirus experiment, select the supported Defender command-line scanner:
+
+```powershell
+$env:GVFS_TEST_DEFENDER_EXE = "C:\Program Files\Windows Defender\MpCmdRun.exe"
+src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.EnlistmentPerTestCase.AntivirusProcessTests.RecordDefenderHydrationWithBlockedProcesses
+```
+
+The antivirus fixture is explicit and does not run with the normal test suite.
+Its successful completion verifies scan command execution and normal user reads, not security coverage.
+To assess hydration prevention, compare the actual engine callbacks and the direct file's before-and-after state.
+The control case must show engine-triggered hydration.
 
 The scanner experiment is explicit and does not run with the fixture by default.
 To run it, select a portable scanner:

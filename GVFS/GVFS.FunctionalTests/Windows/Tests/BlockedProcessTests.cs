@@ -3,6 +3,7 @@ using GVFS.Tests.Should;
 using Microsoft.Data.Sqlite;
 using NUnit.Framework;
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
@@ -78,6 +79,56 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
         }
 
         [TestCase]
+        public void BlockedRecursiveScanDoesNotCreateFolderPlaceholders()
+        {
+            this.SetBlockedProcesses("cmd.exe");
+            string projectedFolder = this.Enlistment.GetVirtualPathTo("GVFS");
+            string projectedChildFolder = Path.Combine(projectedFolder, "GVFS.Common");
+
+            for (int existingFolder = 0; existingFolder < 2; existingFolder++)
+            {
+                if (existingFolder != 0)
+                {
+                    File.GetAttributes(projectedFolder).HasFlag(FileAttributes.Directory).ShouldBeTrue();
+                }
+
+                this.AssertBlockedScanDoesNotExpandProjection(
+                    "cmd.exe", $"/d /c dir /s /b \"{this.Enlistment.EnlistmentRoot}\"");
+                this.AssertBlockedScanDoesNotExpandProjection(
+                    "cmd.exe", $"/d /c dir /s /b \"{projectedChildFolder}\"");
+            }
+
+            long foldersBeforeAllowedAccess = this.GetPlaceholderCount(foldersOnly: true);
+            File.GetAttributes(projectedChildFolder).HasFlag(FileAttributes.Directory).ShouldBeTrue();
+            this.GetPlaceholderCount(foldersOnly: true).ShouldBeAtLeast(foldersBeforeAllowedAccess + 1);
+        }
+
+        [TestCase]
+        [Explicit("Set GVFS_TEST_SCANNER_EXE to a portable WinDirStat.exe.")]
+        public void BlockedWinDirStatDoesNotCreateFolderPlaceholdersAcrossEnlistment()
+        {
+            string scanner = Environment.GetEnvironmentVariable("GVFS_TEST_SCANNER_EXE");
+            Assert.That(scanner, Is.Not.Null.And.Not.Empty);
+            Path.GetFileName(scanner).Equals("windirstat.exe", StringComparison.OrdinalIgnoreCase).ShouldBeTrue();
+            this.SetBlockedProcesses("windirstat.exe");
+
+            for (int existingFolder = 0; existingFolder < 2; existingFolder++)
+            {
+                if (existingFolder != 0)
+                {
+                    File.GetAttributes(this.Enlistment.GetVirtualPathTo("GVFS"))
+                        .HasFlag(FileAttributes.Directory).ShouldBeTrue();
+                }
+
+                string report = Path.Combine(this.Enlistment.EnlistmentRoot, "blocked-scan-" + existingFolder + ".csv");
+                this.AssertBlockedScanDoesNotExpandProjection(
+                    scanner, $"/SaveTo \"{report}\" \"{this.Enlistment.EnlistmentRoot}\"");
+                File.Exists(report).ShouldBeTrue("WinDirStat did not produce its report.");
+                Console.WriteLine($"WinDirStat whole-enlistment scan: existingFolder={existingFolder}, reportRows={File.ReadAllLines(report).Length}");
+            }
+        }
+
+        [TestCase]
         public void InvalidBlockedProcessListPreventsMountAndCanBeCorrected()
         {
             this.Enlistment.UnmountGVFS();
@@ -89,6 +140,34 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
 
             GitProcess.Invoke(this.Enlistment.RepoRoot, $"config --local {ConfigKey} \"\"");
             this.Enlistment.MountGVFS();
+        }
+
+        [TestCase]
+        public void MultipleEntriesBlockBothProcessesAndResetRestoresAccess()
+        {
+            string testProcess = Path.GetFileName(Environment.ProcessPath);
+            this.Enlistment.UnmountGVFS();
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --replace-all {ConfigKey} \"\"").ExitCode.ShouldEqual(0);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} cmd.exe").ExitCode.ShouldEqual(0);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} \"{testProcess}\"").ExitCode.ShouldEqual(0);
+            this.Enlistment.MountGVFS();
+
+            long before = this.GetPlaceholderCount();
+            Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(this.Enlistment.RepoRoot));
+            ProcessResult blocked = ProcessHelper.Run(
+                "cmd.exe", $"/d /c dir /b \"{this.Enlistment.RepoRoot}\"", this.Enlistment.RepoRoot, timeoutMs: 30000);
+            blocked.ExitCode.ShouldNotEqual(0);
+            this.GetPlaceholderCount().ShouldEqual(before);
+
+            this.Enlistment.UnmountGVFS();
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} \"\"").ExitCode.ShouldEqual(0);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} cmd.exe").ExitCode.ShouldEqual(0);
+            this.Enlistment.MountGVFS();
+
+            Directory.GetFiles(this.Enlistment.RepoRoot).ShouldContain(path => Path.GetFileName(path) == ProjectedFile);
+            blocked = ProcessHelper.Run(
+                "cmd.exe", $"/d /c dir /b \"{this.Enlistment.RepoRoot}\"", this.Enlistment.RepoRoot, timeoutMs: 30000);
+            blocked.ExitCode.ShouldNotEqual(0);
         }
 
         [TestCase]
@@ -155,11 +234,38 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
         private void SetBlockedProcesses(string names)
         {
             this.Enlistment.UnmountGVFS();
-            GitProcess.Invoke(this.Enlistment.RepoRoot, $"config --local {ConfigKey} \"{names}\"");
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --replace-all {ConfigKey} \"\"").ExitCode.ShouldEqual(0);
+            if (!string.IsNullOrEmpty(names))
+            {
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} \"{names}\"").ExitCode.ShouldEqual(0);
+            }
+
             this.Enlistment.MountGVFS();
         }
 
-        private long GetPlaceholderCount()
+        private void AssertBlockedScanDoesNotExpandProjection(string scanner, string arguments)
+        {
+            this.Enlistment.WaitForBackgroundOperations();
+            long placeholdersBefore = this.GetPlaceholderCount();
+            long foldersBefore = this.GetPlaceholderCount(foldersOnly: true);
+            string[] folderStatesBefore = this.GetFolderPlaceholderStates();
+
+            ProcessResult result = ProcessHelper.Run(
+                scanner, arguments, this.Enlistment.EnlistmentRoot, timeoutMs: 30000);
+
+            long foldersAfter = this.GetPlaceholderCount(foldersOnly: true);
+            long placeholdersAfter = this.GetPlaceholderCount();
+            Console.WriteLine(
+                $"Blocked recursive scan: process={Path.GetFileName(scanner)}, exit={result.ExitCode}, " +
+                $"foldersBefore={foldersBefore}, foldersAfter={foldersAfter}, " +
+                $"folderPlaceholderDelta={foldersAfter - foldersBefore}, " +
+                $"filePlaceholderDelta={placeholdersAfter - placeholdersBefore - (foldersAfter - foldersBefore)}, stderr={result.Errors}");
+            foldersAfter.ShouldEqual(foldersBefore, "Blocked scan created directory placeholders.");
+            Assert.That(this.GetFolderPlaceholderStates(), Is.EqualTo(folderStatesBefore), "Blocked scan changed directory placeholder state.");
+            placeholdersAfter.ShouldEqual(placeholdersBefore, "Blocked scan created file or directory placeholders.");
+        }
+
+        private string[] GetFolderPlaceholderStates()
         {
             string database = Path.Combine(this.Enlistment.DotGVFSRoot, "databases", "VFSForGit.sqlite");
             using (SqliteConnection connection = new SqliteConnection($"Data Source={database};Mode=ReadOnly;Pooling=False"))
@@ -167,7 +273,30 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                 connection.Open();
                 using (SqliteCommand command = connection.CreateCommand())
                 {
-                    command.CommandText = "SELECT COUNT(*) FROM Placeholder";
+                    command.CommandText = "SELECT path, pathType FROM Placeholder WHERE pathType <> 0 ORDER BY path";
+                    using (SqliteDataReader reader = command.ExecuteReader())
+                    {
+                        List<string> states = new List<string>();
+                        while (reader.Read())
+                        {
+                            states.Add(reader.GetString(0) + "\0" + reader.GetInt64(1));
+                        }
+
+                        return states.ToArray();
+                    }
+                }
+            }
+        }
+
+        private long GetPlaceholderCount(bool foldersOnly = false)
+        {
+            string database = Path.Combine(this.Enlistment.DotGVFSRoot, "databases", "VFSForGit.sqlite");
+            using (SqliteConnection connection = new SqliteConnection($"Data Source={database};Mode=ReadOnly;Pooling=False"))
+            {
+                connection.Open();
+                using (SqliteCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = "SELECT COUNT(*) FROM Placeholder" + (foldersOnly ? " WHERE pathType <> 0" : string.Empty);
                     return (long)command.ExecuteScalar();
                 }
             }

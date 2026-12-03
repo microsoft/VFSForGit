@@ -158,9 +158,13 @@ namespace GVFS.UnitTests.Windows.Mock
             return HResult.Ok;
         }
 
-        public HResult WaitForCompletionStatus()
+        public HResult WaitForCompletionStatus(int millisecondsTimeout = Timeout.Infinite)
         {
-            this.commandCompleted.WaitOne();
+            if (!this.commandCompleted.WaitOne(millisecondsTimeout))
+            {
+                throw new TimeoutException("Timed out while waiting for command completion.");
+            }
+
             return this.completionResult;
         }
 
@@ -184,9 +188,9 @@ namespace GVFS.UnitTests.Windows.Mock
             this.unblockCreateWriteBuffer.Set();
         }
 
-        public void WaitForCreateWriteBuffer()
+        public bool WaitForCreateWriteBuffer(int millisecondsTimeout = Timeout.Infinite)
         {
-            this.waitForCreateWriteBuffer.WaitOne();
+            return this.waitForCreateWriteBuffer.WaitOne(millisecondsTimeout);
         }
 
         public HResult CompleteCommand(int commandId, NotificationType newNotificationMask)

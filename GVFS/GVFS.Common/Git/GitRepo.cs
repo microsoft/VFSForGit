@@ -215,6 +215,22 @@ namespace GVFS.Common.Git
             return this.libgit2RepoInvoker.TryInvoke(repo => repo.GetConfigString(name), out value);
         }
 
+        /// <summary>
+        /// Reads all values in configuration order through the in-process libgit2 repo.
+        /// An unset key returns an empty array. False means the repo is unavailable.
+        /// </summary>
+        public virtual bool TryGetConfigValues(string name, out string[] values)
+        {
+            ArgumentNullException.ThrowIfNull(name);
+            values = null;
+            if (this.libgit2RepoInvoker == null)
+            {
+                return false;
+            }
+
+            return this.libgit2RepoInvoker.TryInvoke(repo => repo.GetConfigValues(name), out values);
+        }
+
         public void Dispose()
         {
             if (this.libgit2RepoInvoker != null)
