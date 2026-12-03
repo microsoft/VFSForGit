@@ -1,5 +1,6 @@
 ﻿using GVFS.Common;
 using GVFS.Common.Database;
+using GVFS.Common.Git;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Mock.FileSystem;
 using GVFS.UnitTests.Mock.Virtualization.Background;
@@ -9,6 +10,9 @@ using GVFS.Virtualization.Background;
 using GVFS.Virtualization.FileSystem;
 using Moq;
 using System;
+using System.Collections.Generic;
+using System.Threading;
+using Microsoft.Extensions.Options;
 
 namespace GVFS.UnitTests.Virtual
 {
@@ -21,9 +25,22 @@ namespace GVFS.UnitTests.Virtual
         {
         }
 
-        public FileSystemVirtualizerTester(CommonRepoSetup repo, string[] projectedFiles, string[] blockedProcessNamesSnapshot = null)
+        public FileSystemVirtualizerTester(CommonRepoSetup repo, string[] projectedFiles, IOptionsMonitor<BlockedProcessConfig> blockedProcessOptions = null)
         {
             this.Repo = repo;
+            if (blockedProcessOptions == null)
+            {
+                this.BlockedProcessOptionsProvider = new GitConfigOptionsProvider(
+                    repo.Context.Tracer,
+                    new GitConfigOptionsRegistration[] { BlockedProcessConfig.CreateOptionsRegistration(repo.Context.Tracer) },
+                    this.ReadConfigSnapshot,
+                    Timeout.InfiniteTimeSpan,
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(2),
+                    loadInitial: true);
+                blockedProcessOptions = this.BlockedProcessOptionsProvider.GetBlockedProcessOptions();
+            }
+
             this.MockPlaceholderDb = new Mock<IPlaceholderCollection>(MockBehavior.Strict);
             this.MockPlaceholderDb.Setup(x => x.GetCount()).Returns(1);
             this.MockSparseDb = new Mock<ISparseCollection>(MockBehavior.Strict);
@@ -40,7 +57,7 @@ namespace GVFS.UnitTests.Virtual
                 this.Virtualizer,
                 this.MockPlaceholderDb.Object,
                 this.MockSparseDb.Object,
-                blockedProcessNamesSnapshot);
+                blockedProcessOptions);
 
             this.FileSystemCallbacks.TryStart(out string error).ShouldEqual(true);
         }
@@ -53,6 +70,7 @@ namespace GVFS.UnitTests.Virtual
         public MockGitIndexProjection GitIndexProjection { get; }
         public FileSystemVirtualizer Virtualizer { get; }
         public MockFileSystemCallbacks FileSystemCallbacks { get; }
+        public GitConfigOptionsProvider BlockedProcessOptionsProvider { get; }
 
         public virtual void Dispose()
         {
@@ -63,6 +81,7 @@ namespace GVFS.UnitTests.Virtual
             this.Virtualizer?.Dispose();
             this.GitIndexProjection?.Dispose();
             this.BackgroundTaskRunner?.Dispose();
+            this.BlockedProcessOptionsProvider?.Dispose();
         }
 
         public void BackgroundTaskShouldBeScheduled(string expectedPath, FileSystemTask.OperationType expectedOperationType)
@@ -73,5 +92,39 @@ namespace GVFS.UnitTests.Virtual
         }
 
         protected abstract FileSystemVirtualizer CreateVirtualizer(CommonRepoSetup repo);
+
+        private bool ReadConfigSnapshot(string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string error)
+        {
+            if (this.Repo.Repository.ConfigReadException != null)
+            {
+                throw this.Repo.Repository.ConfigReadException;
+            }
+
+            error = this.Repo.Repository.ConfigAvailable ? null : "The mock configuration is unavailable.";
+            snapshot = null;
+            if (error != null)
+            {
+                return false;
+            }
+
+            Dictionary<string, List<string>> entries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (string name in names)
+            {
+                if (this.Repo.Repository.MultiValueConfig.TryGetValue(name, out string[] values))
+                {
+                    if (values.Length > 0)
+                    {
+                        entries.Add(name, new List<string>(values));
+                    }
+                }
+                else if (this.Repo.Repository.ConfigValues.TryGetValue(name, out string value))
+                {
+                    entries.Add(name, new List<string> { value });
+                }
+            }
+
+            snapshot = GitConfigSnapshot.FromEntries(entries);
+            return true;
+        }
     }
 }

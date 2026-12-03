@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 
 namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
 {
@@ -131,7 +132,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
 
         [TestCase("rg*.exe")]
         [TestCase(null)]
-        public void InvalidBlockedProcessListPreventsMountAndCanBeCorrected(string invalidValue)
+        public void InvalidInitialBlockedProcessListWarnsAndRecoversWithoutRemount(string invalidValue)
         {
             this.Enlistment.UnmountGVFS();
             if (invalidValue == null)
@@ -145,13 +146,43 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                 GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local {ConfigKey} \"{invalidValue}\"").ExitCode.ShouldEqual(0);
             }
 
-            new GVFSProcess(this.Enlistment).TryMount(out string output, expectedExitCode: 3).ShouldBeFalse();
-            output.ShouldContain(ConfigKey, "git config --show-origin --get-all");
-            output.ShouldNotContain(ignoreCase: true, unexpectedSubstrings: "confirm that gvfs clone");
-            output.ShouldContain(invalidValue == null ? "without a value" : "not paths or patterns");
+            new GVFSProcess(this.Enlistment).TryMount(out string output, expectedExitCode: 0).ShouldBeTrue(output);
+            string mountId = GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim();
+            this.WaitForBlocking(false);
 
-            GitProcess.Invoke(this.Enlistment.RepoRoot, $"config --local {ConfigKey} \"\"");
-            this.Enlistment.MountGVFS();
+            string processName = Path.GetFileName(Environment.ProcessPath);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --replace-all {ConfigKey} \"{processName}\"").ExitCode.ShouldEqual(0);
+            this.WaitForBlocking(true);
+            GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --replace-all {ConfigKey} \"\"").ExitCode.ShouldEqual(0);
+            this.WaitForBlocking(false);
+        }
+
+        [TestCase]
+        public void LiveBlockedProcessPolicyAddsResetsAndRemovesRulesWithoutRemount()
+        {
+            this.SetBlockedProcesses(string.Empty);
+            string file = this.Enlistment.GetVirtualPathTo(ProjectedFile);
+            new FileInfo(file).Length.ShouldBeAtLeast(1);
+            string mountId = GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim();
+            long before = this.GetPlaceholderCount();
+            string processName = Path.GetFileName(Environment.ProcessPath);
+
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} \"{processName}\"").ExitCode.ShouldEqual(0);
+            this.WaitForBlocking(true);
+            Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(this.Enlistment.RepoRoot));
+            Assert.Throws<UnauthorizedAccessException>(() => File.ReadAllText(file));
+            this.GetPlaceholderCount().ShouldEqual(before);
+
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} \"\"").ExitCode.ShouldEqual(0);
+            this.WaitForBlocking(false);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --add {ConfigKey} \"{processName}\"").ExitCode.ShouldEqual(0);
+            this.WaitForBlocking(true);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --unset-all {ConfigKey}").ExitCode.ShouldEqual(0);
+            this.WaitForBlocking(false);
+
+            File.ReadAllText(file).Length.ShouldBeAtLeast(1);
+            GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
         }
 
         [TestCase]
@@ -328,6 +359,39 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
             }
 
             this.Enlistment.MountGVFS();
+        }
+
+        private void WaitForBlocking(bool blocked)
+        {
+            Stopwatch timeout = Stopwatch.StartNew();
+            while (timeout.Elapsed < TimeSpan.FromSeconds(45))
+            {
+                string path = this.Enlistment.GetVirtualPathTo("blocked-policy-probe-" + Guid.NewGuid().ToString("N"));
+                bool denied;
+                try
+                {
+                    File.GetAttributes(path);
+                    Assert.Fail("The unique policy probe unexpectedly exists.");
+                    return;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    denied = true;
+                }
+                catch (FileNotFoundException)
+                {
+                    denied = false;
+                }
+
+                if (denied == blocked)
+                {
+                    return;
+                }
+
+                Thread.Sleep(100);
+            }
+
+            Assert.Fail("The live blocked-process policy did not reach blocked=" + blocked + " within 45 seconds.");
         }
 
         private void AssertBlockedScanDoesNotExpandProjection(string scanner, string arguments)

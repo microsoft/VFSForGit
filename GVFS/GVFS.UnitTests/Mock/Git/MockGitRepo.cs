@@ -31,21 +31,6 @@ namespace GVFS.UnitTests.Mock.Git
         public bool ConfigAvailable { get; set; } = true;
         public Exception ConfigReadException { get; set; }
 
-        public override bool TryGetConfigValues(string name, out string[] values)
-        {
-            if (this.ConfigReadException != null)
-            {
-                throw this.ConfigReadException;
-            }
-
-            if (!this.MultiValueConfig.TryGetValue(name, out values))
-            {
-                values = this.ConfigValues.TryGetValue(name, out string value) ? new[] { value } : Array.Empty<string>();
-            }
-
-            return this.ConfigAvailable;
-        }
-
         /// <summary>
         /// Adds an unparented tree to the "repo"
         /// </summary>

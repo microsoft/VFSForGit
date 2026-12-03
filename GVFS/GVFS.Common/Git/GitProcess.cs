@@ -7,7 +7,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace GVFS.Common.Git
@@ -647,6 +646,65 @@ namespace GVFS.Common.Git
             return new ConfigResult(result, settingName);
         }
 
+        internal bool TryGetConfigEntries(
+            string pattern,
+            CancellationToken cancellation,
+            out Dictionary<string, List<string>> entries,
+            out string error)
+        {
+            if (!Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
+            {
+                entries = null;
+                error = "The Git configuration metadata path is unavailable.";
+                return false;
+            }
+
+            Result result = GitProcessConfigReader.ReadRaw(
+                pattern,
+                () => this.GetGitProcess(
+                    "config --includes --null --get-regexp -- " + QuoteGitPath(pattern),
+                    this.workingDirectoryRoot,
+                    this.gitDirPath,
+                    useReadObjectHook: false,
+                    gitObjectsDirectory: null,
+                    usePreCommandHook: false),
+                string.Empty,
+                cancellation,
+                this.tracer);
+            return TryParseConfigQuery(result, out entries, out error);
+        }
+
+        internal static bool TryParseConfigQuery(Result result, out Dictionary<string, List<string>> entries, out string error)
+        {
+            entries = null;
+            error = null;
+            if (result.OutputTruncated || result.ErrorsTruncated)
+            {
+                error = "Git configuration output exceeded the read limit.";
+                return false;
+            }
+
+            if (result.ExitCode == 1 && string.IsNullOrEmpty(result.Output) && string.IsNullOrWhiteSpace(result.Errors))
+            {
+                entries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                return true;
+            }
+
+            if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.Errors))
+            {
+                error = $"Git configuration query failed with exit code {result.ExitCode}: {result.Errors}";
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(result.Output) || !result.Output.EndsWith('\0'))
+            {
+                error = "Git configuration output contains an incomplete entry.";
+                return false;
+            }
+
+            return TryParseConfigEntries(result, out entries);
+        }
+
         /// <summary>
         /// Reads a boolean config value. <paramref name="value"/> is null when the key is unset.
         /// Matches <see cref="LibGit2Repo.TryReadConfigBoolWithGit"/>.
@@ -655,46 +713,6 @@ namespace GVFS.Common.Git
         {
             Result result = this.ReadConfig(settingName, LibGit2Repo.GetConfigBoolArguments(settingName), forceOutsideEnlistment: false, fileSystem: null);
             return LibGit2Repo.TryParseConfigBoolOutput(settingName, result.ExitCode, result.Output, result.Errors, out value, out error);
-        }
-
-        internal bool TryGetValuesFromConfig(string settingName, out string[] values, out string error)
-        {
-            ArgumentException.ThrowIfNullOrEmpty(settingName);
-            values = null;
-            error = null;
-            int firstDot = settingName.IndexOf('.');
-            int lastDot = settingName.LastIndexOf('.');
-            if (firstDot <= 0 || lastDot == settingName.Length - 1)
-            {
-                error = "Invalid Git configuration key: " + settingName;
-                return false;
-            }
-
-            // Git folds section and variable names, but subsection names are case-sensitive.
-            string normalizedName = settingName.Substring(0, firstDot).ToLowerInvariant() +
-                settingName.Substring(firstDot, lastDot - firstDot + 1) +
-                settingName.Substring(lastDot + 1).ToLowerInvariant();
-            string pattern = CommandLineEscaping.EscapeArgument("^" + Regex.Escape(normalizedName) + "$");
-            // Retaining keys distinguishes a valueless entry from an explicit empty reset.
-            Result result = this.ReadConfig(
-                settingName, "config --null --includes --get-regexp " + pattern,
-                forceOutsideEnlistment: false, fileSystem: null);
-            if (result.ExitCode == 1 && string.IsNullOrEmpty(result.Errors) &&
-                !result.OutputTruncated && string.IsNullOrWhiteSpace(result.Output))
-            {
-                values = Array.Empty<string>();
-                return true;
-            }
-
-            if (result.OutputTruncated || !TryParseConfigEntries(result, out Dictionary<string, List<string>> entries) ||
-                !entries.TryGetValue(normalizedName, out List<string> configuredValues))
-            {
-                error = $"Failed to read '{settingName}' from Git configuration (exit {result.ExitCode}): {result.Errors}";
-                return false;
-            }
-
-            values = configuredValues.ToArray();
-            return true;
         }
 
         public ConfigResult GetFromLocalConfig(string settingName)

@@ -1,5 +1,6 @@
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -28,10 +29,18 @@ namespace GVFS.Common.Http
             this.CacheServer = cacheServer;
         }
 
+        public GitObjectsHttpRequestor(ITracer tracer, Enlistment enlistment, CacheServerInfo cacheServer, IOptionsMonitor<RetryConfig> retryOptions)
+            : base(tracer, retryOptions, enlistment)
+        {
+            this.enlistment = enlistment;
+            this.CacheServer = cacheServer;
+        }
+
         public CacheServerInfo CacheServer { get; private set; }
 
         public virtual List<GitObjectSize> QueryForFileSizes(IEnumerable<string> objectIds, CancellationToken cancellationToken)
         {
+            RetryConfig retryConfig = this.RetryConfig;
             long requestId = HttpRequestor.GetNewRequestId();
 
             string objectIdsJson = ToJsonList(objectIds);
@@ -57,7 +66,7 @@ namespace GVFS.Common.Http
             this.Tracer.RelatedEvent(10195, EventLevel.Informational, "QueryFileSizes", metadata, Keywords.Network);
 
             RetryWrapper<List<GitObjectSize>> retrier = new RetryWrapper<List<GitObjectSize>>(
-                this.RetryConfig.MaxAttempts + (hasEndpointOverride && !useOrigin ? 2 : 0),
+                retryConfig.MaxAttempts + (hasEndpointOverride && !useOrigin ? 2 : 0),
                 cancellationToken,
                 tracer: this.Tracer);
             retrier.OnFailure += RetryWrapper<List<GitObjectSize>>.StandardErrorHandler(this.Tracer, requestId, "QueryFileSizes");
@@ -81,7 +90,7 @@ namespace GVFS.Common.Http
 
                     try
                     {
-                        using (GitEndPointResponseData response = this.SendProtocolRequest(requestId, gvfsEndpoint, HttpMethod.Post, objectIdsJson, cancellationToken))
+                        using (GitEndPointResponseData response = this.SendProtocolRequest(retryConfig, requestId, gvfsEndpoint, HttpMethod.Post, objectIdsJson, cancellationToken))
                         {
                             if (response.HasErrors && !useGlobalCacheServer && !useOrigin)
                             {
@@ -150,6 +159,7 @@ namespace GVFS.Common.Http
 
         public virtual GitRefs QueryInfoRefs(string branch)
         {
+            RetryConfig retryConfig = this.RetryConfig;
             long requestId = HttpRequestor.GetNewRequestId();
 
             Uri infoRefsEndpoint;
@@ -162,13 +172,14 @@ namespace GVFS.Common.Http
                 return null;
             }
 
-            RetryWrapper<GitRefs> retrier = new RetryWrapper<GitRefs>(this.RetryConfig.MaxAttempts, CancellationToken.None, tracer: this.Tracer);
+            RetryWrapper<GitRefs> retrier = new RetryWrapper<GitRefs>(retryConfig.MaxAttempts, CancellationToken.None, tracer: this.Tracer);
             retrier.OnFailure += RetryWrapper<GitRefs>.StandardErrorHandler(this.Tracer, requestId, "QueryInfoRefs");
 
             RetryWrapper<GitRefs>.InvocationResult output = retrier.Invoke(
                 tryCount =>
                 {
                     using (GitEndPointResponseData response = this.SendProtocolRequest(
+                        retryConfig,
                         requestId,
                         infoRefsEndpoint,
                         HttpMethod.Get,
@@ -193,7 +204,8 @@ namespace GVFS.Common.Http
             bool retryOnFailure,
             CancellationToken cancellationToken,
             string requestSource,
-            Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess)
+            Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
+            RetryConfig retryConfig = null)
         {
             long requestId = HttpRequestor.GetNewRequestId();
             EventMetadata metadata = new EventMetadata();
@@ -208,12 +220,13 @@ namespace GVFS.Common.Http
                 onSuccess,
                 eArgs => this.HandleDownloadAndSaveObjectError(retryOnFailure, requestId, eArgs),
                 HttpMethod.Get,
-                new Uri(this.CacheServer.ObjectsGetEndpointUrl + "/" + objectId),
-                new Uri(this.CacheServer.ObjectsEndpointUrl + "/" + objectId),
-                cancellationToken,
-                requestBody: null,
+                () => new Uri(this.CacheServer.ObjectsGetEndpointUrl + "/" + objectId),
+                requestBodyGenerator: () => null,
+                cancellationToken: cancellationToken,
                 acceptType: null,
-                retryOnFailure: retryOnFailure);
+                retryOnFailure: retryOnFailure,
+                fallbackEndPointGenerator: () => new Uri(this.CacheServer.ObjectsEndpointUrl + "/" + objectId),
+                retryConfig: retryConfig);
         }
 
         public virtual RetryWrapper<GitObjectTaskResult>.InvocationResult TryDownloadObjects(
@@ -354,15 +367,17 @@ namespace GVFS.Common.Http
             CancellationToken cancellationToken,
             MediaTypeWithQualityHeaderValue acceptType = null,
             bool retryOnFailure = true,
-            Func<Uri> fallbackEndPointGenerator = null)
+            Func<Uri> fallbackEndPointGenerator = null,
+            RetryConfig retryConfig = null)
         {
+            retryConfig ??= this.RetryConfig;
             Uri endPoint = endPointGenerator();
             Uri fallbackEndPoint = fallbackEndPointGenerator?.Invoke();
             bool hasFallbackEndPoint = fallbackEndPoint != null && endPoint != fallbackEndPoint;
             bool useFallbackEndPoint = false;
 
             RetryWrapper<GitObjectTaskResult> retrier = new RetryWrapper<GitObjectTaskResult>(
-                (retryOnFailure ? this.RetryConfig.MaxAttempts : 1) + (hasFallbackEndPoint ? 1 : 0),
+                (retryOnFailure ? retryConfig.MaxAttempts : 1) + (hasFallbackEndPoint ? 1 : 0),
                 cancellationToken,
                 tracer: this.Tracer);
             if (onFailure != null)
@@ -379,6 +394,7 @@ namespace GVFS.Common.Http
                     try
                     {
                         response = this.SendProtocolRequest(
+                            retryConfig,
                             requestId,
                             requestEndPoint,
                             method,
@@ -539,6 +555,7 @@ namespace GVFS.Common.Http
         }
 
         protected virtual GitEndPointResponseData SendProtocolRequest(
+            RetryConfig retryConfig,
             long requestId,
             Uri requestUri,
             HttpMethod httpMethod,
@@ -546,7 +563,7 @@ namespace GVFS.Common.Http
             CancellationToken cancellationToken,
             MediaTypeWithQualityHeaderValue acceptType = null)
         {
-            return this.SendRequest(requestId, requestUri, httpMethod, requestContent, cancellationToken, acceptType);
+            return this.SendRequest(retryConfig, requestId, requestUri, httpMethod, requestContent, cancellationToken, acceptType);
         }
 
         private static string ToJsonList(IEnumerable<string> strings)

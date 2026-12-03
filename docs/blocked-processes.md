@@ -29,12 +29,10 @@ Repeated entries accumulate in Git configuration order, from lower to higher pri
 Includes retain their position within that order.
 Semicolon-separated names in a single entry are also supported.
 
-Unmount and remount the enlistment:
-
-```powershell
-gvfs unmount ..
-gvfs mount ..
-```
+The mount's shared configuration provider refreshes the list every ten seconds.
+No remount is necessary.
+Accepted changes apply to future callbacks.
+They do not cancel work that an allowed callback already started.
 
 For a local file without later includes, disable the policy with an empty entry:
 
@@ -42,11 +40,10 @@ For a local file without later includes, disable the policy with an empty entry:
 git config --local --replace-all gvfs.blocked-processes ""
 ```
 
-Then unmount and remount the enlistment.
 An empty entry clears all names from earlier entries, including inherited names.
 Later entries add names to the cleared list.
 Only entries after the last reset contribute names or need value validation.
-An invalid inherited entry before that reset does not prevent mount.
+An invalid inherited entry before that reset does not invalidate the policy.
 For a local file without later includes, these commands replace the inherited list with `rg.exe`:
 
 ```powershell
@@ -77,8 +74,7 @@ If necessary, edit the local configuration to put the reset after its final incl
 git config --local --edit
 ```
 
-After each configuration change, unmount and remount the enlistment.
-Internal callback restarts during folder dehydrate retain the active policy snapshot.
+Internal callback restarts during folder dehydrate reuse the same provider and live monitor.
 
 Names match without case sensitivity.
 For example, `rg.exe` matches both `RG.EXE` and `C:\tools\rg.exe` in callback metadata.
@@ -88,18 +84,21 @@ The parser trims whitespace around names.
 An entry with only whitespace or semicolon separators also clears earlier names.
 
 Paths and wildcard patterns are invalid configuration.
-An invalid value in the effective list prevents mount.
+An invalid value in the effective list causes a warning.
 A key without a value is invalid unless a later reset discards it.
 An explicit empty value is a reset.
-The CLI identifies the configuration key and gives an inspection command.
-If the list cannot be read, the mount logs a warning and leaves blocking disabled.
-Correct the configuration and remount to apply the policy.
+If the initial list is invalid or unreadable, the mount starts with blocking disabled.
+If a later refresh fails or contains an invalid list, the monitor retains the last accepted policy.
+Other configuration types can accept valid updates from the same refresh.
+Correct the configuration to apply a valid policy on a later refresh.
 
 ## Callback behavior
 
-`FileSystemCallbacks` reads the list at mount and applies the process-name policy.
-The reader uses Git when environment overrides or include semantics make libgit2's configuration differ from Git's configuration.
-The callback checks use an in-memory name set.
+`BlockedProcessConfig` uses the shared `GitConfigOptionsProvider` and a typed `IOptionsMonitor`.
+The shared snapshot preserves ordered multivalue entries for this policy.
+Scalar consumers still use the last effective value.
+The shared reader uses Git when environment overrides or include semantics differ from libgit2.
+Each callback captures one accepted policy with an in-memory name set.
 They do not start Git or query the process table.
 `WindowsFileSystemVirtualizer` consults that policy at these entry points:
 
@@ -113,9 +112,11 @@ The checks run before projection access or asynchronous work registration.
 They also apply to the in-memory enumeration path and special files such as `.gitignore`.
 Enumeration continuation and cleanup retain their normal behavior.
 
-The mount log records the first denial for each executable name and callback type.
+The mount log records the first denial for each executable name and callback type within each accepted policy.
 Each event includes the process ID, path, operation, and configuration key.
 This bound prevents recursive scans from producing one log entry per path.
+Equivalent policy updates retain their diagnostic state.
+Obsolete policies do not remain in the diagnostic cache.
 The next heartbeat reports the denied callback count since the previous heartbeat.
 The field is absent when that interval contains no denials.
 

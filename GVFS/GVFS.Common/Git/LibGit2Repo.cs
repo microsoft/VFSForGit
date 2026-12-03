@@ -378,6 +378,16 @@ namespace GVFS.Common.Git
 
         private static string GetStringFromSnapshot(IntPtr configHandle, string name, bool rejectIncludesLibGit2Ignores)
         {
+            return ReadConfigSnapshot(configHandle, name, rejectIncludesLibGit2Ignores,
+                snapshot => ReadSnapshotString(snapshot, name));
+        }
+
+        private static TResult ReadConfigSnapshot<TResult>(
+            IntPtr configHandle,
+            string description,
+            bool rejectIncludesLibGit2Ignores,
+            Func<IntPtr, TResult> read)
+        {
             // git_config_get_string returns a borrowed pointer whose lifetime is tied to the
             // config, so libgit2 only allows it on a snapshot (read-only) config. Calling it on
             // the live config returned by git_repository_config fails with "get_string called on
@@ -385,32 +395,22 @@ namespace GVFS.Common.Git
             IntPtr snapshotHandle;
             if (Native.Config.Snapshot(out snapshotHandle, configHandle) != Native.ResultCode.Success)
             {
-                throw new LibGit2Exception($"Failed to snapshot config for '{name}': {Native.GetLastError()}");
+                throw new LibGit2Exception($"Failed to snapshot config for '{description}': {Native.GetLastError()}");
             }
 
             try
             {
                 if (rejectIncludesLibGit2Ignores)
                 {
-                    ThrowIfConfigDiffersFromGit(snapshotHandle);
+                    ThrowIfUserConfigFilesDifferFromGit();
+                    string include = FindIncludeLibGit2EvaluatesDifferently(snapshotHandle);
+                    if (include != null)
+                    {
+                        throw new LibGit2Exception($"Config has an include that libgit2 does not evaluate like git: {include}");
+                    }
                 }
 
-                // git_config_get_string yields a borrowed pointer owned by the (snapshot)
-                // config, so it is retrieved as an IntPtr and copied manually. Marshalling it
-                // directly as an out string would make the interop marshaller free the pointer
-                // with CoTaskMemFree, corrupting libgit2's heap (mismatched allocator).
-                IntPtr valuePtr;
-                Native.ResultCode resultCode = Native.Config.GetString(out valuePtr, snapshotHandle, name);
-                if (resultCode == Native.ResultCode.NotFound)
-                {
-                    return null;
-                }
-                else if (resultCode != Native.ResultCode.Success)
-                {
-                    throw new LibGit2Exception($"Failed to get config value for '{name}': {Native.GetLastError()}");
-                }
-
-                return valuePtr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(valuePtr);
+                return read(snapshotHandle);
             }
             finally
             {
@@ -418,14 +418,20 @@ namespace GVFS.Common.Git
             }
         }
 
-        private static void ThrowIfConfigDiffersFromGit(IntPtr snapshotHandle)
+        private static string ReadSnapshotString(IntPtr snapshotHandle, string name)
         {
-            ThrowIfUserConfigFilesDifferFromGit();
-            string include = FindIncludeLibGit2EvaluatesDifferently(snapshotHandle);
-            if (include != null)
+            Native.ResultCode result = Native.Config.GetString(out IntPtr pointer, snapshotHandle, name);
+            if (result == Native.ResultCode.NotFound)
             {
-                throw new LibGit2Exception($"Config has an include that libgit2 does not evaluate like git: {include}");
+                return null;
             }
+
+            if (result != Native.ResultCode.Success)
+            {
+                throw new LibGit2Exception($"Failed to get config value for '{name}': {Native.GetLastError()}");
+            }
+
+            return pointer == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(pointer);
         }
 
         /// <summary>
@@ -693,53 +699,6 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Reads all values in configuration order, from lower to higher priority.
-        /// An unset key returns an empty array. Rejects includes or home layouts that differ from Git.
-        /// Callers must also check <see cref="EnvironmentChangesGitConfig()"/>.
-        /// </summary>
-        public virtual string[] GetConfigValues(string key)
-        {
-            ArgumentNullException.ThrowIfNull(key);
-            return GitConfigReadRetry.InvokeCatching(
-                key,
-                () => this.ReadConfigValuesOnce(key),
-                GitConfigReadRetry.IsTransientLibGit2Error,
-                this.Tracer,
-                this.configReadDelay,
-                this.configReadMaxAttempts);
-        }
-
-        private string[] ReadConfigValuesOnce(string key)
-        {
-            if (Native.Config.GetConfig(out IntPtr config, this.RepoHandle) != Native.ResultCode.Success)
-            {
-                throw new LibGit2Exception($"Failed to get config handle: {Native.GetLastError()}");
-            }
-
-            try
-            {
-                if (Native.Config.Snapshot(out IntPtr snapshot, config) != Native.ResultCode.Success)
-                {
-                    throw new LibGit2Exception($"Failed to snapshot config for '{key}': {Native.GetLastError()}");
-                }
-
-                try
-                {
-                    ThrowIfConfigDiffersFromGit(snapshot);
-                    return GetMultiVarConfigValues(snapshot, key).ToArray();
-                }
-                finally
-                {
-                    Native.Config.Free(snapshot);
-                }
-            }
-            finally
-            {
-                Native.Config.Free(config);
-            }
-        }
-
-        /// <summary>
         /// Reads a boolean config value with git.exe through <paramref name="readBoolWithGit"/>.
         /// Falls back to <paramref name="defaultValue"/> if the key is unset or the read fails.
         /// </summary>
@@ -836,6 +795,74 @@ namespace GVFS.Common.Git
             {
                 error = "Error while reading '" + name + "' from config: " + e.Message;
                 return false;
+            }
+        }
+
+        internal static bool TryGetConfigEntries(
+            ITracer tracer,
+            string repoPath,
+            string[] names,
+            out Dictionary<string, List<string>> values,
+            out string error)
+        {
+            values = null;
+            error = null;
+            Native.Init();
+            try
+            {
+                using (LibGit2Repo repo = repoPath == null ? null : new LibGit2Repo(tracer, repoPath))
+                {
+                    values = GitConfigReadRetry.InvokeCatching(
+                        string.Join(", ", names),
+                        () =>
+                        {
+                            IntPtr configHandle;
+                            Native.ResultCode result = repo == null
+                                ? Native.Config.GetGlobalAndSystemConfig(out configHandle)
+                                : Native.Config.GetConfig(out configHandle, repo.RepoHandle);
+                            if (result != Native.ResultCode.Success)
+                            {
+                                throw new LibGit2Exception($"Failed to get config handle: {Native.GetLastError()}");
+                            }
+
+                            try
+                            {
+                                return ReadConfigSnapshot(configHandle, "configuration group", true, snapshot =>
+                                {
+                                    Dictionary<string, List<string>> entries =
+                                        new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                                    foreach (string name in names)
+                                    {
+                                        List<string> configuredValues = GetMultiVarConfigValues(snapshot, name);
+                                        if (configuredValues.Count > 0)
+                                        {
+                                            entries.Add(name, configuredValues);
+                                        }
+                                    }
+
+                                    return entries;
+                                });
+                            }
+                            finally
+                            {
+                                Native.Config.Free(configHandle);
+                            }
+                        },
+                        GitConfigReadRetry.IsTransientLibGit2Error,
+                        tracer,
+                        GitConfigReadRetry.Delay);
+                }
+
+                return true;
+            }
+            catch (Exception e) when (e is InvalidDataException || e is LibGit2Exception)
+            {
+                error = "Error while reading Git configuration: " + e.Message;
+                return false;
+            }
+            finally
+            {
+                Native.Shutdown();
             }
         }
 

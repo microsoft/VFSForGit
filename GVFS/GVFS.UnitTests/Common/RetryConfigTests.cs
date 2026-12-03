@@ -57,6 +57,26 @@ namespace GVFS.UnitTests.Common
             git.CommandsRun.ShouldContain(command => command == "config gvfs.read-timeout-seconds");
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void ReloadParserRejectsExpectedReaderExceptions(bool native)
+        {
+            RetryConfig.TryLoadFromGitConfig(
+                (string name, out string value, out string error) =>
+                {
+                    value = null;
+                    error = null;
+                    throw native
+                        ? new GitConfigProcessException(new Win32Exception(2))
+                        : new IOException("The config file is unavailable.");
+                },
+                out RetryConfig config,
+                out string error).ShouldBeFalse();
+            config.ShouldBeNull();
+            error.ShouldContain(native ? nameof(GitConfigProcessException) : nameof(IOException));
+        }
+
         [TestCase("gvfs.max-retries", "-1", 6)]
         [TestCase("gvfs.max-retries", "invalid", 6)]
         [TestCase("gvfs.max-retries", "2147483647", 6)]
@@ -208,6 +228,70 @@ namespace GVFS.UnitTests.Common
                 config.ReadTimeout.ShouldEqual(System.Threading.Timeout.InfiniteTimeSpan);
                 tracer.RelatedWarningEvents.Count.ShouldEqual(0);
             }
+        }
+
+        [TestCase]
+        public void LibGit2ReadsTheRetryGroupFromAFreshCompatibleSnapshot()
+        {
+            using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                "[gvfs]\n\tmax-retries = 2\n\ttimeout-seconds = 3\n\tread-timeout-seconds = 4\n");
+            string[] names = { "gvfs.max-retries", "gvfs.timeout-seconds", "gvfs.read-timeout-seconds" };
+            LibGit2Repo.TryGetConfigEntries(NullTracer.Instance, repo.WorkingDirectory, names,
+                out Dictionary<string, List<string>> first, out string error).ShouldBeTrue(error);
+            first[names[0]][0].ShouldEqual("2");
+            first[names[1]][0].ShouldEqual("3");
+            first[names[2]][0].ShouldEqual("4");
+
+            File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "config"),
+                "[gvfs]\n\tmax-retries = 5\n\ttimeout-seconds = 6\n\tread-timeout-seconds = 0\n");
+            LibGit2Repo.TryGetConfigEntries(NullTracer.Instance, repo.WorkingDirectory, names,
+                out Dictionary<string, List<string>> second, out error).ShouldBeTrue(error);
+            first[names[0]][0].ShouldEqual("2");
+            second[names[0]][0].ShouldEqual("5");
+            second[names[1]][0].ShouldEqual("6");
+            second[names[2]][0].ShouldEqual("0");
+        }
+
+        [TestCase]
+        public void LibGit2GroupPreservesPresenceForBareEmptyAndAbsentKeys()
+        {
+            using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                "[gvfs]\n\ttest-bare\n\ttest-empty = \"\"\n");
+            LibGit2Repo.TryGetConfigEntries(NullTracer.Instance, repo.WorkingDirectory,
+                new[] { "gvfs.test-bare", "gvfs.test-empty", "gvfs.test-absent" },
+                out Dictionary<string, List<string>> values, out string error).ShouldBeTrue(error);
+            values.ContainsKey("gvfs.test-absent").ShouldBeFalse();
+            values.ContainsKey("gvfs.test-bare").ShouldBeTrue();
+            values["gvfs.test-bare"][0].ShouldBeNull();
+            values["gvfs.test-empty"][0].ShouldEqual(string.Empty);
+        }
+
+        [TestCase]
+        public void LibGit2GroupReadsUtf8KeysValuesAndTheLastScalar()
+        {
+            const string Value = "caf\u00e9 \u6771\u4eac \U0001F600";
+            using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                "[gvfs \"\u00fc\"]\n\tvalue = \"" + Value + "\"\n" +
+                "[gvfs]\n\ttest-label = first\n\ttest-label = \"" + Value + "\"\n");
+            LibGit2Repo.TryGetConfigEntries(NullTracer.Instance, repo.WorkingDirectory,
+                new[] { "gvfs.\u00fc.value", "gvfs.test-label" },
+                out Dictionary<string, List<string>> values, out string error).ShouldBeTrue(error);
+            values["gvfs.\u00fc.value"][0].ShouldEqual(Value);
+            Assert.That(values["gvfs.test-label"], Is.EqualTo(new[] { "first", Value }));
+            GitConfigSnapshot.FromEntries(values).ReadString("gvfs.test-label", out string last, out _).ShouldBeTrue();
+            last.ShouldEqual(Value);
+        }
+
+        [TestCase]
+        public void LibGit2RejectsAnIncompatibleGroupWithoutPartialValues()
+        {
+            using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                "[gvfs]\n\tmax-retries = 2\n[includeIf \"onbranch:main\"]\n\tpath = missing.gitconfig\n");
+            LibGit2Repo.TryGetConfigEntries(NullTracer.Instance, repo.WorkingDirectory,
+                new[] { "gvfs.max-retries", "gvfs.timeout-seconds" },
+                out Dictionary<string, List<string>> values, out string error).ShouldBeFalse();
+            values.ShouldBeNull();
+            error.ShouldContain("libgit2 does not evaluate like git");
         }
 
         [TestCase]

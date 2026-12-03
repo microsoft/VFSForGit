@@ -1,0 +1,445 @@
+#nullable enable
+
+using GVFS.Common;
+using GVFS.Common.Git;
+using GVFS.Tests.Should;
+using GVFS.UnitTests.Category;
+using GVFS.UnitTests.Mock.Common;
+using Microsoft.Extensions.Options;
+using NUnit.Framework;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+
+namespace GVFS.UnitTests.Common
+{
+    [TestFixture]
+    public class GitConfigOptionsProviderTests
+    {
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(2)]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void InitialReadFailuresUseDefaultsReportSafelyAndRecover(int failure)
+        {
+            using MockTracer tracer = new MockTracer();
+            bool fails = true;
+            string sensitive = "PRIVATE" + new string('x', 100_000);
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(Values("9", "nine"));
+                    error = fails ? sensitive : null;
+                    if (fails && failure == 1)
+                    {
+                        throw new InvalidOperationException(sensitive);
+                    }
+
+                    if (fails && failure == 2)
+                    {
+                        throw new UnformattableException();
+                    }
+
+                    return !fails;
+                });
+            provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(6);
+            provider.GetOptions<TextOptions>().CurrentValue.Present.ShouldBeFalse();
+            provider.LastFailure!.ShouldContain("Read");
+            Assert.That(provider.LastFailure!.Length, Is.LessThanOrEqualTo(2100));
+            if (failure == 2)
+            {
+                provider.LastFailure.ShouldContain("exception formatting failed: InvalidOperationException");
+            }
+
+            AssertSafeTelemetry(tracer);
+            fails = false;
+            provider.Refresh();
+            provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(9);
+            provider.GetOptions<TextOptions>().CurrentValue.Value.ShouldEqual("nine");
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void InitialLoaderFailureIsIsolatedAndRecovers()
+        {
+            using MockTracer tracer = new MockTracer();
+            bool throws = true;
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(Values("9", "nine"));
+                    error = null;
+                    return true;
+                },
+                throwInitial: () => throws);
+            provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(9);
+            provider.GetOptions<TextOptions>().CurrentValue.Present.ShouldBeFalse();
+            provider.LastFailure!.ShouldContain("Initialize");
+            tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+            throws = false;
+            provider.Refresh();
+            provider.GetOptions<TextOptions>().CurrentValue.Value.ShouldEqual("nine");
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void InitialDeadlineAcceptsCompletedReadsButReportsCancelledReads(bool cancels)
+        {
+            using MockTracer tracer = new MockTracer();
+            bool first = true;
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(Values("9", "nine"));
+                    error = null;
+                    if (first)
+                    {
+                        first = false;
+                        cancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+                        if (cancels)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                        }
+                    }
+
+                    return true;
+                },
+                readTimeout: TimeSpan.FromMilliseconds(25));
+            provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(cancels ? 6 : 9);
+            if (cancels)
+            {
+                provider.LastFailure!.ShouldContain("ReadTimeout");
+                AssertSafeTelemetry(tracer);
+            }
+            else
+            {
+                provider.LastFailure.ShouldBeNull();
+                tracer.RelatedWarningEvents.Count.ShouldEqual(0);
+            }
+
+            provider.Refresh();
+            provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(9);
+        }
+
+        [TestCase]
+        public void InvalidInitialValuesKeepRawDetailsBoundedAndLocal()
+        {
+            using MockTracer tracer = new MockTracer();
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    Dictionary<string, string?> values = Values("PRIVATE" + new string('x', 100_000), "one");
+                    values["gvfs.timeout-seconds"] = "4";
+                    snapshot = new GitConfigSnapshot(values);
+                    error = null;
+                    return true;
+                });
+            provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(6);
+            provider.GetRetryOptions().CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(4));
+            AssertSafeTelemetry(tracer);
+            MockTracer.RecordedEvent detail = tracer.SnapshotRelatedEvents().Single(
+                entry => entry.Name == "RetryConfig_InvalidInitialSetting");
+            detail.Keyword.ShouldEqual(GVFS.Common.Tracing.Keywords.None);
+            string errorDetail = (string)detail.Metadata["Error"];
+            errorDetail.ShouldContain("PRIVATE");
+            Assert.That(errorDetail.Length, Is.LessThanOrEqualTo(2048));
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("gvfs.subsection.value")]
+        [TestCase("gvfs.bad\"key")]
+        [TestCase("gvfs.bad key")]
+        public void UnsupportedRegisteredNamesFailBeforeReading(string? name)
+        {
+            using MockTracer tracer = new MockTracer();
+            int reads = 0;
+            Assert.Throws<ArgumentException>(() => CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    ++reads;
+                    snapshot = GitConfigSnapshot.Empty;
+                    error = null;
+                    return true;
+                },
+                textNames: new[] { name! }));
+            reads.ShouldEqual(0);
+        }
+
+        [TestCase]
+        public void DerivedPatternNormalizesCaseAndExcludesNearMatches()
+        {
+            string pattern = GitConfigSnapshot.CreateGitPattern(new[] { "GVFS.MAX-RETRIES", "gvfs.test-text" });
+            System.Text.RegularExpressions.Regex expression = new System.Text.RegularExpressions.Regex(pattern);
+            expression.IsMatch("gvfs.max-retries").ShouldBeTrue();
+            expression.IsMatch("gvfsXmax-retries").ShouldBeFalse();
+            expression.IsMatch("gvfs.max-retries-extra").ShouldBeFalse();
+            expression.IsMatch("other.gvfs.max-retries").ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void OneInitialReadAndRefreshFeedCachedIndependentMonitors()
+        {
+            using MockTracer tracer = new MockTracer();
+            Dictionary<string, string?> values = Values("1", "one");
+            int reads = 0;
+            string[] requested = Array.Empty<string>();
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    ++reads;
+                    requested = (string[])names.Clone();
+                    snapshot = new GitConfigSnapshot(values);
+                    error = null;
+                    return true;
+                });
+            IOptionsMonitor<RetryConfig> retry = provider.GetRetryOptions();
+            IOptionsMonitor<TextOptions> text = provider.GetOptions<TextOptions>();
+            provider.GetRetryOptions().ShouldBeSameAs(retry);
+            provider.GetOptions<TextOptions>().ShouldBeSameAs(text);
+            retry.CurrentValue.MaxRetries.ShouldEqual(1);
+            text.CurrentValue.Value.ShouldEqual("one");
+            reads.ShouldEqual(1);
+            CollectionAssert.AreEquivalent(
+                new[] { "gvfs.max-retries", "gvfs.timeout-seconds", "gvfs.read-timeout-seconds", "gvfs.test-text" },
+                requested);
+
+            int retryChanges = 0;
+            int textChanges = 0;
+            using IDisposable? retrySubscription = retry.OnChange((value, name) => ++retryChanges);
+            using IDisposable? textSubscription = text.OnChange((value, name) => ++textChanges);
+            values["gvfs.max-retries"] = "2";
+            provider.Refresh();
+            reads.ShouldEqual(2);
+            retry.CurrentValue.MaxRetries.ShouldEqual(2);
+            retryChanges.ShouldEqual(1);
+            textChanges.ShouldEqual(0);
+
+            values["gvfs.test-text"] = "two";
+            provider.Refresh();
+            reads.ShouldEqual(3);
+            retryChanges.ShouldEqual(1);
+            textChanges.ShouldEqual(1);
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void InvalidOrThrowingTypeDoesNotBlockAnotherTypesValidUpdate()
+        {
+            using MockTracer tracer = new MockTracer();
+            Dictionary<string, string?> values = Values("1", "one");
+            bool throwText = false;
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(values);
+                    error = null;
+                    return true;
+                },
+                () => throwText);
+            IOptionsMonitor<RetryConfig> retry = provider.GetRetryOptions();
+            IOptionsMonitor<TextOptions> text = provider.GetOptions<TextOptions>();
+            RetryConfig initial = retry.CurrentValue;
+
+            values["gvfs.max-retries"] = "invalid";
+            values["gvfs.test-text"] = "two";
+            provider.Refresh();
+            retry.CurrentValue.ShouldBeSameAs(initial);
+            text.CurrentValue.Value.ShouldEqual("two");
+            provider.Refresh();
+            tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+
+            values["gvfs.max-retries"] = "2";
+            throwText = true;
+            provider.Refresh();
+            retry.CurrentValue.MaxRetries.ShouldEqual(2);
+            text.CurrentValue.Value.ShouldEqual("two");
+            provider.LastFailure!.ShouldContain("Parse");
+            tracer.RelatedWarningEvents.Count.ShouldEqual(2);
+            throwText = false;
+            values["gvfs.test-text"] = "three";
+            provider.Refresh();
+            text.CurrentValue.Value.ShouldEqual("three");
+        }
+
+        [TestCase]
+        public void SharedReadFailureRetainsEveryTypesAcceptedValue()
+        {
+            using MockTracer tracer = new MockTracer();
+            bool fails = false;
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(Values("1", "one"));
+                    error = fails ? "The config file is unavailable." : null;
+                    return !fails;
+                });
+            IOptionsMonitor<RetryConfig> retry = provider.GetRetryOptions();
+            IOptionsMonitor<TextOptions> text = provider.GetOptions<TextOptions>();
+            RetryConfig acceptedRetry = retry.CurrentValue;
+            TextOptions acceptedText = text.CurrentValue;
+            int notifications = 0;
+            using IDisposable? first = retry.OnChange((value, name) => ++notifications);
+            using IDisposable? second = text.OnChange((value, name) => ++notifications);
+
+            fails = true;
+            provider.Refresh();
+            provider.Refresh();
+            retry.CurrentValue.ShouldBeSameAs(acceptedRetry);
+            text.CurrentValue.ShouldBeSameAs(acceptedText);
+            notifications.ShouldEqual(0);
+            tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void AllValuesArePublishedBeforeNotificationsAndObserverFailuresAreIsolated()
+        {
+            using MockTracer tracer = new MockTracer();
+            Dictionary<string, string?> values = Values("1", "one");
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(values);
+                    error = null;
+                    return true;
+                });
+            IOptionsMonitor<RetryConfig> retry = provider.GetRetryOptions();
+            IOptionsMonitor<TextOptions> text = provider.GetOptions<TextOptions>();
+            string? observedText = null;
+            int textChanges = 0;
+            using IDisposable? throwing = retry.OnChange((value, name) => throw new InvalidOperationException("Observer failed."));
+            using IDisposable? retryObserver = retry.OnChange((value, name) => observedText = text.CurrentValue.Value);
+            using IDisposable? textObserver = text.OnChange((value, name) => ++textChanges);
+
+            values["gvfs.max-retries"] = "2";
+            values["gvfs.test-text"] = "two";
+            provider.Refresh();
+            observedText.ShouldEqual("two");
+            textChanges.ShouldEqual(1);
+            provider.LastFailure!.ShouldContain("Observer");
+            tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void MissingValuelessAndEmptyConfigurationRemainDistinct()
+        {
+            using MockTracer tracer = new MockTracer();
+            Dictionary<string, string?> values = Values("1", null);
+            values.Remove("gvfs.test-text");
+            using GitConfigOptionsProvider provider = CreateProvider(
+                tracer,
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(values);
+                    error = null;
+                    return true;
+                });
+            IOptionsMonitor<TextOptions> text = provider.GetOptions<TextOptions>();
+            text.CurrentValue.Present.ShouldBeFalse();
+
+            values["gvfs.test-text"] = null;
+            provider.Refresh();
+            text.CurrentValue.Present.ShouldBeTrue();
+            text.CurrentValue.Value.ShouldBeNull();
+            values["gvfs.test-text"] = string.Empty;
+            provider.Refresh();
+            text.CurrentValue.Present.ShouldBeTrue();
+            text.CurrentValue.Value.ShouldEqual(string.Empty);
+            values.Remove("gvfs.test-text");
+            provider.Refresh();
+            text.CurrentValue.Present.ShouldBeFalse();
+        }
+
+        private static Dictionary<string, string?> Values(string retries, string? text) =>
+            new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "gvfs.max-retries", retries },
+                { "gvfs.test-text", text },
+            };
+
+        private static GitConfigOptionsProvider CreateProvider(
+            MockTracer tracer,
+            GitConfigOptionsProvider.TryReadSnapshot read,
+            Func<bool>? throwText = null,
+            Func<bool>? throwInitial = null,
+            TimeSpan? readTimeout = null,
+            string[]? textNames = null)
+        {
+            TextOptions ReadText(GitConfigSnapshot snapshot)
+            {
+                bool present = snapshot.TryGetValue("gvfs.test-text", out string? value);
+                return new TextOptions(present, value);
+            }
+
+            GitConfigOptionsMonitor<TextOptions> text = new GitConfigOptionsMonitor<TextOptions>(
+                textNames ?? new[] { "GVFS.TEST-TEXT", "GVFS.MAX-RETRIES" },
+                new TextOptions(false, null),
+                (snapshot, error) =>
+                {
+                    if (throwInitial?.Invoke() == true)
+                    {
+                        throw new InvalidOperationException("The initial text loader failed.");
+                    }
+
+                    return ReadText(snapshot ?? GitConfigSnapshot.Empty);
+                },
+                (GitConfigSnapshot snapshot, out TextOptions options, out string? error) =>
+                {
+                    if (throwText?.Invoke() == true)
+                    {
+                        throw new InvalidOperationException("The text parser failed.");
+                    }
+
+                    options = ReadText(snapshot);
+                    error = null;
+                    return true;
+                },
+                (left, right) => left == right);
+            return new GitConfigOptionsProvider(
+                tracer,
+                new GitConfigOptionsRegistration[] { RetryConfig.CreateOptionsRegistration(tracer), text },
+                read,
+                Timeout.InfiniteTimeSpan,
+                readTimeout ?? TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(2),
+                loadInitial: true);
+        }
+
+        private static void AssertSafeTelemetry(MockTracer tracer)
+        {
+            Assert.That(tracer.TelemetryWarnings.Count, Is.GreaterThanOrEqualTo(1));
+            foreach (GVFS.Common.Tracing.EventMetadata warning in tracer.TelemetryWarnings)
+            {
+                GVFSJsonOptions.Serialize(warning).Contains("PRIVATE").ShouldBeFalse();
+                warning.ContainsKey("Exception").ShouldBeFalse();
+            }
+
+            foreach (MockTracer.RecordedEvent entry in tracer.SnapshotRelatedEvents())
+            {
+                if ((entry.Keyword & GVFS.Common.Tracing.Keywords.Telemetry) != 0)
+                {
+                    GVFSJsonOptions.Serialize(entry.Metadata).Contains("PRIVATE").ShouldBeFalse();
+                    entry.Metadata.ContainsKey("Error").ShouldBeFalse();
+                }
+            }
+        }
+
+        private sealed class UnformattableException : Exception
+        {
+            public override string ToString() => throw new InvalidOperationException("Formatting failed.");
+        }
+
+        private sealed record TextOptions(bool Present, string? Value);
+    }
+}

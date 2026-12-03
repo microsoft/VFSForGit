@@ -11,10 +11,11 @@ using GVFS.Virtualization.Projection;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
+using Microsoft.Extensions.Options;
 
 namespace GVFS.Virtualization
 {
@@ -39,10 +40,9 @@ namespace GVFS.Virtualization
         private ConcurrentDictionary<string, PlaceHolderCreateCounter> filePlaceHolderCreationCount;
         private ConcurrentDictionary<string, PlaceHolderCreateCounter> folderPlaceHolderCreationCount;
         private ConcurrentDictionary<string, PlaceHolderCreateCounter> fileHydrationCount;
-        private HashSet<string> blockedProcessNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private readonly ConcurrentDictionary<string, byte> reportedBlockedProcessOperations = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        private readonly IOptionsMonitor<BlockedProcessConfig> blockedProcessOptions;
+        private readonly ConditionalWeakTable<BlockedProcessConfig, ConcurrentDictionary<string, byte>> reportedBlockedProcessOperations = new ConditionalWeakTable<BlockedProcessConfig, ConcurrentDictionary<string, byte>>();
         private long blockedProcessCallbackCount;
-        private readonly bool hasBlockedProcessSnapshot;
         private long placeholderCreationBlockedForGitCount;
         private BackgroundFileSystemTaskRunner backgroundFileSystemTaskRunner;
         private FileSystemVirtualizer fileSystemVirtualizer;
@@ -63,14 +63,9 @@ namespace GVFS.Virtualization
             IPlaceholderCollection placeholderDatabase,
             ISparseCollection sparseCollection,
             GitStatusCache gitStatusCache = null,
-            string[] blockedProcessNamesSnapshot = null)
+            IOptionsMonitor<BlockedProcessConfig> blockedProcessOptions = null)
         {
-            this.hasBlockedProcessSnapshot = blockedProcessNamesSnapshot != null;
-            if (this.hasBlockedProcessSnapshot)
-            {
-                this.blockedProcessNames.UnionWith(blockedProcessNamesSnapshot);
-            }
-
+            this.blockedProcessOptions = blockedProcessOptions;
             this.logsHeadFileProperties = null;
 
             this.context = context;
@@ -160,7 +155,6 @@ namespace GVFS.Virtualization
         }
 
         public BlobSizes BlobSizes { get; private set; }
-        public bool HasInvalidBlockedProcessesConfiguration { get; private set; }
 
         public GitIndexProjection GitIndexProjection { get; private set; }
 
@@ -174,14 +168,6 @@ namespace GVFS.Virtualization
 
         public bool TryStart(out string error)
         {
-            this.HasInvalidBlockedProcessesConfiguration = false;
-            if (!this.hasBlockedProcessSnapshot && !this.TryLoadBlockedProcesses(out error))
-            {
-                this.HasInvalidBlockedProcessesConfiguration = true;
-                this.context.Tracer.RelatedError(11320, error);
-                return false;
-            }
-
             this.fileSystemVirtualizer.Initialize(this);
             this.modifiedPaths.RemoveEntriesWithParentFolderEntry(this.context.Tracer);
             this.modifiedPaths.WriteAllEntriesAndFlush();
@@ -204,28 +190,26 @@ namespace GVFS.Virtualization
             return true;
         }
 
-        public string[] GetBlockedProcessNamesSnapshot()
-        {
-            return this.blockedProcessNames.ToArray();
-        }
-
         public bool IsProcessBlocked(string triggeringProcessImageFileName, uint triggeringProcessId, string relativePath, string operation)
         {
-            if (this.blockedProcessNames.Count == 0 || string.IsNullOrEmpty(triggeringProcessImageFileName))
+            if (string.IsNullOrEmpty(triggeringProcessImageFileName))
             {
                 return false;
             }
 
+            BlockedProcessConfig policy = this.blockedProcessOptions?.CurrentValue ?? BlockedProcessConfig.Default;
             string processName = Path.GetFileName(triggeringProcessImageFileName);
-            if (!this.blockedProcessNames.Contains(processName))
+            if (!policy.IsBlocked(processName))
             {
                 return false;
             }
 
             Interlocked.Increment(ref this.blockedProcessCallbackCount);
 
-            // Bound diagnostics by the configured names and callback types, not the number of paths or PIDs.
-            if (this.reportedBlockedProcessOperations.TryAdd(processName + "|" + operation, 0))
+            // Weak keys let obsolete live policies and their diagnostic state be collected.
+            ConcurrentDictionary<string, byte> reported = this.reportedBlockedProcessOperations.GetValue(
+                policy, _ => new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase));
+            if (reported.TryAdd(processName + "|" + operation, 0))
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("processName", processName);
@@ -236,87 +220,10 @@ namespace GVFS.Virtualization
                 metadata.Add(
                     TracingConstants.MessageKey.WarningMessage,
                     "Access to projected data was denied by the blocked process list. Change " +
-                    GVFSConstants.GitConfig.BlockedProcesses + " and remount to change this policy.");
+                    GVFSConstants.GitConfig.BlockedProcesses + " to change this policy.");
                 this.context.Tracer.RelatedEvent(11321, EventLevel.Warning, "BlockedProcess", metadata);
             }
 
-            return true;
-        }
-
-        private bool TryLoadBlockedProcesses(out string error)
-        {
-            string[] configuredValues = Array.Empty<string>();
-            string readError = null;
-            EventMetadata readMetadata = new EventMetadata();
-            try
-            {
-                if (!this.context.Repository.TryGetConfigValues(GVFSConstants.GitConfig.BlockedProcesses, out configuredValues))
-                {
-                    readError = "The repository configuration is unavailable.";
-                }
-            }
-            catch (Exception e) when (e is LibGit2Exception || e is IOException || e is UnauthorizedAccessException || e is Win32Exception)
-            {
-                readError = e.Message;
-                readMetadata.Add("Exception", e.ToString());
-            }
-
-            if (readError != null)
-            {
-                readMetadata.Add("ConfigName", GVFSConstants.GitConfig.BlockedProcesses);
-                readMetadata.Add("Error", readError);
-                this.context.Tracer.RelatedWarning(
-                    11322,
-                    readMetadata,
-                    "Failed to read " + GVFSConstants.GitConfig.BlockedProcesses +
-                    ". Process blocking is disabled for this mount. Check the configuration and remount.");
-                configuredValues = new[] { GVFSConstants.GitConfig.BlockedProcessesDefault };
-            }
-
-            HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            int firstEffectiveEntry = 0;
-            for (int i = 0; i < configuredValues.Length; i++)
-            {
-                string value = configuredValues[i];
-                if (value != null && value.All(character => character == ';' || char.IsWhiteSpace(character)))
-                {
-                    firstEffectiveEntry = i + 1;
-                }
-            }
-
-            for (int i = firstEffectiveEntry; i < configuredValues.Length; i++)
-            {
-                string configuredValue = configuredValues[i];
-                if (configuredValue == null)
-                {
-                    error = "Invalid " + GVFSConstants.GitConfig.BlockedProcesses +
-                        " entry without a value. Use an explicit empty value to reset the list. " +
-                        "Run 'git config --show-origin --get-all " + GVFSConstants.GitConfig.BlockedProcesses + "' to inspect the entries";
-                    return false;
-                }
-
-                string[] entries = configuredValue
-                    .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-
-                foreach (string name in entries)
-                {
-                    if (name == "." || name == ".." ||
-                        name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-                        name.Contains('\\') || name.Contains('/'))
-                    {
-                        error = GVFSConstants.GitConfig.BlockedProcesses +
-                            " must contain executable names, not paths or patterns. " +
-                            "Run 'git config --show-origin --get-all " + GVFSConstants.GitConfig.BlockedProcesses +
-                            "' and correct the effective entries before remount";
-                        return false;
-                    }
-
-                    names.Add(name);
-                }
-            }
-
-            this.blockedProcessNames = names;
-            error = null;
             return true;
         }
 
