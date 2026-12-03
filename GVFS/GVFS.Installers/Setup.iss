@@ -15,6 +15,8 @@
 #define GVFSConfigFileName "gvfs.config"
 #define GVFSStatuscacheTokenFileName "EnableGitStatusCacheToken.dat"
 #define ServiceName "GVFS.Service"
+; Held by the installer and the uninstaller for their whole run. See AcquireInstallerMutex.
+#define InstallerMutexName "Global\GVFS.Installer"
 
 ; Architecture directives: x64 builds allow installation on x64 and ARM64
 ; (under Prism emulation); ARM64 builds target native ARM64 only.
@@ -71,14 +73,11 @@ Name: "full"; Description: "Full installation"; Flags: iscustom;
 Type: files; Name: "{app}\ucrtbase.dll"
 
 [Files]
-; Normal install: all files go to {app}, service gets AfterInstall callback
-DestDir: "{app}"; Flags: ignoreversion recursesubdirs; Source:"{#LayoutDir}\*"; Check: IsNormalInstall
-DestDir: "{app}"; Flags: ignoreversion; Source:"{#LayoutDir}\GVFS.Service.exe"; AfterInstall: InstallGVFSService; Check: IsNormalInstall
-; Staging install: most files go to {app}\PendingUpgrade, but GVFS.Service.exe
-; goes directly to {app} so the restarted service has PendingUpgradeHandler code.
-; The service is briefly stopped/restarted (mounts are independent processes).
-DestDir: "{app}\PendingUpgrade"; Flags: ignoreversion recursesubdirs; Source:"{#LayoutDir}\*"; Check: IsStagingInstall
-DestDir: "{app}"; Flags: ignoreversion; Source:"{#LayoutDir}\GVFS.Service.exe"; Check: IsStagingInstall
+; Payload goes into a per-version directory. {app}\Current is a junction that
+; points at the active version; it is created after the files are copied, by
+; GVFS.Service.exe --set-current-version. Inno Setup cannot create it, because
+; retargeting a junction in place needs an FSCTL that Pascal script cannot issue.
+DestDir: "{app}\Versions\{#MyAppInstallerVersion}"; Flags: ignoreversion recursesubdirs; Source:"{#LayoutDir}\*"
 
 [Dirs]
 Name: "{app}\ProgramData\{#ServiceName}"; Permissions: users-readexec
@@ -90,8 +89,8 @@ Type: filesandordirs; Name: "{commonappdata}\GVFS\GVFS.Upgrade";
 
 [Registry]
 Root: HKLM; Subkey: "{#EnvironmentKey}"; \
-    ValueType: expandsz; ValueName: "PATH"; ValueData: "{olddata};{app}"; \
-    Check: NeedsAddPath(ExpandConstant('{app}'))
+    ValueType: expandsz; ValueName: "PATH"; ValueData: "{olddata};{app}\Current"; \
+    Check: NeedsAddPath(ExpandConstant('{app}\Current'))
 
 Root: HKLM; Subkey: "{#FileSystemKey}"; \
     ValueType: dword; ValueName: "NtfsEnableDetailedCleanupResults"; ValueData: "1"; \
@@ -100,18 +99,96 @@ Root: HKLM; Subkey: "{#FileSystemKey}"; \
 Root: HKLM; SubKey: "{#GvFltAutologgerKey}"; Flags: deletekey
 
 [Code]
+const
+  WAIT_OBJECT_0 = $0;
+  WAIT_ABANDONED = $80;
+  WAIT_TIMEOUT = $102;
+  InstallerMutexSilentWaitMs = 600000;
+  InstallerMutexRetryWaitMs = 5000;
+
 var
   ExitCode: Integer;
   KeepMountsRunning: Boolean;
+  InstallerMutex: Cardinal;
+  PreviousActiveVersion: String;
 
-function IsNormalInstall(): Boolean;
+// Inno Setup's own CreateMutex cannot wait for another holder, so the Win32
+// functions are imported under names that do not clash with it.
+function Win32CreateMutex(lpMutexAttributes: Cardinal; bInitialOwner: Integer; lpName: String): Cardinal;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function Win32WaitForSingleObject(hHandle: Cardinal; dwMilliseconds: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function Win32ReleaseMutex(hMutex: Cardinal): Integer;
+  external 'ReleaseMutex@kernel32.dll stdcall';
+function Win32CloseHandle(hObject: Cardinal): Integer;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+// Two installers that run at the same time can stop each other's service,
+// write the same version directory, or retarget {app}\Current under each other.
+// So the installer and the uninstaller hold one machine-wide mutex from
+// InitializeSetup until DeinitializeSetup. The SetupMutex directive is not
+// enough: it only marks a running installer and cannot wait for it.
+function AcquireInstallerMutex(Silent: Boolean): Boolean;
+var
+  WaitResult: Cardinal;
 begin
-  Result := not KeepMountsRunning;
+  Result := False;
+  InstallerMutex := Win32CreateMutex(0, 0, '{#InstallerMutexName}');
+  if InstallerMutex = 0 then
+    begin
+      Log('AcquireInstallerMutex: Could not create {#InstallerMutexName}');
+      SuppressibleMsgBox('Setup could not create the {#InstallerMutexName} mutex.', mbCriticalError, MB_OK, IDOK);
+      exit;
+    end;
+
+  WaitResult := Win32WaitForSingleObject(InstallerMutex, 0);
+  if WaitResult = WAIT_TIMEOUT then
+    begin
+      Log('AcquireInstallerMutex: Another VFS for Git installer is running. Waiting for it to finish.');
+      if Silent then
+        begin
+          WaitResult := Win32WaitForSingleObject(InstallerMutex, InstallerMutexSilentWaitMs);
+        end
+      else
+        begin
+          while (WaitResult = WAIT_TIMEOUT) and
+            (MsgBox('Another installation of VFS for Git is running. Click Retry after it finishes, or click Cancel to exit.', mbError, MB_RETRYCANCEL) = IDRETRY) do
+            begin
+              WaitResult := Win32WaitForSingleObject(InstallerMutex, InstallerMutexRetryWaitMs);
+            end;
+        end;
+    end;
+
+  if WaitResult = WAIT_ABANDONED then
+    begin
+      // The previous holder exited without releasing the mutex. Every step of
+      // the install can run again, so continue.
+      Log('AcquireInstallerMutex: A previous installer exited while it held the mutex');
+    end;
+
+  if (WaitResult = WAIT_OBJECT_0) or (WaitResult = WAIT_ABANDONED) then
+    begin
+      Log('AcquireInstallerMutex: Acquired {#InstallerMutexName}');
+      Result := True;
+    end
+  else
+    begin
+      Log(Format('AcquireInstallerMutex: Could not acquire {#InstallerMutexName} (wait result %d)', [WaitResult]));
+      if Silent then
+        SuppressibleMsgBox('Another installation of VFS for Git is still running.', mbCriticalError, MB_OK, IDOK);
+      Win32CloseHandle(InstallerMutex);
+      InstallerMutex := 0;
+    end;
 end;
 
-function IsStagingInstall(): Boolean;
+procedure ReleaseInstallerMutex();
 begin
-  Result := KeepMountsRunning;
+  if InstallerMutex <> 0 then
+    begin
+      Win32ReleaseMutex(InstallerMutex);
+      Win32CloseHandle(InstallerMutex);
+      InstallerMutex := 0;
+    end;
 end;
 
 function NeedsAddPath(Param: string): boolean;
@@ -283,7 +360,7 @@ procedure WriteOnDiskVersion16CapableFile();
 var
   FilePath: string;
 begin
-  FilePath := ExpandConstant('{app}\OnDiskVersion16CapableInstallation.dat');
+  FilePath := ExpandConstant('{app}\Versions\{#MyAppInstallerVersion}\OnDiskVersion16CapableInstallation.dat');
   if not FileExists(FilePath) then
     begin
       Log('WriteOnDiskVersion16CapableFile: Writing file ' + FilePath);
@@ -291,14 +368,113 @@ begin
     end
 end;
 
-procedure InstallGVFSService();
+function ServiceExists(ServiceName: string): Boolean;
+var
+  ResultCode: integer;
+begin
+  Result := Exec(ExpandConstant('{sys}\SC.EXE'), 'query ' + ServiceName, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode <> 1060);
+end;
+
+procedure StartGVFSService();
+var
+  ResultCode: integer;
+begin
+  if Exec(ExpandConstant('{sys}\SC.EXE'), 'start GVFS.Service', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log('StartGVFSService: sc start returned ' + IntToStr(ResultCode))
+  else
+    Log('StartGVFSService: Could not launch sc.exe');
+end;
+
+// Returns the version that {app}\Current resolves to, or '' when it does not
+// resolve. A legacy flat install has no {app}\Current.
+function GetActiveVersion(): String;
+begin
+  if not GetVersionNumbersString(ExpandConstant('{app}\Current\{#MyAppExeName}'), Result) then
+    Result := '';
+end;
+
+// Puts {app}\Current back the way it was before ApplyVersionedLayout ran.
+procedure RollBackActivation();
+var
+  ResultCode: integer;
+begin
+  if PreviousActiveVersion <> '' then
+    begin
+      Log('RollBackActivation: Pointing {app}\Current back at ' + PreviousActiveVersion);
+      ExecAndLogOutput(ExpandConstant('{app}\Versions\{#MyAppInstallerVersion}\GVFS.Service.exe'), '--set-current-version ' + PreviousActiveVersion, '', SW_HIDE, ewWaitUntilTerminated, ResultCode, nil);
+    end
+  else if DirExists(ExpandConstant('{app}\Current')) then
+    begin
+      // RemoveDir deletes the junction itself, not the directory it points at.
+      Log('RollBackActivation: Removing {app}\Current');
+      RemoveDir(ExpandConstant('{app}\Current'));
+    end;
+end;
+
+// Fails the install after it puts the previous version back in service. Every
+// caller runs before the service registration changes, so the previous
+// registration still points at intact files.
+procedure FailAndRestorePreviousVersion(Message: String);
+begin
+  RollBackActivation();
+  StartGVFSService();
+  RaiseException(Message);
+end;
+
+// Copies a legacy flat install into {app}\Versions\, and then creates or
+// retargets the {app}\Current junction so that it points at the version that
+// was just installed. The just-installed binary does this work, because the
+// junction must be retargeted in place: removing and recreating it makes
+// {app}\Current disappear while other processes resolve paths through it.
+//
+// The flat install is copied, not moved. The previous service registration and
+// PATH entry still point at it, and they must stay valid until they change.
+procedure ApplyVersionedLayout();
 var
   ResultCode: integer;
   StatusText: string;
-  InstallSuccessful: Boolean;
+  ServiceExe: string;
+  ErrorMessage: string;
 begin
-  InstallSuccessful := False;
+  StatusText := WizardForm.StatusLabel.Caption;
+  WizardForm.StatusLabel.Caption := 'Activating version {#MyAppInstallerVersion}.';
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+  ErrorMessage := '';
 
+  try
+    ServiceExe := ExpandConstant('{app}\Versions\{#MyAppInstallerVersion}\GVFS.Service.exe');
+    Log('ApplyVersionedLayout: Running ' + ServiceExe + ' --set-current-version {#MyAppInstallerVersion}');
+
+    // ExecAndLogOutput with a nil handler copies the child's stdout and stderr
+    // into the install log. Without it a failure reports only an exit code.
+    if not ExecAndLogOutput(ServiceExe, '--set-current-version {#MyAppInstallerVersion}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) then
+      ErrorMessage := 'Fatal: Could not run ' + ServiceExe + ' to activate version {#MyAppInstallerVersion}.'
+    else if ResultCode <> 0 then
+      ErrorMessage := 'Fatal: Could not activate version {#MyAppInstallerVersion} (exit code ' + IntToStr(ResultCode) + ').'
+    else if not FileExists(ExpandConstant('{app}\Current\{#MyAppExeName}')) then
+      ErrorMessage := ExpandConstant('Fatal: {app}\Current does not resolve to {#MyAppExeName} after activation.');
+  finally
+    WizardForm.StatusLabel.Caption := StatusText;
+    WizardForm.ProgressGauge.Style := npbstNormal;
+  end;
+
+  if ErrorMessage <> '' then
+    FailAndRestorePreviousVersion(ErrorMessage);
+end;
+
+// Points the GVFS.Service registration at the new version directory. The
+// service runs from its version directory, not through {app}\Current: only the
+// service control manager starts it, and every install stops it and registers
+// the new binary. So every install starts the service of the version it
+// installed. An existing registration is changed in place, not deleted and
+// created again, so the machine always has a registration that points at
+// intact files.
+procedure RegisterGVFSService();
+var
+  ResultCode: integer;
+  StatusText: string;
+  Registered: Boolean;
+begin
   StatusText := WizardForm.StatusLabel.Caption;
   WizardForm.StatusLabel.Caption := 'Installing GVFS.Service.';
   WizardForm.ProgressGauge.Style := npbstMarquee;
@@ -308,59 +484,43 @@ begin
   try
     // We must add additional quotes to the binPath to ensure that they survive argument parsing.
     // Without quotes, sc.exe will try to start a file located at C:\Program if it exists.
-    if Exec(ExpandConstant('{sys}\SC.EXE'), ExpandConstant('create GVFS.Service binPath= "\"{app}\GVFS.Service.exe\"" start= auto'), '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+    if ServiceExists('GVFS.Service') then
+      Registered := Exec(ExpandConstant('{sys}\SC.EXE'), ExpandConstant('config GVFS.Service binPath= "\"{app}\Versions\{#MyAppInstallerVersion}\GVFS.Service.exe\"" start= auto'), '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0)
+    else
+      Registered := Exec(ExpandConstant('{sys}\SC.EXE'), ExpandConstant('create GVFS.Service binPath= "\"{app}\Versions\{#MyAppInstallerVersion}\GVFS.Service.exe\"" start= auto'), '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+
+    if Registered then
       begin
-        if Exec(ExpandConstant('{sys}\SC.EXE'), 'failure GVFS.Service reset= 30 actions= restart/10/restart/5000//1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-          begin
-            if Exec(ExpandConstant('{sys}\SC.EXE'), 'start GVFS.Service', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-              begin
-                InstallSuccessful := True;
-              end;
-          end;
-      end;
-
-    WriteOnDiskVersion16CapableFile();
-  finally
-    WizardForm.StatusLabel.Caption := StatusText;
-    WizardForm.ProgressGauge.Style := npbstNormal;
-  end;
-
-  if InstallSuccessful = False then
-    begin
-      RaiseException('Fatal: An error occured while installing GVFS.Service.');
-    end;
-end;
-
-procedure StagingUpdateService();
-var
-  ResultCode: integer;
-  StatusText: string;
-begin
-  // In staging mode: the service was stopped in PrepareToInstall so its exe
-  // could be replaced. Now start it with the new binary. The new service has
-  // PendingUpgradeHandler which will complete the upgrade on next restart
-  // when no mounts are running.
-  StatusText := WizardForm.StatusLabel.Caption;
-  WizardForm.StatusLabel.Caption := 'Starting GVFS.Service.';
-  WizardForm.ProgressGauge.Style := npbstMarquee;
-
-  try
-    Log('StagingUpdateService: Starting service with new binary');
-    if Exec(ExpandConstant('{sys}\SC.EXE'), 'start GVFS.Service', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-      begin
-        if ResultCode <> 0 then
-          Log('StagingUpdateService: Warning - sc start returned error code ' + IntToStr(ResultCode));
+        Exec(ExpandConstant('{sys}\SC.EXE'), 'failure GVFS.Service reset= 30 actions= restart/10/restart/5000//1', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        StartGVFSService();
+        WriteOnDiskVersion16CapableFile();
       end
     else
-      begin
-        Log('StagingUpdateService: Warning - could not launch sc.exe');
-      end;
-
-    WriteOnDiskVersion16CapableFile();
+      Log('RegisterGVFSService: sc.exe returned ' + IntToStr(ResultCode));
   finally
     WizardForm.StatusLabel.Caption := StatusText;
     WizardForm.ProgressGauge.Style := npbstNormal;
   end;
+
+  if not Registered then
+    FailAndRestorePreviousVersion('Fatal: An error occured while installing GVFS.Service.');
+end;
+
+// Deletes a legacy flat install. ApplyVersionedLayout copied it into
+// {app}\Versions\, and the service registration and PATH entry no longer point
+// at it. Files that are still in use, such as the image of a mount that was
+// kept running, stay until a later install. A failure here does not fail the
+// install, because the versioned layout is already complete.
+procedure RemoveFlatInstall();
+var
+  ResultCode: integer;
+  ServiceExe: string;
+begin
+  ServiceExe := ExpandConstant('{app}\Versions\{#MyAppInstallerVersion}\GVFS.Service.exe');
+  if not ExecAndLogOutput(ServiceExe, '--remove-flat-install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) then
+    Log('RemoveFlatInstall: Could not run ' + ServiceExe)
+  else if ResultCode <> 0 then
+    Log('RemoveFlatInstall: ' + ServiceExe + ' returned ' + IntToStr(ResultCode));
 end;
 
 function DeleteFileIfItExists(FilePath: string) : Boolean;
@@ -555,7 +715,7 @@ begin
   WizardForm.StatusLabel.Caption := 'Mounting Repos.';
   WizardForm.ProgressGauge.Style := npbstMarquee;
 
-  ExecWithResult(ExpandConstant('{app}') + '\gvfs.exe', 'service --mount-all', '', SW_HIDE, ewWaitUntilTerminated, ResultCode, MountOutput);
+  ExecWithResult(ExpandConstant('{app}\Current\gvfs.exe'), 'service --mount-all', '', SW_HIDE, ewWaitUntilTerminated, ResultCode, MountOutput);
   WizardForm.StatusLabel.Caption := StatusText;
   WizardForm.ProgressGauge.Style := npbstNormal;
 
@@ -604,6 +764,18 @@ begin
   MigrateFile(CommonAppDataDir + '\{#ServiceName}\{#GVFSStatuscacheTokenFileName}', SecureAppDataDir + '\{#ServiceName}\{#GVFSStatuscacheTokenFileName}');
 end;
 
+// An install from an earlier release put {app} itself on PATH. The versioned
+// layout puts {app}\Current there instead. The old entry must go even when a
+// flat file is still in use, because it comes first on PATH and would keep
+// running the old version.
+procedure RemoveLegacyPathEntry();
+begin
+  if FileExists(ExpandConstant('{app}\Current\{#MyAppExeName}')) then
+    begin
+      RemovePath(ExpandConstant('{app}'));
+    end;
+end;
+
 function EnsureGvfsNotRunning(): Boolean;
 var
   MsgBoxResult: integer;
@@ -628,10 +800,29 @@ end;
 // Below are EVENT FUNCTIONS -> The main entry points of InnoSetup into the code region
 // Documentation : http://www.jrsoftware.org/ishelp/index.php?topic=scriptevents
 
+function InitializeSetup(): Boolean;
+begin
+  Result := AcquireInstallerMutex(WizardSilent());
+end;
+
+procedure DeinitializeSetup();
+begin
+  ReleaseInstallerMutex();
+end;
+
 function InitializeUninstall(): Boolean;
 begin
+  Result := AcquireInstallerMutex(UninstallSilent());
+  if not Result then
+    exit;
+
   UnmountRepos();
   Result := EnsureGvfsNotRunning();
+end;
+
+procedure DeinitializeUninstall();
+begin
+  ReleaseInstallerMutex();
 end;
 
 // Called just after "install" phase, before "post install"
@@ -650,24 +841,19 @@ begin
   case CurStep of
     ssInstall:
       begin
-        if not KeepMountsRunning then
-          UninstallService('GVFS.Service', True);
+        // Only stop the old service here. Its registration stays until
+        // RegisterGVFSService points it at the new version, so a failed or
+        // interrupted install leaves a registration that still works.
+        StopService('GVFS.Service');
+        WaitForServiceProcessToExit('GVFS.Service');
       end;
     ssPostInstall:
       begin
-        if KeepMountsRunning then
-          begin
-            // All staged files have been written to PendingUpgrade.
-            // Write .ready marker so the service knows the staging is
-            // complete and safe to apply.
-            SaveStringToFile(ExpandConstant('{app}\PendingUpgrade\.ready'), '', False);
-            Log('CurStepChanged: Wrote PendingUpgrade .ready marker');
-
-            // Start the service AFTER .ready is written. Previously this
-            // was an AfterInstall hook on GVFS.Service.exe, but that races:
-            // the service's debounce timer could fire before .ready exists.
-            StagingUpdateService();
-          end;
+        PreviousActiveVersion := GetActiveVersion();
+        ApplyVersionedLayout();
+        RegisterGVFSService();
+        RemoveLegacyPathEntry();
+        RemoveFlatInstall();
         MigrateConfigAndStatusCacheFiles();
         if (not KeepMountsRunning) and (ExpandConstant('{param:REMOUNTREPOS|true}') = 'true') then
           begin
@@ -688,7 +874,17 @@ begin
     usUninstall:
       begin
         UninstallService('GVFS.Service', False);
+        RemovePath(ExpandConstant('{app}\Current'));
+        // A flat install from an earlier release put {app} itself on PATH.
         RemovePath(ExpandConstant('{app}'));
+        // Detach the junction before [UninstallDelete] removes {app}. RemoveDir
+        // deletes the reparse point without recursing into its target, so the
+        // recursive delete that follows cannot walk through it.
+        if DirExists(ExpandConstant('{app}\Current')) then
+          begin
+            Log('CurUninstallStepChanged: Removing {app}\Current');
+            RemoveDir(ExpandConstant('{app}\Current'));
+          end;
       end;
     end;
 end;
@@ -773,7 +969,7 @@ begin
     KeepDescLbl.Width := Form.ClientWidth - IndentMargin - Margin;
     KeepDescLbl.WordWrap := True;
     KeepDescLbl.AutoSize := True;
-    KeepDescLbl.Caption := 'The upgrade will complete automatically when all repos are unmounted, or at next reboot.';
+    KeepDescLbl.Caption := 'They keep running the version they started with. The new version is used the next time they are mounted.';
     Y := KeepDescLbl.Top + KeepDescLbl.Height + ScaleY(20);
 
     BtnContinue := TNewButton.Create(Form);
@@ -814,6 +1010,24 @@ begin
   end;
 end;
 
+// Earlier vnext builds staged an upgrade in {app}\PendingUpgrade and kept the
+// replaced files in {app}\PreviousVersion. The versioned layout replaces that
+// mechanism, so those directories are dead weight. They are removed before the
+// install, so that migration of a flat install does not pick up their contents.
+procedure RemoveLegacyStagingDirectories();
+begin
+  if DirExists(ExpandConstant('{app}\PendingUpgrade')) then
+    begin
+      Log('RemoveLegacyStagingDirectories: Removing {app}\PendingUpgrade');
+      DelTree(ExpandConstant('{app}\PendingUpgrade'), True, True, True);
+    end;
+  if DirExists(ExpandConstant('{app}\PreviousVersion')) then
+    begin
+      Log('RemoveLegacyStagingDirectories: Removing {app}\PreviousVersion');
+      DelTree(ExpandConstant('{app}\PreviousVersion'), True, True, True);
+    end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Repos: ansiString;
@@ -844,8 +1058,8 @@ begin
     begin
       if WizardSilent() then
         begin
-          // Silent mode: STAGEIFMOUNTED=true stages files instead of unmounting.
-          // Default: false (clean upgrade, matching pre-existing behavior).
+          // Silent mode: STAGEIFMOUNTED=true leaves repos mounted instead of
+          // unmounting them. Default: false (unmount and remount).
           KeepMountsRunning := ExpandConstant('{param:STAGEIFMOUNTED|false}') = 'true';
           if KeepMountsRunning then
             Log('PrepareToInstall: Silent mode with mounted repos, KeepMountsRunning=True')
@@ -867,42 +1081,27 @@ begin
 
   if KeepMountsRunning then
     begin
-      // Staging mode: most files go to {app}\PendingUpgrade\ via [Files] entries
-      // with Check: IsStagingInstall. GVFS.Service.exe goes directly to {app}.
-      // Clean up any leftover staging dirs from a prior attempt first,
-      // so we don't mix files from different upgrade versions.
-      if DirExists(ExpandConstant('{app}\PendingUpgrade')) then
+      // The payload for a version that is already installed cannot be replaced
+      // while mounts run out of that same version directory, so refuse instead
+      // of producing a half-written version directory.
+      if DirExists(ExpandConstant('{app}\Versions\{#MyAppInstallerVersion}')) then
         begin
-          Log('PrepareToInstall: Removing stale PendingUpgrade from prior staging attempt');
-          DelTree(ExpandConstant('{app}\PendingUpgrade'), True, True, True);
+          Log('PrepareToInstall: Version {#MyAppInstallerVersion} is already installed and repos are mounted.');
+          Result := 'Version {#MyAppInstallerVersion} is already installed, and its files are in use by the mounted repos. Unmount the repos, or run the installer without keeping them mounted.';
+          exit;
         end;
-      if DirExists(ExpandConstant('{app}\PreviousVersion')) then
-        begin
-          Log('PrepareToInstall: Removing stale PreviousVersion from prior staging attempt');
-          DelTree(ExpandConstant('{app}\PreviousVersion'), True, True, True);
-        end;
-      // Stop the service now so its exe is unlocked for replacement.
-      // Mounts are independent processes and unaffected.
-      Log('PrepareToInstall: Staging mode. Stopping service for exe replacement.');
+
+      // Keep-mounted mode: the new payload goes into a new version directory,
+      // so nothing that a mounted repo runs from is touched. Stop the service
+      // only so that it restarts on the new version. Mounts are independent
+      // processes and keep running on the version they started with.
+      Log('PrepareToInstall: Keeping repos mounted. Stopping service only.');
       StopService('GVFS.Service');
       WaitForServiceProcessToExit('GVFS.Service');
     end
   else
     begin
-      // Clean upgrade: unmount, stop everything, replace files directly.
-      // Remove any leftover PendingUpgrade or PreviousVersion from a
-      // previous staging install so stale files don't interfere with
-      // the fresh install.
-      if DirExists(ExpandConstant('{app}\PendingUpgrade')) then
-        begin
-          Log('PrepareToInstall: Removing leftover PendingUpgrade directory');
-          DelTree(ExpandConstant('{app}\PendingUpgrade'), True, True, True);
-        end;
-      if DirExists(ExpandConstant('{app}\PreviousVersion')) then
-        begin
-          Log('PrepareToInstall: Removing leftover PreviousVersion directory');
-          DelTree(ExpandConstant('{app}\PreviousVersion'), True, True, True);
-        end;
+      // Clean upgrade: unmount everything, then install and remount.
       if HasMounts then
         begin
           UnmountRepos();
@@ -925,4 +1124,8 @@ begin
       UninstallGvFlt();
       UninstallProjFSIfNecessary();
     end;
+
+  // Run after the service is stopped: the legacy staging directories can still
+  // be open in the old service's upgrade monitor while it runs.
+  RemoveLegacyStagingDirectories();
 end;

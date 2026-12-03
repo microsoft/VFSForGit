@@ -32,8 +32,6 @@ jobs:
           - clean-upgrade
           - double-staging
           - staging-then-clean
-          - mount-safety-deferral
-          - unmount-all-triggers-upgrade
       fail-fast: false
 
     steps:
@@ -141,7 +139,10 @@ jobs:
         $testRepo = "https://dev.azure.com/gvfs/ci/_git/ForTests"
         $enlistment = "C:\gvfs-upgrade-test"
 
-        function Install-GVFS($installer, [string[]]$extraArgs = @()) {
+        # The installer's file version names the version directory it installs.
+        $newVersion = (Get-Item $newInstaller).VersionInfo.FileVersion
+
+        function Install-GVFS($installer, [string[]]$extraArgs = @(), [switch]$AllowFailure) {
           $logDir = "C:\temp\gvfs-install-logs"
           New-Item -ItemType Directory -Path $logDir -Force | Out-Null
           $logFile = Join-Path $logDir "gvfs-$(Get-Date -Format 'yyyyMMdd-HHmmss').log"
@@ -152,11 +153,21 @@ jobs:
           # hang. Instead, wait only for the installer process itself.
           $proc = Start-Process -FilePath $installer -ArgumentList $allArgs -PassThru
           $proc.WaitForExit()
-          if ($proc.ExitCode -ne 0) {
+          if ($proc.ExitCode -ne 0 -and -not $AllowFailure) {
             Get-Content $logFile -Tail 30 -ErrorAction SilentlyContinue
             throw "Installer failed with exit code $($proc.ExitCode)"
           }
-          Write-Host "Installed successfully"
+          Write-Host "Installer exited with code $($proc.ExitCode)"
+          return $proc.ExitCode
+        }
+
+        function Get-PayloadDir {
+          # The LKG release installs flat. The versioned layout puts every
+          # binary behind the Current junction.
+          if (Test-Path "$installDir\Current\gvfs.exe") {
+            return "$installDir\Current"
+          }
+          return $installDir
         }
 
         function Assert-ServiceRunning {
@@ -165,10 +176,11 @@ jobs:
         }
 
         function Mount-TestRepo {
+          $gvfs = Join-Path (Get-PayloadDir) "gvfs.exe"
           if (Test-Path $enlistment) {
-            & "$installDir\gvfs.exe" mount $enlistment 2>&1 | Write-Host
+            & $gvfs mount $enlistment 2>&1 | Write-Host
           } else {
-            & "$installDir\gvfs.exe" clone $testRepo $enlistment 2>&1 | Write-Host
+            & $gvfs clone $testRepo $enlistment 2>&1 | Write-Host
           }
           if ($LASTEXITCODE -ne 0) { throw "Mount/clone failed" }
           $mountProc = Get-Process -Name "GVFS.Mount" -ErrorAction SilentlyContinue
@@ -189,28 +201,68 @@ jobs:
         }
 
         function Unmount-TestRepo {
-          & "$installDir\gvfs.exe" unmount $enlistment 2>&1
+          & (Join-Path (Get-PayloadDir) "gvfs.exe") unmount $enlistment 2>&1
           Start-Sleep -Seconds 3
         }
 
-        function Restart-Service {
-          sc.exe stop GVFS.Service | Out-Null
-          Start-Sleep -Seconds 10
-          sc.exe start GVFS.Service | Out-Null
-          Start-Sleep -Seconds 10
-          Assert-ServiceRunning
+        function Assert-ActiveVersion($expectedVersion) {
+          $current = Get-Item "$installDir\Current" -Force -ErrorAction SilentlyContinue
+          if (-not $current -or -not ($current.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "'$installDir\Current' is missing or is not a junction"
+          }
+          $expectedTarget = "$installDir\Versions\$expectedVersion"
+          if ($current.LinkTarget.TrimEnd('\') -ne $expectedTarget) {
+            throw "Current points at '$($current.LinkTarget)', expected '$expectedTarget'"
+          }
+          if (-not (Test-Path "$installDir\Current\gvfs.exe")) {
+            throw "'$installDir\Current\gvfs.exe' does not resolve"
+          }
+          Write-Host "Current is a junction to $expectedTarget"
         }
 
-        function Assert-PendingUpgrade($expected) {
-          $exists = Test-Path "$installDir\PendingUpgrade"
-          if ($exists -ne $expected) {
-            throw "PendingUpgrade directory: expected=$expected, actual=$exists"
+        function Assert-ServiceRunsFromVersion($expectedVersion) {
+          $config = sc.exe qc GVFS.Service | Out-String
+          if ($config -notmatch [regex]::Escape("$installDir\Versions\$expectedVersion\GVFS.Service.exe")) {
+            throw "GVFS.Service does not run from Versions\$expectedVersion`: $config"
           }
         }
 
-        function Assert-HookVersionsMatch {
+        function Assert-NoFlatPayload {
+          # The uninstaller stays in the install root. GVFS.Hooks.exe stays,
+          # because enlistments mounted by the flat install run it by that path.
+          $stragglers = @(Get-ChildItem "$installDir\*.exe", "$installDir\*.dll" -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -ne "GVFS.Hooks.exe" -and $_.Name -notlike "unins*" })
+          if ($stragglers.Count -gt 0) {
+            throw "Payload files remain at the flat install root: $($stragglers.Name -join ', ')"
+          }
+          if (-not (Test-Path "$installDir\GVFS.Hooks.exe")) {
+            throw "'$installDir\GVFS.Hooks.exe' is missing; enlistments mounted by the flat install need it"
+          }
+          $machinePath = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
+          if (";$machinePath;" -notmatch [regex]::Escape(";$installDir\Current;")) {
+            throw "PATH does not contain '$installDir\Current': $machinePath"
+          }
+          if (";$machinePath;" -match [regex]::Escape(";$installDir;")) {
+            throw "PATH still contains the flat install directory '$installDir'"
+          }
+        }
+
+        function Assert-GitWorks {
+          & "C:\Program Files\Git\cmd\git.exe" -C (Join-Path $enlistment "src") status 2>&1 | Write-Host
+          if ($LASTEXITCODE -ne 0) { throw "git status failed in the mounted repo" }
+        }
+
+        function Assert-HookVersionsMatch($expectedVersion) {
           Write-Host "Verifying hook binary versions in enlistment..."
           $hooksDir = Join-Path $enlistment "src\.git\hooks"
+          $versionDir = "$installDir\Versions\$expectedVersion"
+
+          # A mount pins the hooks to its own version directory, so that a later
+          # upgrade that retargets Current does not change them.
+          $hooksExe = "$versionDir\GVFS.Hooks.exe"
+          if ((Get-Content (Join-Path $hooksDir "pre-command.hooks") -Raw) -notmatch [regex]::Escape($hooksExe)) {
+            throw "pre-command.hooks does not point at $hooksExe"
+          }
 
           # Native hooks: each has its own source binary in the install directory
           # Command hooks: copies of GitHooksLoader.exe
@@ -223,7 +275,7 @@ jobs:
           )
 
           foreach ($hook in $hooks) {
-            $sourcePath = Join-Path $installDir $hook.Source
+            $sourcePath = Join-Path $versionDir $hook.Source
             $targetPath = Join-Path $hooksDir $hook.Target
             if (-not (Test-Path $targetPath)) {
               throw "Hook not found: $targetPath"
@@ -246,22 +298,27 @@ jobs:
 
           "staging-upgrade" {
             Write-Host "=== Scenario: Staging upgrade e2e ==="
-            # Install LKG, mount, staging upgrade, unmount, verify completion
+            # Install LKG, mount, upgrade with /STAGEIFMOUNTED=true. The new
+            # version is active at once, and the mount keeps running the
+            # version it started with.
             Install-GVFS $lkgInstaller
             Assert-ServiceRunning
             $mountPid = Mount-TestRepo
 
             Install-GVFS $newInstaller @("/STAGEIFMOUNTED=true")
             Assert-MountAlive $mountPid
-            Assert-PendingUpgrade $true
+            Assert-ActiveVersion $newVersion
+            Assert-ServiceRunsFromVersion $newVersion
+            Assert-ServiceRunning
+
+            # Git commands in the repo that stayed mounted must keep working.
+            Assert-GitWorks
 
             Unmount-TestRepo
-            Restart-Service
-            Assert-PendingUpgrade $false
 
             # Remount and verify all hooks were updated to new version
             $null = Mount-TestRepo
-            Assert-HookVersionsMatch
+            Assert-HookVersionsMatch $newVersion
             Unmount-TestRepo
             Write-Host "PASS: Staging upgrade completed"
           }
@@ -271,113 +328,69 @@ jobs:
             Install-GVFS $lkgInstaller
             Assert-ServiceRunning
             Mount-TestRepo | Write-Host
+            $lkgVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo("$installDir\gvfs.exe").FileVersion
 
             Install-GVFS $newInstaller @("/STAGEIFMOUNTED=false")
-            Assert-PendingUpgrade $false
+            Assert-ActiveVersion $newVersion
+            Assert-ServiceRunsFromVersion $newVersion
             Assert-ServiceRunning
+
+            # The flat LKG install moves into its own version directory.
+            if (-not (Test-Path "$installDir\Versions\$lkgVersion\gvfs.exe")) {
+              throw "The flat install was not copied into Versions\$lkgVersion"
+            }
+            Assert-NoFlatPayload
 
             # Remount and verify all hooks were updated to new version
             $null = Mount-TestRepo
-            Assert-HookVersionsMatch
+            Assert-HookVersionsMatch $newVersion
             Unmount-TestRepo
             Write-Host "PASS: Clean upgrade completed"
           }
 
           "double-staging" {
             Write-Host "=== Scenario: Double staging install ==="
-            # Install LKG, mount, staging install twice, verify second overwrites
+            # A second keep-mounted install of the same version cannot replace
+            # files that the mounts may run, so the installer must refuse it and
+            # leave the working install untouched.
             Install-GVFS $lkgInstaller
             Assert-ServiceRunning
             $mountPid = Mount-TestRepo
 
             Install-GVFS $newInstaller @("/STAGEIFMOUNTED=true")
             Assert-MountAlive $mountPid
-            Assert-PendingUpgrade $true
+            Assert-ActiveVersion $newVersion
 
-            # Second staging install should overwrite PendingUpgrade
-            Install-GVFS $newInstaller @("/STAGEIFMOUNTED=true")
+            $exitCode = Install-GVFS $newInstaller @("/STAGEIFMOUNTED=true") -AllowFailure
+            if ($exitCode -eq 0) {
+              throw "The installer accepted a keep-mounted reinstall of version $newVersion"
+            }
             Assert-MountAlive $mountPid
-            Assert-PendingUpgrade $true
-
-            Unmount-TestRepo
-            Restart-Service
-            Assert-PendingUpgrade $false
+            Assert-ActiveVersion $newVersion
+            Assert-ServiceRunning
+            Assert-GitWorks
             Write-Host "PASS: Double staging handled correctly"
           }
 
           "staging-then-clean" {
             Write-Host "=== Scenario: Staging then clean install ==="
-            # Install LKG, mount, staging install, unmount, clean install
-            # Verify PendingUpgrade is cleaned up by clean install
+            # Install LKG, mount, staging install, unmount, clean install.
+            # The clean install removes the flat files that the mount held.
             Install-GVFS $lkgInstaller
             Assert-ServiceRunning
             $mountPid = Mount-TestRepo
 
             Install-GVFS $newInstaller @("/STAGEIFMOUNTED=true")
             Assert-MountAlive $mountPid
-            Assert-PendingUpgrade $true
+            Assert-ActiveVersion $newVersion
 
             Unmount-TestRepo
-            # Now clean install — should remove PendingUpgrade
             Install-GVFS $newInstaller @("/STAGEIFMOUNTED=false")
-            Assert-PendingUpgrade $false
+            Assert-ActiveVersion $newVersion
+            Assert-ServiceRunsFromVersion $newVersion
             Assert-ServiceRunning
+            Assert-NoFlatPayload
             Write-Host "PASS: Staging then clean install handled correctly"
-          }
-
-          "mount-safety-deferral" {
-            Write-Host "=== Scenario: Mount safety deferral ==="
-            # Install LKG, mount, staging install, restart service WITH mount
-            # running — upgrade should be deferred
-            Install-GVFS $lkgInstaller
-            Assert-ServiceRunning
-            $mountPid = Mount-TestRepo
-
-            Install-GVFS $newInstaller @("/STAGEIFMOUNTED=true")
-            Assert-MountAlive $mountPid
-            Assert-PendingUpgrade $true
-
-            # Restart service WITHOUT unmounting — upgrade should defer
-            Restart-Service
-            Assert-MountAlive $mountPid
-            Assert-PendingUpgrade $true
-            Write-Host "Upgrade correctly deferred while mount running"
-
-            # Now unmount and restart — should complete
-            Unmount-TestRepo
-            Restart-Service
-            Assert-PendingUpgrade $false
-            Write-Host "PASS: Mount safety deferral works correctly"
-          }
-
-          "unmount-all-triggers-upgrade" {
-            Write-Host "=== Scenario: unmount-all triggers staged upgrade ==="
-            # Install LKG, mount, staging upgrade with new installer (which
-            # replaces GVFS.Service.exe in-place with the new version that
-            # includes PendingUpgradeMonitor). Then unmount via --unmount-all.
-            # The new service monitors mount process exits and applies the
-            # upgrade automatically — no pipe message from gvfs.exe needed.
-            Install-GVFS $lkgInstaller
-            Assert-ServiceRunning
-            $mountPid = Mount-TestRepo
-
-            Install-GVFS $newInstaller @("/STAGEIFMOUNTED=true")
-            Assert-MountAlive $mountPid
-            Assert-PendingUpgrade $true
-
-            # Unmount via --unmount-all (uses LKG gvfs.exe — no new pipe msg)
-            & "$installDir\gvfs.exe" service --unmount-all 2>&1 | Write-Host
-            if ($LASTEXITCODE -ne 0) { throw "unmount-all failed" }
-
-            # The monitor's debounce timer fires 5s after the last mount
-            # process exits, then applies the upgrade. Wait for completion.
-            $deadline = (Get-Date).AddSeconds(30)
-            while ((Test-Path "$installDir\PendingUpgrade") -and (Get-Date) -lt $deadline) {
-              Start-Sleep -Seconds 2
-            }
-
-            Assert-PendingUpgrade $false
-            Write-Host "PASS: unmount-all triggers staged upgrade via process monitor"
           }
 
           default {
