@@ -175,7 +175,7 @@ namespace GVFS.Mount
                 };
 
                 string error;
-                using GitConfigOptionsMonitor<RetryConfig> retryOptions = RetryConfig.CreateOptionsMonitor(tracer, enlistment);
+                using GitConfigOptionsProvider optionsProvider = new GitConfigOptionsProvider(tracer, enlistment);
 
                 GitStatusCacheConfig gitStatusCacheConfig;
                 if (!GitStatusCacheConfig.TryLoadFromGitConfig(tracer, enlistment, out gitStatusCacheConfig, out error))
@@ -184,7 +184,7 @@ namespace GVFS.Mount
                     gitStatusCacheConfig = GitStatusCacheConfig.DefaultConfig;
                 }
 
-                InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, retryOptions, gitStatusCacheConfig, this.ShowDebugWindow);
+                InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, optionsProvider, gitStatusCacheConfig, this.ShowDebugWindow);
 
                 try
                 {

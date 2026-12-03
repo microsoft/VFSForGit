@@ -4,6 +4,7 @@ using GVFS.Tests.Should;
 using GVFS.FunctionalTests.Properties;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.Git;
+using Microsoft.Extensions.Options;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -27,29 +28,30 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 string local = Path.Combine(repo.WorkingDirectory, ".git", "config");
                 File.WriteAllText(global, "[include]\n\tpath = " + included.Replace('\\', '/') + "\n");
                 Enlistment enlistment = new ConfigEnlistment(repo.WorkingDirectory);
-                using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(tracer, enlistment, Timeout.InfiniteTimeSpan);
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(tracer, enlistment, Timeout.InfiniteTimeSpan);
+                IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
                 options.CurrentValue.MaxRetries.ShouldEqual(RetryConfig.DefaultMaxRetries);
 
                 File.WriteAllText(included, "[gvfs]\n\tmax-retries = 2\n\ttimeout-seconds = 3\n\tread-timeout-seconds = 0\n");
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.MaxRetries.ShouldEqual(2);
                 options.CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(3));
                 options.CurrentValue.ReadTimeout.ShouldEqual(Timeout.InfiniteTimeSpan);
 
                 File.AppendAllText(local, "[gvfs]\n\tmax-retries = 4\n");
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.MaxRetries.ShouldEqual(4);
                 RetryConfig valid = options.CurrentValue;
 
                 File.WriteAllText(local, "[gvfs\n");
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.ShouldBeSameAs(valid);
 
                 File.WriteAllText(local, string.Empty);
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.MaxRetries.ShouldEqual(2);
                 File.Delete(included);
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.MaxRetries.ShouldEqual(RetryConfig.DefaultMaxRetries);
                 options.CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(RetryConfig.DefaultTimeoutSeconds));
                 options.CurrentValue.ReadTimeout.ShouldEqual(TimeSpan.FromSeconds(RetryConfig.DefaultReadTimeoutSeconds));
@@ -68,15 +70,16 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 File.AppendAllText(
                     Path.Combine(repo.WorkingDirectory, ".git", "config"),
                     "[includeIf \"onbranch:main\"]\n\tpath = " + included.Replace('\\', '/') + "\n");
-                using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                     tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
                 options.CurrentValue.MaxRetries.ShouldEqual(12);
 
                 File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "HEAD"), "ref: refs/heads/other\n");
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.MaxRetries.ShouldEqual(RetryConfig.DefaultMaxRetries);
                 File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "HEAD"), "ref: refs/heads/main\n");
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.MaxRetries.ShouldEqual(12);
             });
         }
@@ -95,15 +98,16 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     Environment.SetEnvironmentVariable(variables[0], "1");
                     Environment.SetEnvironmentVariable(variables[1], "gvfs.max-retries");
                     Environment.SetEnvironmentVariable(variables[2], "3");
-                    using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(
+                    using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                         tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                    IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
                     options.CurrentValue.MaxRetries.ShouldEqual(3);
 
                     Environment.SetEnvironmentVariable(variables[2], "4");
-                    options.Refresh();
+                    provider.Refresh();
                     options.CurrentValue.MaxRetries.ShouldEqual(4);
                     Environment.SetEnvironmentVariable(variables[0], "0");
-                    options.Refresh();
+                    provider.Refresh();
                     options.CurrentValue.MaxRetries.ShouldEqual(2);
                 }
                 finally
@@ -124,16 +128,17 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 2\n");
                 using MockTracer tracer = new MockTracer();
                 Enlistment enlistment = new ConfigEnlistment(repo.WorkingDirectory);
-                using GitConfigOptionsMonitor<RetryConfig> options =
-                    RetryConfig.CreateOptionsMonitor(tracer, enlistment, Timeout.InfiniteTimeSpan);
+                using GitConfigOptionsProvider provider =
+                    new GitConfigOptionsProvider(tracer, enlistment, Timeout.InfiniteTimeSpan);
+                IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
                 RetryConfig initial = options.CurrentValue;
                 File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "config"),
                     "[includeIf \"onbranch:main\"]\n\tpath = missing.gitconfig\n" +
                     "[gvfs]\n\tmax-retries = \"" + new string(' ', 70_000) + "3\"\n");
 
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.ShouldBeSameAs(initial);
-                options.LastFailure.ShouldContain("read limit");
+                provider.LastFailure.ShouldContain("read limit");
             });
         }
 
@@ -149,11 +154,12 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 try
                 {
                     Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", null);
-                    using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(
+                    using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                         tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                    IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
                     File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "config"),
                         "[gvfs]\n\tmax-retries = 5\n\ttimeout-seconds = 6\n\tread-timeout-seconds = 0\n");
-                    options.Refresh();
+                    provider.Refresh();
                     options.CurrentValue.MaxRetries.ShouldEqual(5);
                     options.CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(6));
                     options.CurrentValue.ReadTimeout.ShouldEqual(Timeout.InfiniteTimeSpan);
@@ -188,12 +194,13 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 File.WriteAllText(Path.Combine(admin, "HEAD"), "ref: refs/heads/main\n");
                 string worktreeConfig = Path.Combine(admin, "config.worktree");
                 File.WriteAllText(worktreeConfig, "[gvfs]\n\tmax-retries = 3\n");
-                using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                     tracer, new ConfigEnlistment(root), Timeout.InfiniteTimeSpan);
+                IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
                 options.CurrentValue.MaxRetries.ShouldEqual(3);
 
                 File.WriteAllText(worktreeConfig, "[gvfs]\n\tmax-retries = 4\n");
-                options.Refresh();
+                provider.Refresh();
                 options.CurrentValue.MaxRetries.ShouldEqual(4);
             });
         }

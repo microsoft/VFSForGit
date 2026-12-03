@@ -152,7 +152,7 @@ namespace GVFS.UnitTests.Http
         {
             using MockTracer tracer = new MockTracer();
             RetryConfig candidate = new RetryConfig(0, TimeSpan.FromSeconds(10));
-            using GitConfigOptionsMonitor<RetryConfig> options = CreateOptionsMonitor(tracer, candidate, () => candidate);
+            using MockGitConfigOptionsMonitor options = CreateOptionsMonitor(tracer, candidate, () => candidate);
             using TestHttpRequestor requestor = new TestHttpRequestor(
                 tracer,
                 new MockGVFSEnlistment(),
@@ -184,7 +184,7 @@ namespace GVFS.UnitTests.Http
         {
             using MockTracer tracer = new MockTracer();
             RetryConfig candidate = new RetryConfig(0) { ReadTimeout = TimeSpan.FromMilliseconds(20) };
-            using GitConfigOptionsMonitor<RetryConfig> options = CreateOptionsMonitor(tracer, candidate, () => candidate);
+            using MockGitConfigOptionsMonitor options = CreateOptionsMonitor(tracer, candidate, () => candidate);
             using TestHttpRequestor requestor = new TestHttpRequestor(
                 tracer,
                 new MockGVFSEnlistment(),
@@ -262,7 +262,7 @@ namespace GVFS.UnitTests.Http
         {
             using MockTracer tracer = new MockTracer();
             RetryConfig candidate = new RetryConfig(1, TimeSpan.FromSeconds(10)) { ReadTimeout = TimeSpan.FromSeconds(10) };
-            using GitConfigOptionsMonitor<RetryConfig> options = CreateOptionsMonitor(tracer, candidate, () => candidate);
+            using MockGitConfigOptionsMonitor options = CreateOptionsMonitor(tracer, candidate, () => candidate);
             int sends = 0;
             using ConfigHttpRequestor requestor = new ConfigHttpRequestor(
                 tracer, new MockGVFSEnlistment(), options,
@@ -285,12 +285,12 @@ namespace GVFS.UnitTests.Http
             status.ShouldEqual(HttpStatusCode.RequestTimeout);
         }
 
-        private static GitConfigOptionsMonitor<RetryConfig> CreateOptionsMonitor(
+        private static MockGitConfigOptionsMonitor CreateOptionsMonitor(
             MockTracer tracer,
             RetryConfig initial,
             Func<RetryConfig> read)
         {
-            return new GitConfigOptionsMonitor<RetryConfig>(
+            return new MockGitConfigOptionsMonitor(
                 tracer,
                 initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>

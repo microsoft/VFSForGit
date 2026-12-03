@@ -2,10 +2,8 @@
 using GVFS.Common.Tracing;
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
-using System.Threading;
 
 namespace GVFS.Common
 {
@@ -30,7 +28,6 @@ namespace GVFS.Common
         private static readonly IntSetting ReadTimeoutSetting =
             new IntSetting(GVFSConstants.GitConfig.ReadTimeoutSecondsConfig, DefaultReadTimeoutSeconds, 0, MaxTimeoutSeconds);
         private static readonly string[] ConfigNames = { MaxRetriesSetting.Name, TimeoutSetting.Name, ReadTimeoutSetting.Name };
-        private const string ConfigPattern = @"^gvfs\.(max-retries|timeout-seconds|read-timeout-seconds)$";
 
         internal delegate bool ConfigStringReader(string name, out string value, out string error);
 
@@ -154,82 +151,30 @@ namespace GVFS.Common
 
         }
 
-        public static GitConfigOptionsMonitor<RetryConfig> CreateOptionsMonitor(ITracer tracer, Enlistment enlistment)
+        internal static GitConfigOptionsMonitor<RetryConfig> CreateOptionsRegistration(ITracer tracer)
         {
-            return CreateOptionsMonitor(tracer, enlistment, TimeSpan.FromSeconds(10));
-        }
-
-        internal static GitConfigOptionsMonitor<RetryConfig> CreateOptionsMonitor(
-            ITracer tracer,
-            Enlistment enlistment,
-            TimeSpan refreshInterval)
-        {
-            RetryConfig initialValue = LoadFromGitConfig(tracer, enlistment);
-            string lastFallbackError = null;
             return new GitConfigOptionsMonitor<RetryConfig>(
-                tracer,
-                initialValue,
-                (CancellationToken cancellation, out RetryConfig options, out string error) =>
+                ConfigNames,
+                new RetryConfig(),
+                (snapshot, error) =>
                 {
-                    options = null;
-                    error = null;
-                    Dictionary<string, string> values;
-                    if (!LibGit2Repo.EnvironmentChangesGitConfig())
+                    return LoadFromGitConfig(tracer, (string name, out string value, out string readError) =>
                     {
-                        string root = enlistment.WorkingDirectoryBackingRoot;
-                        if (LibGit2Repo.TryGetConfigStrings(
-                            NullTracer.Instance, Directory.Exists(root) ? root : null, ConfigNames, out values, out error))
+                        if (snapshot == null)
                         {
-                            lastFallbackError = null;
-                            return TryLoadValues(values, out options, out error);
-                        }
-
-                        if (GitConfigReadRetry.IsTransientFileAccessError(error))
-                        {
+                            value = null;
+                            readError = error;
                             return false;
                         }
 
-                        string fallbackError = error != null && error.Length > 2048 ? error.Substring(0, 2048) : error;
-                        if (!string.Equals(lastFallbackError, fallbackError, StringComparison.Ordinal))
-                        {
-                            lastFallbackError = fallbackError;
-                            TraceGitFallback(tracer, nameof(RetryConfig), fallbackError);
-                        }
-                    }
-
-                    if (!enlistment.CreateGitProcess(NullTracer.Instance).TryGetConfigEntries(
-                        ConfigPattern, cancellation, out Dictionary<string, List<string>> entries, out error))
-                    {
-                        return false;
-                    }
-
-                    values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (KeyValuePair<string, List<string>> entry in entries)
-                    {
-                        values.Add(entry.Key, entry.Value[entry.Value.Count - 1]);
-                    }
-
-                    return TryLoadValues(values, out options, out error);
+                        return snapshot.ReadString(name, out value, out readError);
+                    });
                 },
+                (GitConfigSnapshot snapshot, out RetryConfig options, out string error) =>
+                    TryLoadFromGitConfig(snapshot.ReadString, out options, out error),
                 (left, right) => left.MaxRetries == right.MaxRetries &&
                     left.Timeout == right.Timeout && left.ReadTimeout == right.ReadTimeout,
-                refreshInterval,
-                TimeSpan.FromSeconds(5),
-                TimeSpan.FromSeconds(2),
                 value => TraceLoaded(tracer, value));
-        }
-
-        private static bool TryLoadValues(Dictionary<string, string> values, out RetryConfig config, out string error)
-        {
-            return TryLoadFromGitConfig(
-                (string name, out string value, out string readError) =>
-                {
-                    values.TryGetValue(name, out value);
-                    readError = null;
-                    return true;
-                },
-                out config,
-                out error);
         }
 
         internal static bool TryLoadFromGitConfig(ConfigStringReader readConfig, out RetryConfig config, out string error)
@@ -312,7 +257,7 @@ namespace GVFS.Common
             return false;
         }
 
-        private static void TraceGitFallback(ITracer tracer, string name, string error)
+        internal static void TraceGitFallback(ITracer tracer, string name, string error)
         {
             tracer?.RelatedEvent(10322,
                 EventLevel.Informational,
