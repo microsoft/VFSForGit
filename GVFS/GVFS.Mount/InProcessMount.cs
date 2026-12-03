@@ -11,6 +11,7 @@ using GVFS.PlatformLoader;
 using GVFS.Virtualization;
 using GVFS.Virtualization.FileSystem;
 using GVFS.Virtualization.Projection;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -58,7 +59,7 @@ namespace GVFS.Mount
         private GitMaintenanceScheduler maintenanceScheduler;
 
         private CacheServerInfo cacheServer;
-        private RetryConfig retryConfig;
+        private readonly IOptionsMonitor<RetryConfig> retryOptions;
         private GitStatusCacheConfig gitStatusCacheConfig;
 
         private GVFSContext context;
@@ -87,12 +88,12 @@ namespace GVFS.Mount
         // a folder dehydrate request
         private volatile bool resetForDehydrateInProgress;
 
-        internal InProcessMount(ITracer tracer, MountProcessResources mountResources, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, RetryConfig retryConfig, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
+        internal InProcessMount(ITracer tracer, MountProcessResources mountResources, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, IOptionsMonitor<RetryConfig> retryOptions, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
         {
             this.tracer = tracer;
             this.mountId = mountId;
             this.primaryEnlistmentId = primaryEnlistmentId;
-            this.retryConfig = retryConfig;
+            this.retryOptions = retryOptions;
             this.gitStatusCacheConfig = gitStatusCacheConfig;
             this.cacheServer = cacheServer;
             this.enlistment = enlistment;
@@ -191,7 +192,7 @@ namespace GVFS.Mount
                 bool isAuthFailure;
 
                 if (!this.enlistment.Authentication.TryInitializeAndQueryGVFSConfig(
-                    this.tracer, this.enlistment, this.retryConfig,
+                    this.tracer, this.enlistment, this.retryOptions.CurrentValue,
                     out config, out authConfigError, out isAuthFailure,
                     credentialTimeoutMs: useBackgroundAuth ? GitAuthentication.BackgroundCredentialTimeoutMs : GitAuthentication.DefaultCredentialTimeoutMs))
                 {
@@ -1490,7 +1491,7 @@ namespace GVFS.Mount
                 // Create a fresh GitObjectsHttpRequestor using the mount's warm auth.
                 // BlobPrefetcher constructs its own PrefetchGitObjects internally.
                 using (GitObjectsHttpRequestor objectRequestor = new GitObjectsHttpRequestor(
-                    this.tracer, this.enlistment, this.cacheServer, this.retryConfig))
+                    this.tracer, this.enlistment, this.cacheServer, this.retryOptions))
                 {
                     // Open LastBlobPrefetch.dat so BlobPrefetcher can update noop state
                     string lastPrefetchPath = Path.Combine(this.enlistment.DotGVFSRoot, "LastBlobPrefetch.dat");
@@ -1650,7 +1651,7 @@ namespace GVFS.Mount
         {
             string error;
 
-            GitObjectsHttpRequestor objectRequestor = new GitObjectsHttpRequestor(this.context.Tracer, this.context.Enlistment, cache, this.retryConfig);
+            GitObjectsHttpRequestor objectRequestor = new GitObjectsHttpRequestor(this.context.Tracer, this.context.Enlistment, cache, this.retryOptions);
             this.gitObjects = new GVFSGitObjects(this.context, objectRequestor);
             FileSystemVirtualizer virtualizer = this.CreateOrReportAndExit(() => GVFSPlatformLoader.CreateFileSystemVirtualizer(this.context, this.gitObjects), "Failed to create src folder virtualizer");
 
@@ -1800,7 +1801,7 @@ namespace GVFS.Mount
             ServerGVFSConfig serverGVFSConfig = null;
             string errorMessage = null;
 
-            using (ConfigHttpRequestor configRequestor = new ConfigHttpRequestor(this.tracer, this.enlistment, this.retryConfig))
+            using (ConfigHttpRequestor configRequestor = new ConfigHttpRequestor(this.tracer, this.enlistment, this.retryOptions))
             {
                 const bool LogErrors = true;
                 if (!configRequestor.TryQueryGVFSConfig(LogErrors, out serverGVFSConfig, out _, out errorMessage))
@@ -1959,7 +1960,7 @@ namespace GVFS.Mount
 
                 if (serverGVFSConfig == null)
                 {
-                    using (ConfigHttpRequestor configRequestor = new ConfigHttpRequestor(this.tracer, this.enlistment, this.retryConfig))
+                    using (ConfigHttpRequestor configRequestor = new ConfigHttpRequestor(this.tracer, this.enlistment, this.retryOptions))
                     {
                         string configError;
                         if (!configRequestor.TryQueryGVFSConfig(true, out serverGVFSConfig, out _, out configError))

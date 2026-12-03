@@ -646,6 +646,28 @@ namespace GVFS.Common.Git
             return new ConfigResult(result, settingName);
         }
 
+        public ConfigResult GetFromConfig(string settingName, CancellationToken cancellation)
+        {
+            Result result = GitProcessConfigReader.ReadRaw(
+                settingName,
+                () => this.GetGitProcess(
+                    "config " + settingName,
+                    Environment.SystemDirectory,
+                    Directory.Exists(this.workingDirectoryRoot) ? this.gitDirPath : null,
+                    useReadObjectHook: false,
+                    gitObjectsDirectory: null,
+                    usePreCommandHook: false),
+                string.Empty,
+                cancellation,
+                this.tracer);
+            if (result.OutputTruncated || result.ErrorsTruncated)
+            {
+                result = new Result(string.Empty, "Git configuration output exceeded the read limit.", Result.GenericFailureCode);
+            }
+
+            return new ConfigResult(result, settingName);
+        }
+
         /// <summary>
         /// Reads a boolean config value. <paramref name="value"/> is null when the key is unset.
         /// Matches <see cref="LibGit2Repo.TryReadConfigBoolWithGit"/>.

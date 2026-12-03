@@ -385,6 +385,7 @@ namespace GVFS.UnitTests.Git
             public long RequestId { get; private set; }
 
             protected override GitEndPointResponseData SendProtocolRequest(
+                RetryConfig retryConfig,
                 long requestId, Uri requestUri, HttpMethod httpMethod, string requestContent,
                 CancellationToken cancellationToken, MediaTypeWithQualityHeaderValue acceptType = null)
             {

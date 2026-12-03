@@ -7,6 +7,7 @@ using GVFS.UnitTests.Mock.Git;
 using NUnit.Framework;
 using System;
 using System.IO;
+using System.Threading;
 using IsolatedTestProcess = GVFS.FunctionalTests.Tools.IsolatedTestProcess;
 
 namespace GVFS.FunctionalTests.Tests.LocalComponents
@@ -14,6 +15,107 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
     [TestFixture]
     public class RetryConfigTests
     {
+        [TestCase]
+        public void LiveOptionsObserveIncludesPrecedenceRemovalAndRecovery()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(string.Empty);
+                using MockTracer tracer = new MockTracer();
+                string global = Path.Combine(Environment.GetEnvironmentVariable("HOME"), ".gitconfig");
+                string included = Path.Combine(repo.WorkingDirectory, "included.gitconfig");
+                string local = Path.Combine(repo.WorkingDirectory, ".git", "config");
+                File.WriteAllText(global, "[include]\n\tpath = " + included.Replace('\\', '/') + "\n");
+                Enlistment enlistment = new ConfigEnlistment(repo.WorkingDirectory);
+                using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(tracer, enlistment);
+                options.CurrentValue.MaxRetries.ShouldEqual(RetryConfig.DefaultMaxRetries);
+
+                File.WriteAllText(included, "[gvfs]\n\tmax-retries = 2\n\ttimeout-seconds = 3\n\tread-timeout-seconds = 0\n");
+                options.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(2);
+                options.CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(3));
+                options.CurrentValue.ReadTimeout.ShouldEqual(Timeout.InfiniteTimeSpan);
+
+                File.AppendAllText(local, "[gvfs]\n\tmax-retries = 4\n");
+                options.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(4);
+                RetryConfig valid = options.CurrentValue;
+
+                File.WriteAllText(local, "[gvfs\n");
+                options.Refresh();
+                options.CurrentValue.ShouldBeSameAs(valid);
+
+                File.WriteAllText(local, string.Empty);
+                options.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(2);
+                File.Delete(included);
+                options.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(RetryConfig.DefaultMaxRetries);
+                options.CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(RetryConfig.DefaultTimeoutSeconds));
+                options.CurrentValue.ReadTimeout.ShouldEqual(TimeSpan.FromSeconds(RetryConfig.DefaultReadTimeoutSeconds));
+            });
+        }
+
+        [TestCase]
+        public void LiveOptionsReevaluateBranchDependentIncludes()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(string.Empty);
+                using MockTracer tracer = new MockTracer();
+                string included = Path.Combine(repo.WorkingDirectory, "branch.gitconfig");
+                File.WriteAllText(included, "[gvfs]\n\tmax-retries = 12\n");
+                File.AppendAllText(
+                    Path.Combine(repo.WorkingDirectory, ".git", "config"),
+                    "[includeIf \"onbranch:main\"]\n\tpath = " + included.Replace('\\', '/') + "\n");
+                using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(
+                    tracer, new ConfigEnlistment(repo.WorkingDirectory));
+                options.CurrentValue.MaxRetries.ShouldEqual(12);
+
+                File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "HEAD"), "ref: refs/heads/other\n");
+                options.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(RetryConfig.DefaultMaxRetries);
+                File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "HEAD"), "ref: refs/heads/main\n");
+                options.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(12);
+            });
+        }
+
+        [TestCase]
+        public void LiveOptionsRespectEnvironmentConfigurationThroughTheBoundedGitReader()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 2\n");
+                using MockTracer tracer = new MockTracer();
+                string[] variables = { "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0" };
+                string[] originals = Array.ConvertAll(variables, Environment.GetEnvironmentVariable);
+                try
+                {
+                    Environment.SetEnvironmentVariable(variables[0], "1");
+                    Environment.SetEnvironmentVariable(variables[1], "gvfs.max-retries");
+                    Environment.SetEnvironmentVariable(variables[2], "3");
+                    using GitConfigOptionsMonitor<RetryConfig> options = RetryConfig.CreateOptionsMonitor(
+                        tracer, new ConfigEnlistment(repo.WorkingDirectory));
+                    options.CurrentValue.MaxRetries.ShouldEqual(3);
+
+                    Environment.SetEnvironmentVariable(variables[2], "4");
+                    options.Refresh();
+                    options.CurrentValue.MaxRetries.ShouldEqual(4);
+                    Environment.SetEnvironmentVariable(variables[0], "0");
+                    options.Refresh();
+                    options.CurrentValue.MaxRetries.ShouldEqual(2);
+                }
+                finally
+                {
+                    for (int i = 0; i < variables.Length; ++i)
+                    {
+                        Environment.SetEnvironmentVariable(variables[i], originals[i]);
+                    }
+                }
+            });
+        }
+
         [TestCase]
         public void UserConfigThatGitDoesNotReadIsReadWithGit()
         {
@@ -154,6 +256,21 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     tracer.RelatedWarningEvents.Count.ShouldEqual(0);
                 }
             });
+        }
+
+        private sealed class ConfigEnlistment : Enlistment
+        {
+            public ConfigEnlistment(string root)
+                : base(root, root, root, "https://example.com/repo", Settings.Default.PathToGit, false, authentication: null)
+            {
+                this.GitObjectsRoot = Path.Combine(root, ".git", "objects");
+                this.LocalObjectsRoot = this.GitObjectsRoot;
+                this.GitPackRoot = Path.Combine(this.GitObjectsRoot, "pack");
+            }
+
+            public override string GitObjectsRoot { get; protected set; }
+            public override string LocalObjectsRoot { get; protected set; }
+            public override string GitPackRoot { get; protected set; }
         }
     }
 }
