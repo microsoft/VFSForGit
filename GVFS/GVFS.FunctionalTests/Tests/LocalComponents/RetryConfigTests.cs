@@ -18,9 +18,11 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
     [TestFixture]
     public class RetryConfigTests
     {
-        [TestCase(false)]
-        [TestCase(true)]
-        public void LiveOptionsRetainRepositoryValuesWhenTheBackingRootIsUnavailable(bool useGit)
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(false, true)]
+        [TestCase(true, true)]
+        public void LiveOptionsRetainRepositoryValuesWhenRepositoryPathsAreUnavailable(bool useGit, bool metadataOnly)
         {
             IsolatedTestProcess.Run(() =>
             {
@@ -34,17 +36,18 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
                 options.CurrentValue.MaxRetries.ShouldEqual(2);
                 RetryConfig accepted = options.CurrentValue;
-                string unavailable = repo.WorkingDirectory + ".unavailable";
-                Directory.Move(repo.WorkingDirectory, unavailable);
+                string path = metadataOnly ? Path.Combine(repo.WorkingDirectory, ".git") : repo.WorkingDirectory;
+                string unavailable = path + ".unavailable";
+                Directory.Move(path, unavailable);
                 try
                 {
                     provider.Refresh();
                     options.CurrentValue.ShouldBeSameAs(accepted);
-                    provider.LastFailure.ShouldContain("backing directory is unavailable");
+                    provider.LastFailure.ShouldContain(metadataOnly ? "metadata path is unavailable" : "backing directory is unavailable");
                 }
                 finally
                 {
-                    Directory.Move(unavailable, repo.WorkingDirectory);
+                    Directory.Move(unavailable, path);
                 }
 
                 File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "config"),
