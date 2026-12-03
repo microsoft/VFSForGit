@@ -4,6 +4,7 @@ using System;
 using System.Collections;
 using System.ComponentModel;
 using System.IO;
+using System.Threading;
 
 namespace GVFS.Common
 {
@@ -67,13 +68,18 @@ namespace GVFS.Common
         /// Reads the settings in process with libgit2, and with git.exe when libgit2 cannot give
         /// the value that git.exe would give.
         /// </summary>
-        internal static ConfigStringReader CreateConfigReader(ITracer tracer, Enlistment enlistment, IDictionary environment)
+        internal static ConfigStringReader CreateConfigReader(
+            ITracer tracer,
+            Enlistment enlistment,
+            IDictionary environment,
+            CancellationToken cancellation = default)
         {
             GitProcess git = null;
             ConfigStringReader readWithGit = (string name, out string value, out string error) =>
             {
                 git = git ?? enlistment.CreateGitProcess(tracer);
-                return git.GetFromConfig(name).TryParseAsString(out value, out error);
+                return (cancellation.CanBeCanceled ? git.GetFromConfig(name, cancellation) : git.GetFromConfig(name))
+                    .TryParseAsString(out value, out error);
             };
 
             return LibGit2Repo.EnvironmentChangesGitConfig(environment)
@@ -156,28 +162,51 @@ namespace GVFS.Common
             return retryConfig;
         }
 
+        public static GitConfigOptionsMonitor<RetryConfig> CreateOptionsMonitor(ITracer tracer, Enlistment enlistment)
+        {
+            RetryConfig initialValue = LoadFromGitConfig(tracer, enlistment);
+            return new GitConfigOptionsMonitor<RetryConfig>(
+                tracer,
+                initialValue,
+                (CancellationToken cancellation, out RetryConfig options, out string error) =>
+                    TryLoadFromGitConfig(
+                        CreateConfigReader(tracer, enlistment, Environment.GetEnvironmentVariables(), cancellation),
+                        out options,
+                        out error),
+                (left, right) => left.MaxRetries == right.MaxRetries &&
+                    left.Timeout == right.Timeout && left.ReadTimeout == right.ReadTimeout,
+                TimeSpan.FromSeconds(10));
+        }
+
+        internal static bool TryLoadFromGitConfig(ConfigStringReader readConfig, out RetryConfig config, out string error)
+        {
+            config = null;
+            if (!TryLoadInt(readConfig, GVFSConstants.GitConfig.MaxRetriesConfig, DefaultMaxRetries, 0, MaxConfiguredRetries,
+                    out int maxRetries, out error, out _) ||
+                !TryLoadInt(readConfig, GVFSConstants.GitConfig.TimeoutSecondsConfig, DefaultTimeoutSeconds, 1, MaxTimeoutSeconds,
+                    out int timeoutSeconds, out error, out _) ||
+                !TryLoadInt(readConfig, GVFSConstants.GitConfig.ReadTimeoutSecondsConfig, DefaultReadTimeoutSeconds, 0, MaxTimeoutSeconds,
+                    out int readTimeoutSeconds, out error, out _))
+            {
+                return false;
+            }
+
+            config = new RetryConfig(maxRetries, TimeSpan.FromSeconds(timeoutSeconds))
+            {
+                ReadTimeout = readTimeoutSeconds == 0
+                    ? System.Threading.Timeout.InfiniteTimeSpan
+                    : TimeSpan.FromSeconds(readTimeoutSeconds),
+            };
+            return true;
+        }
+
         private static int LoadIntOrDefault(
             ITracer tracer, ConfigStringReader readConfig, string configName, int defaultValue, int minValue, int maxValue)
         {
-            string error;
-            Exception readException = null;
-            try
+            if (TryLoadInt(readConfig, configName, defaultValue, minValue, maxValue,
+                out int value, out string error, out Exception readException))
             {
-                if (readConfig(configName, out string valueString, out error) &&
-                    GitConfigHelper.TryParseIntSetting(configName, valueString, defaultValue, minValue, out int value, out error))
-                {
-                    if (value <= maxValue)
-                    {
-                        return value;
-                    }
-
-                    error = $"Invalid value {value} for setting {configName}, value must be between {minValue} and {maxValue}";
-                }
-            }
-            catch (Exception e) when (e is IOException || e is Win32Exception)
-            {
-                readException = e;
-                error = e.Message;
+                return value;
             }
 
             EventMetadata metadata = new EventMetadata
@@ -194,6 +223,40 @@ namespace GVFS.Common
 
             tracer?.RelatedWarning(10324, metadata, "The retry setting is invalid or unavailable. VFS for Git uses the default value.", Keywords.Telemetry);
             return defaultValue;
+        }
+
+        private static bool TryLoadInt(
+            ConfigStringReader readConfig,
+            string configName,
+            int defaultValue,
+            int minValue,
+            int maxValue,
+            out int value,
+            out string error,
+            out Exception readException)
+        {
+            value = defaultValue;
+            readException = null;
+            try
+            {
+                if (readConfig(configName, out string valueString, out error) &&
+                    GitConfigHelper.TryParseIntSetting(configName, valueString, defaultValue, minValue, out value, out error))
+                {
+                    if (value <= maxValue)
+                    {
+                        return true;
+                    }
+
+                    error = $"Invalid value {value} for setting {configName}, value must be between {minValue} and {maxValue}";
+                }
+            }
+            catch (Exception e) when (e is IOException || e is Win32Exception)
+            {
+                readException = e;
+                error = e.ToString();
+            }
+
+            return false;
         }
     }
 }

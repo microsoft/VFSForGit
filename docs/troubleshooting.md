@@ -104,16 +104,18 @@ git config --global gvfs.read-timeout-seconds 120
 ```
 
 Do not use this setting to limit the total download time.
-If the enlistment is mounted, remount it after a configuration change.
+Mounted enlistments refresh all three retry values every 10 seconds.
+New HTTP retry sequences use the refreshed values.
+Active retry sequences and response bodies retain their original values.
+No remount is necessary.
 New clone, cache-server, repair-authentication, and FastFetch operations load the
-settings during initialization. Non-offloaded prefetch also loads them in its CLI process.
-If prefetch offload is enabled, prefetch uses the mount's startup configuration
-and mount log. Remount the enlistment to change that configuration.
-All request initialization paths load the complete retry configuration.
-If a retry setting is invalid or unreadable, VFS for Git logs a warning and
-uses the default for that setting. Other valid retry settings remain active.
-Running mounts retain the configuration that they loaded at startup.
-Later retry-setting errors do not stop an existing mount.
+configuration during initialization. Non-offloaded prefetch also loads it in its CLI process.
+If prefetch offload is enabled, prefetch uses the mount's current configuration and mount log.
+At startup, invalid or unreadable values use their individual defaults and produce warnings.
+After startup, an invalid or unreadable value prevents publication of the entire replacement policy.
+The mount retains its last valid policy and reports each repeated reload error once until the configuration recovers.
+The underlying readers can also report transient access failures.
+If you delete a key, the next refresh uses a lower-precedence value or its default.
 Commands retain their explicit retry and header-timeout overrides.
 
 | Setting | Default | Configured values |

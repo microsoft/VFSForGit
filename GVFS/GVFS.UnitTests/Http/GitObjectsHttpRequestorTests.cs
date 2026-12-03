@@ -4,6 +4,7 @@ using GVFS.Common.Http;
 using GVFS.Common.Tracing;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Mock.Common;
+using Microsoft.Extensions.Options;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
@@ -71,6 +72,65 @@ namespace GVFS.UnitTests.Http
                 Assert.That(tracer.RelatedEventNames.Contains("RetryCircuitBreakerState"), Is.EqualTo(logErrors));
                 Assert.That(tracer.RelatedErrorEvents.Count > 0, Is.EqualTo(logErrors));
             }
+        }
+
+        [TestCase("objects")]
+        [TestCase("sizes")]
+        [TestCase("refs")]
+        public void RetrySequencesCaptureOnePolicyAndLaterOperationsUseTheNewPolicy(string operation)
+        {
+            using MockTracer tracer = new MockTracer();
+            RetryConfig initial = new RetryConfig(1);
+            RetryConfig candidate = initial;
+            using GitConfigOptionsMonitor<RetryConfig> options = new GitConfigOptionsMonitor<RetryConfig>(
+                tracer,
+                initial,
+                (CancellationToken cancellation, out RetryConfig value, out string error) =>
+                {
+                    value = candidate;
+                    error = null;
+                    return true;
+                },
+                (left, right) => left.MaxRetries == right.MaxRetries &&
+                    left.Timeout == right.Timeout && left.ReadTimeout == right.ReadTimeout,
+                Timeout.InfiniteTimeSpan);
+            using TestGitObjectsHttpRequestor requestor = new TestGitObjectsHttpRequestor(
+                tracer, new MockGVFSEnlistment(), new CacheServerInfo(GlobalCacheServerUrl, "global"), options);
+            requestor.OnSend = () =>
+            {
+                candidate = new RetryConfig(0, TimeSpan.FromSeconds(2)) { ReadTimeout = TimeSpan.FromSeconds(3) };
+                options.Refresh();
+            };
+            for (int i = 0; i < 3; ++i)
+            {
+                requestor.EnqueueResponse(HttpStatusCode.ServiceUnavailable, shouldRetry: true);
+            }
+
+            void Invoke()
+            {
+                switch (operation)
+                {
+                    case "objects":
+                        requestor.TryDownloadLooseObject("0123456789abcdef", true, CancellationToken.None, "test", SuccessfulRequest);
+                        break;
+                    case "sizes":
+                        requestor.QueryForFileSizes(new[] { "0123456789abcdef" }, CancellationToken.None);
+                        break;
+                    case "refs":
+                        requestor.QueryInfoRefs("main");
+                        break;
+                }
+            }
+
+            Invoke();
+            requestor.RequestUris.Count.ShouldEqual(2);
+            requestor.RequestPolicies[0].ShouldBeSameAs(initial);
+            requestor.RequestPolicies[1].ShouldBeSameAs(initial);
+            Invoke();
+            requestor.RequestUris.Count.ShouldEqual(3);
+            requestor.RequestPolicies[2].MaxRetries.ShouldEqual(0);
+            requestor.RequestPolicies[2].Timeout.ShouldEqual(TimeSpan.FromSeconds(2));
+            requestor.RequestPolicies[2].ReadTimeout.ShouldEqual(TimeSpan.FromSeconds(3));
         }
 
         [TestCase]
@@ -469,8 +529,21 @@ namespace GVFS.UnitTests.Http
                 this.RequestUris = new List<Uri>();
             }
 
+            public TestGitObjectsHttpRequestor(
+                MockTracer tracer,
+                Enlistment enlistment,
+                CacheServerInfo cacheServer,
+                IOptionsMonitor<RetryConfig> retryOptions)
+                : base(tracer, enlistment, cacheServer, retryOptions)
+            {
+                this.TestTracer = tracer;
+                this.RequestUris = new List<Uri>();
+            }
+
             public MockTracer TestTracer { get; }
             public List<Uri> RequestUris { get; }
+            public List<RetryConfig> RequestPolicies { get; } = new List<RetryConfig>();
+            public Action OnSend { get; set; }
 
             public void EnqueueResponse(HttpStatusCode statusCode, string body = "", bool shouldRetry = false)
             {
@@ -488,6 +561,7 @@ namespace GVFS.UnitTests.Http
             }
 
             protected override GitEndPointResponseData SendProtocolRequest(
+                RetryConfig retryConfig,
                 long requestId,
                 Uri requestUri,
                 HttpMethod httpMethod,
@@ -496,6 +570,8 @@ namespace GVFS.UnitTests.Http
                 MediaTypeWithQualityHeaderValue acceptType = null)
             {
                 this.RequestUris.Add(requestUri);
+                this.RequestPolicies.Add(retryConfig);
+                this.OnSend?.Invoke();
                 object nextResponse = this.responses.Dequeue();
                 if (nextResponse is Exception exception)
                 {
@@ -507,7 +583,7 @@ namespace GVFS.UnitTests.Http
                     return new GitEndPointResponseData(
                         HttpStatusCode.OK,
                         "application/json",
-                        new HttpResponseStream(stream, this.RetryConfig.ReadTimeout, cancellationToken, this.TestTracer),
+                        new HttpResponseStream(stream, retryConfig.ReadTimeout, cancellationToken, this.TestTracer),
                         message: null,
                         onResponseDisposed: null);
                 }
