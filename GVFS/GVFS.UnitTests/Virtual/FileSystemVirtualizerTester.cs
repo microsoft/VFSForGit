@@ -21,7 +21,7 @@ namespace GVFS.UnitTests.Virtual
         {
         }
 
-        public FileSystemVirtualizerTester(CommonRepoSetup repo, string[] projectedFiles)
+        public FileSystemVirtualizerTester(CommonRepoSetup repo, string[] projectedFiles, string[] blockedProcessNamesSnapshot = null)
         {
             this.Repo = repo;
             this.MockPlaceholderDb = new Mock<IPlaceholderCollection>(MockBehavior.Strict);
@@ -39,7 +39,8 @@ namespace GVFS.UnitTests.Virtual
                 this.BackgroundTaskRunner,
                 this.Virtualizer,
                 this.MockPlaceholderDb.Object,
-                this.MockSparseDb.Object);
+                this.MockSparseDb.Object,
+                blockedProcessNamesSnapshot);
 
             this.FileSystemCallbacks.TryStart(out string error).ShouldEqual(true);
         }

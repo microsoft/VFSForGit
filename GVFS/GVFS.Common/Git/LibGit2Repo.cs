@@ -392,13 +392,7 @@ namespace GVFS.Common.Git
             {
                 if (rejectIncludesLibGit2Ignores)
                 {
-                    ThrowIfUserConfigFilesDifferFromGit();
-
-                    string include = FindIncludeLibGit2EvaluatesDifferently(snapshotHandle);
-                    if (include != null)
-                    {
-                        throw new LibGit2Exception($"Config has an include that libgit2 does not evaluate like git: {include}");
-                    }
+                    ThrowIfConfigDiffersFromGit(snapshotHandle);
                 }
 
                 // git_config_get_string yields a borrowed pointer owned by the (snapshot)
@@ -421,6 +415,16 @@ namespace GVFS.Common.Git
             finally
             {
                 Native.Config.Free(snapshotHandle);
+            }
+        }
+
+        private static void ThrowIfConfigDiffersFromGit(IntPtr snapshotHandle)
+        {
+            ThrowIfUserConfigFilesDifferFromGit();
+            string include = FindIncludeLibGit2EvaluatesDifferently(snapshotHandle);
+            if (include != null)
+            {
+                throw new LibGit2Exception($"Config has an include that libgit2 does not evaluate like git: {include}");
             }
         }
 
@@ -689,6 +693,53 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
+        /// Reads all values in configuration order, from lower to higher priority.
+        /// An unset key returns an empty array. Rejects includes or home layouts that differ from Git.
+        /// Callers must also check <see cref="EnvironmentChangesGitConfig()"/>.
+        /// </summary>
+        public virtual string[] GetConfigValues(string key)
+        {
+            ArgumentNullException.ThrowIfNull(key);
+            return GitConfigReadRetry.InvokeCatching(
+                key,
+                () => this.ReadConfigValuesOnce(key),
+                GitConfigReadRetry.IsTransientLibGit2Error,
+                this.Tracer,
+                this.configReadDelay,
+                this.configReadMaxAttempts);
+        }
+
+        private string[] ReadConfigValuesOnce(string key)
+        {
+            if (Native.Config.GetConfig(out IntPtr config, this.RepoHandle) != Native.ResultCode.Success)
+            {
+                throw new LibGit2Exception($"Failed to get config handle: {Native.GetLastError()}");
+            }
+
+            try
+            {
+                if (Native.Config.Snapshot(out IntPtr snapshot, config) != Native.ResultCode.Success)
+                {
+                    throw new LibGit2Exception($"Failed to snapshot config for '{key}': {Native.GetLastError()}");
+                }
+
+                try
+                {
+                    ThrowIfConfigDiffersFromGit(snapshot);
+                    return GetMultiVarConfigValues(snapshot, key).ToArray();
+                }
+                finally
+                {
+                    Native.Config.Free(snapshot);
+                }
+            }
+            finally
+            {
+                Native.Config.Free(config);
+            }
+        }
+
+        /// <summary>
         /// Reads a boolean config value with git.exe through <paramref name="readBoolWithGit"/>.
         /// Falls back to <paramref name="defaultValue"/> if the key is unset or the read fails.
         /// </summary>
@@ -930,7 +981,7 @@ namespace GVFS.Common.Git
             Native.ResultCode result = Native.Config.GetMultivarForeach(
                 configHandle,
                 key,
-                regex:"",
+                regex: null,
                 nativeCallback,
                 IntPtr.Zero);
             if (result != Native.ResultCode.Success && result != Native.ResultCode.NotFound)

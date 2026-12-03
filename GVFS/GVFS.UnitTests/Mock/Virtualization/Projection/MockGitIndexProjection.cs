@@ -59,6 +59,8 @@ namespace GVFS.UnitTests.Mock.Virtualization.Projection
         }
 
         public bool EnumerationInMemory { get; set; }
+        public int InMemoryEnumerationRequests { get; private set; }
+        public int PathProjectionRequests { get; private set; }
 
         public ConcurrentHashSet<string> PlaceholdersCreated { get; }
 
@@ -203,6 +205,7 @@ namespace GVFS.UnitTests.Mock.Virtualization.Projection
 
         public override bool TryGetProjectedItemsFromMemory(string folderPath, out List<ProjectedFileInfo> projectedItems)
         {
+            this.InMemoryEnumerationRequests++;
             if (this.EnumerationInMemory)
             {
                 projectedItems = this.projectedFiles.Select(name => new ProjectedFileInfo(name, size: 0, isFolder: false, sha: new Sha1Id(1, 1, 1))).ToList();
@@ -250,6 +253,7 @@ namespace GVFS.UnitTests.Mock.Virtualization.Projection
 
         public override bool IsPathProjected(string virtualPath, out string fileName, out bool isFolder)
         {
+            this.PathProjectionRequests++;
             this.waitForIsPathProjected.Set();
             this.unblockIsPathProjected.WaitOne();
 
