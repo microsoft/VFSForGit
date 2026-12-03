@@ -52,6 +52,7 @@ namespace GVFS.Mount
         private readonly string primaryEnlistmentId;
 
         private FileSystemCallbacks fileSystemCallbacks;
+        private string[] blockedProcessNamesSnapshot;
         private GVFSDatabase gvfsDatabase;
         private GVFSEnlistment enlistment;
         private ITracer tracer;
@@ -1679,7 +1680,8 @@ namespace GVFS.Mount
                         fileSystemVirtualizer: virtualizer,
                         placeholderDatabase: new PlaceholderTable(this.gvfsDatabase),
                         sparseCollection: new SparseTable(this.gvfsDatabase),
-                        gitStatusCache: gitStatusCache);
+                        gitStatusCache: gitStatusCache,
+                        blockedProcessNamesSnapshot: alreadyInitialized ? this.blockedProcessNamesSnapshot : null);
                 }, "Failed to create src folder callback listener");
             this.maintenanceScheduler = this.CreateOrReportAndExit(() => new GitMaintenanceScheduler(this.context, this.gitObjects), "Failed to start maintenance scheduler");
 
@@ -1705,7 +1707,10 @@ namespace GVFS.Mount
             {
                 if (!this.fileSystemCallbacks.TryStart(out error))
                 {
-                    this.FailMountAndExit("Error: {0}. \r\nPlease confirm that gvfs clone completed without error.", error);
+                    string format = this.fileSystemCallbacks.HasInvalidBlockedProcessesConfiguration
+                        ? "Error: {0}"
+                        : "Error: {0}. \r\nPlease confirm that gvfs clone completed without error.";
+                    this.FailMountAndExit(format, error);
                 }
             }
             catch (SparseIndexNotSupportedException e)
@@ -1718,6 +1723,7 @@ namespace GVFS.Mount
                 this.FailMountAndExit("Failed to initialize src folder callbacks. {0}", e.ToString());
             }
 
+            this.blockedProcessNamesSnapshot = this.fileSystemCallbacks.GetBlockedProcessNamesSnapshot();
             this.heartbeat = new HeartbeatThread(this.tracer, this.fileSystemCallbacks);
             this.heartbeat.Start();
         }

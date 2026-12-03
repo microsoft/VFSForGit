@@ -11,6 +11,11 @@ namespace GVFS.UnitTests.Windows.Mock
 {
     public class WindowsFileSystemVirtualizerTester : FileSystemVirtualizerTester
     {
+        public WindowsFileSystemVirtualizerTester(CommonRepoSetup repo, string[] projectedFiles, string[] blockedProcessNamesSnapshot)
+            : base(repo, projectedFiles, blockedProcessNamesSnapshot)
+        {
+        }
+
         public WindowsFileSystemVirtualizerTester(CommonRepoSetup repo)
             : base(repo)
         {

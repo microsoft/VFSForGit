@@ -30,7 +30,7 @@ namespace GVFS.UnitTests.Virtualization
         [TestCase("rg.exe|windirstat.exe", true)]
         [TestCase("tools/rg.exe", true)]
         [TestCase("..", true)]
-        [TestCase("", false)]
+        [TestCase(null, true)]
         public void InvalidBlockedProcessConfigurationFailsBeforeVirtualizationStarts(string configuration, bool configAvailable)
         {
             this.Repo.Repository.MultiValueConfig[GVFSConstants.GitConfig.BlockedProcesses] = new[] { "rg.exe", configuration };

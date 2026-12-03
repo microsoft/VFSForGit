@@ -20,8 +20,9 @@ namespace GVFS.UnitTests.Mock.FileSystem
             BackgroundFileSystemTaskRunner backgroundFileSystemTaskRunner,
             FileSystemVirtualizer fileSystemVirtualizer,
             IPlaceholderCollection placeholderDatabase,
-            ISparseCollection sparseCollection)
-            : base(context, gitObjects, repoMetadata, blobSizes, gitIndexProjection, backgroundFileSystemTaskRunner, fileSystemVirtualizer, placeholderDatabase, sparseCollection)
+            ISparseCollection sparseCollection,
+            string[] blockedProcessNamesSnapshot = null)
+            : base(context, gitObjects, repoMetadata, blobSizes, gitIndexProjection, backgroundFileSystemTaskRunner, fileSystemVirtualizer, placeholderDatabase, sparseCollection, blockedProcessNamesSnapshot: blockedProcessNamesSnapshot)
         {
         }
 

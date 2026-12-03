@@ -53,10 +53,11 @@ namespace GVFS.FunctionalTests.Tools
             output.ShouldNotContain(ignoreCase: true, unexpectedSubstrings: "warning");
         }
 
-        public bool TryMount(out string output, Dictionary<string, string> environmentVariables = null)
+        public bool TryMount(out string output, Dictionary<string, string> environmentVariables = null, int expectedExitCode = DoNotCheckExitCode)
         {
             this.IsEnlistmentMounted().ShouldEqual(false, "GVFS is already mounted");
-            output = this.CallGVFS("mount \"" + this.enlistmentRoot + "\"", environmentVariables: environmentVariables);
+            output = this.CallGVFS(
+                "mount \"" + this.enlistmentRoot + "\"", expectedExitCode: expectedExitCode, environmentVariables: environmentVariables);
             return this.IsEnlistmentMounted();
         }
 

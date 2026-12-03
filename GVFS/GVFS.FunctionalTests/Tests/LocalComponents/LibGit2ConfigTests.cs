@@ -1,7 +1,10 @@
+using GVFS.Common;
+using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using GVFS.FunctionalTests.Tools;
 using GVFS.Tests.Should;
+using GVFS.UnitTests.Mock.Git;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -9,7 +12,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using GitProcess = GVFS.FunctionalTests.Tools.GitProcess;
 
-namespace GVFS.FunctionalTests.Tests
+namespace GVFS.FunctionalTests.Tests.LocalComponents
 {
     /// <summary>
     /// Exercises the real libgit2 (git2.dll) config-read path in <see cref="LibGit2Repo"/>
@@ -88,28 +91,138 @@ namespace GVFS.FunctionalTests.Tests
         [TestCase]
         public void GetConfigValuesReturnsAllLocalValuesIncludingEmptyAndNonAscii()
         {
-            using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, this.repoRoot))
+            IsolatedTestProcess.Run(() =>
             {
-                Assert.That(repo.GetConfigValues(MultiValueConfigKey), Is.EqualTo(new[] { "rg.exe", string.Empty, NonAsciiValue }));
-            }
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, this.repoRoot))
+                {
+                    Assert.That(repo.GetConfigValues(MultiValueConfigKey), Is.EqualTo(new[] { "rg.exe", string.Empty, NonAsciiValue }));
+                }
+            });
         }
 
         [TestCase]
         public void GetConfigValuesReturnsEmptyArrayWhenKeyMissing()
         {
-            using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, this.repoRoot))
+            IsolatedTestProcess.Run(() =>
             {
-                repo.GetConfigValues(MissingConfigKey).Length.ShouldEqual(0);
-            }
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, this.repoRoot))
+                {
+                    repo.GetConfigValues(MissingConfigKey).Length.ShouldEqual(0);
+                }
+            });
+        }
+
+        [TestCase]
+        public void GetConfigValuesPreservesValuelessAndExplicitEmptyEntries()
+        {
+            GVFS.FunctionalTests.Tools.IsolatedTestProcess.Run(() =>
+            {
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                File.AppendAllText(
+                    Path.Combine(this.repoRoot, ".git", "config"),
+                    "[gvfs]\n\tfunctionaltests-valueless\n\tfunctionaltests-valueless = \"\"\n");
+                using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, this.repoRoot))
+                {
+                    Assert.That(repo.GetConfigValues("gvfs.functionaltests-valueless"), Is.EqualTo(new string[] { null, string.Empty }));
+                }
+            });
+        }
+
+        [TestCase("GIT_CONFIG_GLOBAL")]
+        [TestCase("GIT_CONFIG_PARAMETERS")]
+        [TestCase("GIT_CONFIG_COUNT")]
+        public void CanonicalMultivalueReadHonorsEnvironmentConfiguration(string source)
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                GVFSEnlistment enlistment = CreateConfigEnlistment(configuration.Directory);
+                File.WriteAllText(configuration.GlobalConfigPath, "[gvfs]\n\tblocked-processes = global.exe\n");
+                File.AppendAllText(Path.Combine(enlistment.WorkingDirectoryRoot, ".git", "config"), "[gvfs]\n\tblocked-processes = local.exe\n");
+                string[] expected;
+                if (source == "GIT_CONFIG_GLOBAL")
+                {
+                    string overridePath = Path.Combine(configuration.Directory, "override.config");
+                    File.WriteAllText(overridePath, "[gvfs]\n\tblocked-processes = override.exe\n");
+                    Environment.SetEnvironmentVariable(source, overridePath);
+                    expected = new[] { "override.exe", "local.exe" };
+                }
+                else if (source == "GIT_CONFIG_PARAMETERS")
+                {
+                    Environment.SetEnvironmentVariable(source, "'gvfs.blocked-processes=environment.exe'");
+                    expected = new[] { "global.exe", "local.exe", "environment.exe" };
+                }
+                else
+                {
+                    Environment.SetEnvironmentVariable(source, "2");
+                    Environment.SetEnvironmentVariable("GIT_CONFIG_KEY_0", "gvfs.blocked-processes");
+                    Environment.SetEnvironmentVariable("GIT_CONFIG_VALUE_0", string.Empty);
+                    Environment.SetEnvironmentVariable("GIT_CONFIG_KEY_1", "gvfs.blocked-processes");
+                    Environment.SetEnvironmentVariable("GIT_CONFIG_VALUE_1", "environment.exe");
+                    expected = new[] { "global.exe", "local.exe", string.Empty, "environment.exe" };
+                }
+
+                using (GitRepo repo = new GitRepo(NullTracer.Instance, enlistment, new PhysicalFileSystem()))
+                {
+                    repo.TryGetConfigValues("GVFS.BLOCKED-PROCESSES", out string[] values).ShouldBeTrue();
+                    Assert.That(values, Is.EqualTo(expected));
+                }
+            });
+        }
+
+        [TestCase]
+        public void CanonicalMultivalueReadPreservesUnsupportedIncludeOrderAndValuelessEntries()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                GVFSEnlistment enlistment = CreateConfigEnlistment(configuration.Directory);
+                string included = Path.Combine(configuration.Directory, "included.config");
+                File.WriteAllText(included, "[gvfs]\n\tblocked-processes = included.exe\n\tblocked-processes\n\tblocked-processes = \"\"\n");
+                File.AppendAllText(
+                    Path.Combine(enlistment.WorkingDirectoryRoot, ".git", "config"),
+                    "[gvfs]\n\tblocked-processes = local.exe\n[remote \"origin\"]\n\turl = https://example.com/repo\n" +
+                    "[includeIf \"hasconfig:remote.*.url:https://example.com/**\"]\n\tpath = " + included.Replace('\\', '/') + "\n");
+
+                using (LibGit2Repo native = new LibGit2Repo(NullTracer.Instance, enlistment.WorkingDirectoryRoot))
+                {
+                    LibGit2Exception error = Assert.Throws<LibGit2Exception>(() => native.GetConfigValues("gvfs.blocked-processes"));
+                    error.Message.ShouldContain("libgit2 does not evaluate like git");
+                }
+
+                using (GitRepo repo = new GitRepo(NullTracer.Instance, enlistment, new PhysicalFileSystem()))
+                {
+                    repo.TryGetConfigValues("gvfs.blocked-processes", out string[] values).ShouldBeTrue();
+                    Assert.That(values, Is.EqualTo(new[] { "local.exe", "included.exe", null, string.Empty }));
+                }
+            });
+        }
+
+        private static GVFSEnlistment CreateConfigEnlistment(string root)
+        {
+            string enlistmentRoot = Path.Combine(root, "enlistment");
+            string workingDirectory = Path.Combine(enlistmentRoot, "src");
+            Directory.CreateDirectory(workingDirectory);
+            GitProcess.InvokeProcess(workingDirectory, "init").ExitCode.ShouldEqual(0);
+            return new GVFSEnlistment(
+                enlistmentRoot, "https://example.com/repo", GVFS.FunctionalTests.Properties.Settings.Default.PathToGit,
+                authentication: null);
         }
 
         [TestCase]
         public void GetConfigValuesRejectsInvalidKey()
         {
-            using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, this.repoRoot))
+            IsolatedTestProcess.Run(() =>
             {
-                Assert.Throws<LibGit2Exception>(() => repo.GetConfigValues("invalid"));
-            }
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, this.repoRoot))
+                {
+                    LibGit2Exception error = Assert.Throws<LibGit2Exception>(() => repo.GetConfigValues("invalid"));
+                    error.Message.ShouldContain("multivar config", "invalid");
+                }
+            });
         }
 
         [TestCase(false)]

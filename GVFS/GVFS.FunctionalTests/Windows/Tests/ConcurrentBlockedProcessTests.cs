@@ -1,5 +1,6 @@
 using GVFS.FunctionalTests.Tools;
 using GVFS.Tests.Should;
+using Microsoft.Win32.SafeHandles;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -25,7 +26,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
 
         [TestCase(false)]
         [TestCase(true)]
-        public void BlockedReadsDoNotFailAllowedHydrationInProgress(bool denyBeforeHydration)
+        public async Task BlockedReadsDoNotFailAllowedHydrationInProgress(bool denyBeforeHydration)
         {
             this.ConfigureBlockedTestProcess();
 
@@ -38,10 +39,13 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                 }
 
                 string copyPath = Path.Combine(this.Enlistment.EnlistmentRoot, "allowed-" + i);
-                Task<ProcessResult> allowed = null;
-                Task<byte[]> blocked = null;
-                using (ManualResetEventSlim readStarted = new ManualResetEventSlim(false))
+                using (SafeFileHandle blockedHandle = File.OpenHandle(
+                    path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous))
+                using (CancellationTokenSource deadline = new CancellationTokenSource(ReadTimeoutMilliseconds))
                 {
+                    Task<ProcessResult> allowed = null;
+                    Task<byte[]> blocked = null;
+                    bool releasedNormally = false;
                     try
                     {
                         using (FileReadOplock barrier = new FileReadOplock(blobPath))
@@ -50,50 +54,55 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                             barrier.WaitForBlockedReader(ReadTimeoutMilliseconds).ShouldBeTrue("Allowed hydration did not reach the blob read barrier.");
                             allowed.IsCompleted.ShouldBeFalse("Allowed hydration completed before the barrier release.");
 
-                            blocked = Task.Run(() =>
-                            {
-                                readStarted.Set();
-                                return ReadBlockedFile(path);
-                            });
-                            readStarted.Wait(ReadTimeoutMilliseconds).ShouldBeTrue("Blocked reader did not start.");
-                            bool blockedFinished = blocked.Wait(500);
+                            // The asynchronous native read is submitted before this helper returns its task.
+                            blocked = ReadBlockedFileAsync(blockedHandle, expected.Length, deadline.Token);
+                            bool blockedFinished = blocked.IsCompleted;
                             if (blockedFinished)
                             {
-                                Assert.That(blocked.Result, Is.Null, "A cold blocked read must not return contents before the allowed hydration completes.");
+                                Assert.That(await blocked, Is.Null, "A cold blocked read must not return contents before the allowed hydration completes.");
                             }
 
                             allowed.IsCompleted.ShouldBeFalse("Blocked access completed or failed the allowed hydration before the barrier release.");
                             Console.WriteLine($"Held hydration: denyBeforeHydration={denyBeforeHydration}, file={FileNames[i]}, blockedFinishedBeforeRelease={blockedFinished}");
                         }
+
+                        releasedNormally = true;
                     }
                     finally
                     {
-                        if (allowed != null)
+                        if (!releasedNormally)
                         {
-                            allowed.Wait(ReadTimeoutMilliseconds).ShouldBeTrue("Allowed reader did not finish after the barrier release.");
+                            deadline.Cancel();
                         }
 
-                        if (blocked != null)
+                        Task readers = Task.WhenAll(
+                            allowed ?? Task.FromResult<ProcessResult>(null),
+                            blocked ?? Task.FromResult<byte[]>(null));
+                        try
                         {
-                            blocked.Wait(ReadTimeoutMilliseconds).ShouldBeTrue("Blocked reader did not finish after the barrier release.");
+                            await readers.WaitAsync(TimeSpan.FromMilliseconds(ReadTimeoutMilliseconds + 10000));
+                        }
+                        catch (OperationCanceledException) when (!releasedNormally)
+                        {
+                            // Cancellation is cleanup for the original failed assertion.
                         }
                     }
-                }
 
-                allowed.Result.ExitCode.ShouldEqual(0, allowed.Result.Errors + allowed.Result.Output);
-                Assert.That(File.ReadAllBytes(copyPath), Is.EqualTo(expected), "Allowed reader received incorrect contents.");
-                if (blocked.Result != null)
-                {
-                    Assert.That(blocked.Result, Is.EqualTo(expected), "A coalesced blocked read received incorrect contents.");
-                }
+                    allowed.Result.ExitCode.ShouldEqual(0, allowed.Result.Errors + allowed.Result.Output);
+                    Assert.That(File.ReadAllBytes(copyPath), Is.EqualTo(expected), "Allowed reader received incorrect contents.");
+                    if (blocked.Result != null)
+                    {
+                        Assert.That(blocked.Result, Is.EqualTo(expected), "A coalesced blocked read received incorrect contents.");
+                    }
 
-                Console.WriteLine($"Held hydration completed: denyBeforeHydration={denyBeforeHydration}, file={FileNames[i]}, allowedExit={allowed.Result.ExitCode}, blockedSharedContents={blocked.Result != null}");
+                    Console.WriteLine($"Held hydration completed: denyBeforeHydration={denyBeforeHydration}, file={FileNames[i]}, allowedExit={allowed.Result.ExitCode}, blockedSharedContents={blocked.Result != null}");
+                }
             }
         }
 
         [TestCase(false)]
         [TestCase(true)]
-        public void SimultaneousColdReadsDoNotFailAllowedProcess(bool startBlockedFirst)
+        public async Task SimultaneousColdReadsDoNotFailAllowedProcess(bool startBlockedFirst)
         {
             this.ConfigureBlockedTestProcess();
             int denied = 0;
@@ -106,46 +115,67 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                 using (EventWaitHandle allowedReady = new EventWaitHandle(false, EventResetMode.AutoReset, eventPrefix + ".ready"))
                 using (EventWaitHandle startAllowed = new EventWaitHandle(false, EventResetMode.ManualReset, eventPrefix + ".allowed"))
                 using (ManualResetEventSlim blockedReady = new ManualResetEventSlim(false))
-                using (ManualResetEventSlim startBlocked = new ManualResetEventSlim(false))
+                using (CancellationTokenSource deadline = new CancellationTokenSource(ReadTimeoutMilliseconds))
+                using (SafeFileHandle blockedHandle = File.OpenHandle(
+                    path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.Asynchronous))
                 {
+                    TaskCompletionSource<bool> startBlocked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     Task<ProcessResult> allowed = Task.Run(() => this.ReadWithReadyAllowedProcess(
                         path, copyPath, eventPrefix + ".ready", eventPrefix + ".allowed"));
-                    Task<byte[]> blocked = Task.Run(() =>
+                    Task<byte[]> blocked = Task.Run(async () =>
                     {
                         blockedReady.Set();
-                        startBlocked.Wait(ReadTimeoutMilliseconds).ShouldBeTrue();
-                        return ReadBlockedFile(path);
+                        await startBlocked.Task.WaitAsync(deadline.Token);
+                        return await ReadBlockedFileAsync(blockedHandle, expected.Length, deadline.Token);
                     });
+                    bool completed = false;
                     try
                     {
                         allowedReady.WaitOne(ReadTimeoutMilliseconds).ShouldBeTrue("Allowed process did not reach the start gate.");
                         blockedReady.Wait(ReadTimeoutMilliseconds).ShouldBeTrue();
-                    }
-                    finally
-                    {
                         if (startBlockedFirst)
                         {
-                            startBlocked.Set();
+                            startBlocked.TrySetResult(true);
                             startAllowed.Set();
                         }
                         else
                         {
                             startAllowed.Set();
-                            startBlocked.Set();
+                            startBlocked.TrySetResult(true);
                         }
-                    }
 
-                    Task.WaitAll(new Task[] { blocked, allowed }, ReadTimeoutMilliseconds).ShouldBeTrue("Concurrent readers did not finish.");
-                    allowed.Result.ExitCode.ShouldEqual(0, allowed.Result.Errors + allowed.Result.Output);
-                    Assert.That(File.ReadAllBytes(copyPath), Is.EqualTo(expected), "Allowed reader received incorrect contents.");
-                    if (blocked.Result == null)
-                    {
-                        denied++;
+                        await Task.WhenAll(blocked, allowed).WaitAsync(deadline.Token);
+                        allowed.Result.ExitCode.ShouldEqual(0, allowed.Result.Errors + allowed.Result.Output);
+                        Assert.That(File.ReadAllBytes(copyPath), Is.EqualTo(expected), "Allowed reader received incorrect contents.");
+                        if (blocked.Result == null)
+                        {
+                            denied++;
+                        }
+                        else
+                        {
+                            Assert.That(blocked.Result, Is.EqualTo(expected));
+                            shared++;
+                        }
+
+                        completed = true;
                     }
-                    else
+                    finally
                     {
-                        Assert.That(blocked.Result, Is.EqualTo(expected));
-                        shared++;
+                        startBlocked.TrySetResult(true);
+                        startAllowed.Set();
+                        if (!completed)
+                        {
+                            deadline.Cancel();
+                        }
+
+                        try
+                        {
+                            await Task.WhenAll(blocked, allowed).WaitAsync(TimeSpan.FromMilliseconds(ReadTimeoutMilliseconds + 10000));
+                        }
+                        catch (OperationCanceledException) when (!completed)
+                        {
+                            // Both readers are complete before fixture teardown observes the original failure.
+                        }
                     }
                 }
             }
@@ -153,11 +183,24 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
             Console.WriteLine($"Simultaneous reads: startBlockedFirst={startBlockedFirst}, denied={denied}, shared={shared}, allowedSuccesses={FileNames.Length}");
         }
 
-        private static byte[] ReadBlockedFile(string path)
+        private static async Task<byte[]> ReadBlockedFileAsync(SafeFileHandle file, int length, CancellationToken cancellationToken)
         {
+            byte[] contents = new byte[length];
             try
             {
-                return File.ReadAllBytes(path);
+                int offset = 0;
+                while (offset < contents.Length)
+                {
+                    int count = await RandomAccess.ReadAsync(file, contents.AsMemory(offset), offset, cancellationToken);
+                    if (count == 0)
+                    {
+                        throw new IOException("The blocked reader received an unexpected end of file.");
+                    }
+
+                    offset += count;
+                }
+
+                return contents;
             }
             catch (UnauthorizedAccessException)
             {

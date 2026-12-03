@@ -27,7 +27,7 @@ The effective list contains both names.
 Local entries add to global entries instead of replacing them.
 Repeated entries accumulate in Git configuration order, from lower to higher priority.
 Includes retain their position within that order.
-Semicolon-separated names in a single entry remain supported for compatibility with the initial prototype.
+Semicolon-separated names in a single entry are also supported.
 
 Unmount and remount the enlistment:
 
@@ -36,7 +36,7 @@ gvfs unmount ..
 gvfs mount ..
 ```
 
-To disable the policy locally, replace all local entries with an empty entry:
+For a local file without later includes, disable the policy with an empty entry:
 
 ```powershell
 git config --local --replace-all gvfs.blocked-processes ""
@@ -45,7 +45,9 @@ git config --local --replace-all gvfs.blocked-processes ""
 Then unmount and remount the enlistment.
 An empty entry clears all names from earlier entries, including inherited names.
 Later entries add names to the cleared list.
-For example, these commands replace the inherited list with `rg.exe`:
+Only entries after the last reset contribute names or need value validation.
+An invalid inherited entry before that reset does not prevent mount.
+For a local file without later includes, these commands replace the inherited list with `rg.exe`:
 
 ```powershell
 git config --local --replace-all gvfs.blocked-processes ""
@@ -66,7 +68,17 @@ git config --show-origin --get-all gvfs.blocked-processes
 
 This command shows the raw entries, including reset entries.
 It does not calculate the final list.
+Git edits existing keys in place.
+A later include or higher-priority scope can add names after the reset.
+To disable the effective policy, make sure that its last applicable entry is empty.
+If necessary, edit the local configuration to put the reset after its final include:
+
+```powershell
+git config --local --edit
+```
+
 After each configuration change, unmount and remount the enlistment.
+Internal callback restarts during folder dehydrate retain the active policy snapshot.
 
 Names match without case sensitivity.
 For example, `rg.exe` matches both `RG.EXE` and `C:\tools\rg.exe` in callback metadata.
@@ -76,13 +88,17 @@ The parser trims whitespace around names.
 An entry with only whitespace or semicolon separators also clears earlier names.
 
 Paths and wildcard patterns are invalid configuration.
-An invalid value prevents mount.
-The CLI currently reports a generic mount failure and points to the log.
-The mount log identifies the configuration key and the required format.
+An invalid value in the effective list prevents mount.
+A key without a value is invalid unless a later reset discards it.
+An explicit empty value is a reset.
+The CLI identifies the configuration key and gives an inspection command.
+If the list cannot be read, the mount logs a warning and leaves blocking disabled.
+Correct the configuration and remount to apply the policy.
 
 ## Callback behavior
 
 `FileSystemCallbacks` reads the list at mount and applies the process-name policy.
+The reader uses Git when environment overrides or include semantics make libgit2's configuration differ from Git's configuration.
 The callback checks use an in-memory name set.
 They do not start Git or query the process table.
 `WindowsFileSystemVirtualizer` consults that policy at these entry points:
@@ -100,7 +116,8 @@ Enumeration continuation and cleanup retain their normal behavior.
 The mount log records the first denial for each executable name and callback type.
 Each event includes the process ID, path, operation, and configuration key.
 This bound prevents recursive scans from producing one log entry per path.
-The next heartbeat reports the total denied callback count.
+The next heartbeat reports the denied callback count since the previous heartbeat.
+The field is absent when that interval contains no denials.
 
 ## Observed experience
 
@@ -212,6 +229,9 @@ No production delay hook is necessary.
 ## Limits
 
 This policy is a resource control, not a security boundary.
+Blocked callbacks can deny cold absent-name probes.
+The policy does not query the projection to distinguish them from projected paths.
+An existing ProjFS negative-cache entry can answer an absent-name probe without another callback.
 ProjFS does not call GVFS for every access to local data.
 A blocked process can read a file that another process already hydrated.
 It can also share an in-progress hydration that an allowed process started.
@@ -265,7 +285,7 @@ src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVF
 Run the native configuration tests:
 
 ```powershell
-src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.LibGit2ConfigTests
+src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.LocalComponents.LibGit2ConfigTests
 ```
 
 These tests use isolated system and global configuration backends.

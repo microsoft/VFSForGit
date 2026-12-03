@@ -7,6 +7,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace GVFS.Common.Git
@@ -654,6 +655,46 @@ namespace GVFS.Common.Git
         {
             Result result = this.ReadConfig(settingName, LibGit2Repo.GetConfigBoolArguments(settingName), forceOutsideEnlistment: false, fileSystem: null);
             return LibGit2Repo.TryParseConfigBoolOutput(settingName, result.ExitCode, result.Output, result.Errors, out value, out error);
+        }
+
+        internal bool TryGetValuesFromConfig(string settingName, out string[] values, out string error)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(settingName);
+            values = null;
+            error = null;
+            int firstDot = settingName.IndexOf('.');
+            int lastDot = settingName.LastIndexOf('.');
+            if (firstDot <= 0 || lastDot == settingName.Length - 1)
+            {
+                error = "Invalid Git configuration key: " + settingName;
+                return false;
+            }
+
+            // Git folds section and variable names, but subsection names are case-sensitive.
+            string normalizedName = settingName.Substring(0, firstDot).ToLowerInvariant() +
+                settingName.Substring(firstDot, lastDot - firstDot + 1) +
+                settingName.Substring(lastDot + 1).ToLowerInvariant();
+            string pattern = CommandLineEscaping.EscapeArgument("^" + Regex.Escape(normalizedName) + "$");
+            // Retaining keys distinguishes a valueless entry from an explicit empty reset.
+            Result result = this.ReadConfig(
+                settingName, "config --null --includes --get-regexp " + pattern,
+                forceOutsideEnlistment: false, fileSystem: null);
+            if (result.ExitCode == 1 && string.IsNullOrEmpty(result.Errors) &&
+                !result.OutputTruncated && string.IsNullOrWhiteSpace(result.Output))
+            {
+                values = Array.Empty<string>();
+                return true;
+            }
+
+            if (result.OutputTruncated || !TryParseConfigEntries(result, out Dictionary<string, List<string>> entries) ||
+                !entries.TryGetValue(normalizedName, out List<string> configuredValues))
+            {
+                error = $"Failed to read '{settingName}' from Git configuration (exit {result.ExitCode}): {result.Errors}";
+                return false;
+            }
+
+            values = configuredValues.ToArray();
+            return true;
         }
 
         public ConfigResult GetFromLocalConfig(string settingName)

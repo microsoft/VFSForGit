@@ -4,6 +4,7 @@ using Microsoft.Data.Sqlite;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 
 namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
@@ -128,18 +129,104 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
             }
         }
 
-        [TestCase]
-        public void InvalidBlockedProcessListPreventsMountAndCanBeCorrected()
+        [TestCase("rg*.exe")]
+        [TestCase(null)]
+        public void InvalidBlockedProcessListPreventsMountAndCanBeCorrected(string invalidValue)
         {
             this.Enlistment.UnmountGVFS();
-            GitProcess.Invoke(this.Enlistment.RepoRoot, $"config --local {ConfigKey} \"rg*.exe\"");
-            this.Enlistment.TryMountGVFS(out string output).ShouldBeFalse();
-            output.ShouldContain("gvfs log");
-            Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "gvfs_mount_process_*.log")
-                .ShouldContain(path => File.ReadAllText(path).Contains(ConfigKey + " must contain"));
+            if (invalidValue == null)
+            {
+                File.AppendAllText(
+                    Path.Combine(this.Enlistment.RepoRoot, ".git", "config"),
+                    "[gvfs]\n\tblocked-processes\n");
+            }
+            else
+            {
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local {ConfigKey} \"{invalidValue}\"").ExitCode.ShouldEqual(0);
+            }
+
+            new GVFSProcess(this.Enlistment).TryMount(out string output, expectedExitCode: 3).ShouldBeFalse();
+            output.ShouldContain(ConfigKey, "git config --show-origin --get-all");
+            output.ShouldNotContain(ignoreCase: true, unexpectedSubstrings: "confirm that gvfs clone");
+            output.ShouldContain(invalidValue == null ? "without a value" : "not paths or patterns");
 
             GitProcess.Invoke(this.Enlistment.RepoRoot, $"config --local {ConfigKey} \"\"");
             this.Enlistment.MountGVFS();
+        }
+
+        [TestCase]
+        public void InternalFolderRestartRetainsTheActiveBlockedProcessPolicy()
+        {
+            this.SetBlockedProcesses("cmd.exe");
+            string path = this.Enlistment.GetVirtualPathTo(Path.Combine("EnumerateAndReadTestFiles", "a.txt"));
+            string contents = File.ReadAllText(path);
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --replace-all {ConfigKey} \"invalid*.exe\"").ExitCode.ShouldEqual(0);
+            try
+            {
+                ProcessStartInfo start = new ProcessStartInfo(GVFSTestConfig.PathToGVFS)
+                {
+                    Arguments = "dehydrate --confirm --folders EnumerateAndReadTestFiles " +
+                        TestConstants.InternalUseOnlyFlag + " " + GVFSHelpers.GetInternalParameter(),
+                    WorkingDirectory = this.Enlistment.EnlistmentRoot,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                ProcessResult result = ProcessHelper.Run(start, timeoutMs: 120000);
+                result.ExitCode.ShouldEqual(0, result.Output + result.Errors);
+                this.Enlistment.IsMounted().ShouldBeTrue();
+                File.ReadAllText(path).ShouldEqual(contents);
+                ProcessResult blocked = ProcessHelper.Run(
+                    "cmd.exe", $"/d /c dir /b \"{this.Enlistment.RepoRoot}\"",
+                    this.Enlistment.EnlistmentRoot, timeoutMs: 30000);
+                blocked.ExitCode.ShouldNotEqual(0);
+            }
+            finally
+            {
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, $"config --local --replace-all {ConfigKey} \"\"").ExitCode.ShouldEqual(0);
+            }
+        }
+
+        [TestCase]
+        public void BlockedAbsentNameProbesRespectTheEarlyAdmissionPolicyAndExistingNegativeCache()
+        {
+            string folder = this.Enlistment.GetVirtualPathTo("GVFS");
+            File.GetAttributes(folder).HasFlag(FileAttributes.Directory).ShouldBeTrue();
+            this.SetBlockedProcesses(Path.GetFileName(Environment.ProcessPath));
+
+            string coldName = Path.Combine(folder, "absent-" + Guid.NewGuid().ToString("N") + ".txt");
+            Assert.Throws<UnauthorizedAccessException>(() => File.GetAttributes(coldName));
+
+            string cachedName = Path.Combine(folder, "absent-" + Guid.NewGuid().ToString("N") + ".txt");
+            ProcessResult allowed = ProcessHelper.Run(
+                "cmd.exe", $"/d /c type \"{cachedName}\"", this.Enlistment.EnlistmentRoot, timeoutMs: 30000);
+            allowed.ExitCode.ShouldNotEqual(0);
+            Assert.Throws<FileNotFoundException>(() => File.GetAttributes(cachedName));
+
+            string createdName = Path.Combine(folder, "local-" + Guid.NewGuid().ToString("N") + ".txt");
+            bool created = false;
+            try
+            {
+                try
+                {
+                    File.WriteAllText(createdName, "Local test contents.");
+                    created = true;
+                    File.ReadAllText(createdName).ShouldEqual("Local test contents.");
+                    Console.WriteLine("Blocked-process cold local-file creation succeeded without projected data.");
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    Console.WriteLine("Blocked-process cold local-file creation received access denied.");
+                }
+            }
+            finally
+            {
+                if (created)
+                {
+                    File.Delete(createdName);
+                }
+            }
         }
 
         [TestCase]

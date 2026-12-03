@@ -217,8 +217,8 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Reads all values in configuration order through the in-process libgit2 repo.
-        /// An unset key returns an empty array. False means the repo is unavailable.
+        /// Reads all values in configuration order, using Git when libgit2 cannot match its sources.
+        /// An unset key returns an empty array. False means the repository or read is unavailable.
         /// </summary>
         public virtual bool TryGetConfigValues(string name, out string[] values)
         {
@@ -229,7 +229,31 @@ namespace GVFS.Common.Git
                 return false;
             }
 
-            return this.libgit2RepoInvoker.TryInvoke(repo => repo.GetConfigValues(name), out values);
+            string reason = "The environment selects Git configuration.";
+            if (!LibGit2Repo.EnvironmentChangesGitConfig())
+            {
+                try
+                {
+                    return this.libgit2RepoInvoker.TryInvoke(repo => repo.GetConfigValues(name), out values);
+                }
+                catch (Exception e) when (e is LibGit2Exception || e is InvalidDataException)
+                {
+                    if (GitConfigReadRetry.IsTransientFileAccessError(e.Message))
+                    {
+                        throw;
+                    }
+
+                    reason = e.Message;
+                }
+            }
+
+            bool succeeded = this.enlistment.CreateGitProcess(this.tracer).TryGetValuesFromConfig(name, out values, out string error);
+            this.tracer.RelatedEvent(
+                11323,
+                succeeded ? EventLevel.Informational : EventLevel.Warning,
+                "GitConfig_ReadValuesWithGit",
+                new EventMetadata { { "ConfigName", name }, { "Reason", reason }, { "Error", error } });
+            return succeeded;
         }
 
         public void Dispose()
