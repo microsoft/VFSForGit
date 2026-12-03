@@ -1660,7 +1660,8 @@ namespace GVFS.Mount
                 : null;
             if (gitStatusCache != null)
             {
-                this.tracer.RelatedInfo(10389, "Git status cache enabled. Backoff time: {0}ms", this.gitStatusCacheConfig.BackoffTime.TotalMilliseconds);
+                this.tracer.RelatedInfo(10389, "Git status cache enabled. Backoff time: {0}ms",
+                    this.optionsProvider.GetStatusCacheOptions().CurrentValue.BackoffTime.TotalMilliseconds);
             }
             else
             {
