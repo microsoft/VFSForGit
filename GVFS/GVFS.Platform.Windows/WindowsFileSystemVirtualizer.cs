@@ -7,6 +7,7 @@ using GVFS.Virtualization;
 using GVFS.Virtualization.BlobSize;
 using GVFS.Virtualization.FileSystem;
 using GVFS.Virtualization.Projection;
+using Microsoft.Extensions.Options;
 using Microsoft.Windows.ProjFS;
 using System;
 using System.Collections.Concurrent;
@@ -59,9 +60,7 @@ namespace GVFS.Platform.Windows
         // overridable by tests via ActiveEnumerationStaleTimeoutForTest.
         private TimeSpan activeEnumerationStaleTimeout = ActiveEnumerationStaleTimeout;
 
-        // 0 disables eviction (the default). When > 0, it is the count of live enumerations above
-        // which a sweep evicts stale ones. Read from git config (gvfs.max-active-enumerations).
-        private int maxActiveEnumerations;
+        private IOptionsMonitor<ActiveEnumerationConfig> activeEnumerationOptions;
 
         // Monotonic (Environment.TickCount64, milliseconds) timestamp of the last eviction sweep, so
         // the throttle cannot be disturbed by wall-clock adjustments.
@@ -77,15 +76,17 @@ namespace GVFS.Platform.Windows
         // GetDirectoryEnumeration and verify the record-before-remove ordering. Null in production.
         private Action enumerationEndBeforeRemoveHookForTest;
 
-        public WindowsFileSystemVirtualizer(GVFSContext context, GVFSGitObjects gitObjects)
+        public WindowsFileSystemVirtualizer(
+            GVFSContext context, GVFSGitObjects gitObjects, IOptionsMonitor<ActiveEnumerationConfig> activeEnumerationOptions)
             : this(
                   context,
                   gitObjects,
                   virtualizationInstance: null,
                   numWorkerThreads: FileSystemVirtualizer.DefaultNumWorkerThreads,
-                  maxActiveEnumerations: ReadMaxActiveEnumerationsFromConfig(context),
+                  activeEnumerationOptions: activeEnumerationOptions,
                   placeholderLockWaitMs: ReadPlaceholderLockWaitMs(context.Tracer, context.Enlistment.WorkingDirectoryRoot))
         {
+            ArgumentNullException.ThrowIfNull(activeEnumerationOptions);
         }
 
         public WindowsFileSystemVirtualizer(
@@ -93,7 +94,7 @@ namespace GVFS.Platform.Windows
             GVFSGitObjects gitObjects,
             IVirtualizationInstance virtualizationInstance,
             int numWorkerThreads,
-            int maxActiveEnumerations = 0,
+            IOptionsMonitor<ActiveEnumerationConfig> activeEnumerationOptions = null,
             int placeholderLockWaitMs = GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault)
             : base(context, gitObjects, numWorkerThreads)
         {
@@ -126,7 +127,7 @@ namespace GVFS.Platform.Windows
             this.activeEnumerations = new ConcurrentDictionary<Guid, ActiveEnumeration>();
             this.activeCommands = new ConcurrentDictionary<int, CancellationTokenSource>();
 
-            this.maxActiveEnumerations = maxActiveEnumerations;
+            this.activeEnumerationOptions = activeEnumerationOptions;
             this.placeholderLockWaitMs = placeholderLockWaitMs;
         }
 
@@ -206,55 +207,10 @@ namespace GVFS.Platform.Windows
             return GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault;
         }
 
-        /// <summary>
-        /// Reads the gvfs.max-active-enumerations git config value (0 = eviction disabled, the
-        /// default). Uses the in-process libgit2 repo (no git.exe spawn). Never throws: any failure
-        /// reading git config leaves eviction disabled.
-        /// </summary>
-        private static int ReadMaxActiveEnumerationsFromConfig(GVFSContext context)
-        {
-            try
-            {
-                if (context?.Repository != null &&
-                    context.Repository.TryGetConfigValue(GVFSConstants.GitConfig.MaxActiveEnumerationsConfig, out string rawValue))
-                {
-                    if (string.IsNullOrWhiteSpace(rawValue))
-                    {
-                        // Setting is unset: eviction disabled.
-                        return 0;
-                    }
-
-                    if (int.TryParse(rawValue.Trim(), out int value) && value > 0)
-                    {
-                        return value;
-                    }
-
-                    if (context.Tracer != null)
-                    {
-                        EventMetadata metadata = new EventMetadata();
-                        metadata.Add("Area", ClassName);
-                        metadata.Add("configValue", rawValue);
-                        context.Tracer.RelatedWarning(10466, metadata, nameof(ReadMaxActiveEnumerationsFromConfig) + ": could not parse " + GVFSConstants.GitConfig.MaxActiveEnumerationsConfig + " as a positive int, leaving enumeration eviction disabled");
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                if (context?.Tracer != null)
-                {
-                    EventMetadata metadata = new EventMetadata();
-                    metadata.Add("Area", ClassName);
-                    metadata.Add("Exception", e.ToString());
-                    context.Tracer.RelatedWarning(10467, metadata, nameof(ReadMaxActiveEnumerationsFromConfig) + ": exception reading git config, leaving enumeration eviction disabled");
-                }
-            }
-
-            return 0;
-        }
-
         private void MaybeEvictStaleEnumerations()
         {
-            if (this.maxActiveEnumerations <= 0)
+            int maxActiveEnumerations = this.activeEnumerationOptions?.CurrentValue.MaxActiveEnumerations ?? 0;
+            if (maxActiveEnumerations <= 0)
             {
                 // Eviction disabled (gvfs.max-active-enumerations unset or non-positive).
                 return;
@@ -273,14 +229,14 @@ namespace GVFS.Platform.Windows
                 return;
             }
 
-            this.EvictStaleEnumerations();
+            this.EvictStaleEnumerations(maxActiveEnumerations);
         }
 
-        private void EvictStaleEnumerations()
+        private void EvictStaleEnumerations(int maxActiveEnumerations)
         {
             long now = Environment.TickCount64;
 
-            if (this.activeEnumerations.Count <= this.maxActiveEnumerations)
+            if (this.activeEnumerations.Count <= maxActiveEnumerations)
             {
                 return;
             }
@@ -313,7 +269,7 @@ namespace GVFS.Platform.Windows
                 EventMetadata metadata = this.CreateEventMetadata();
                 metadata.Add("evictedCount", evictedCount);
                 metadata.Add("remainingCount", this.activeEnumerations.Count);
-                metadata.Add("maxActiveEnumerations", this.maxActiveEnumerations);
+                metadata.Add("maxActiveEnumerations", maxActiveEnumerations);
                 metadata.Add("staleTimeoutMinutes", this.activeEnumerationStaleTimeout.TotalMinutes);
                 metadata.Add("gcTotalMemoryBytes", GC.GetTotalMemory(forceFullCollection: false));
                 metadata.Add(
@@ -328,9 +284,9 @@ namespace GVFS.Platform.Windows
             set { this.activeEnumerationStaleTimeout = value; }
         }
 
-        internal int MaxActiveEnumerationsForTest
+        internal IOptionsMonitor<ActiveEnumerationConfig> ActiveEnumerationOptionsForTest
         {
-            set { this.maxActiveEnumerations = value; }
+            set { this.activeEnumerationOptions = value; }
         }
 
         internal Action EnumerationEndBeforeRemoveHookForTest

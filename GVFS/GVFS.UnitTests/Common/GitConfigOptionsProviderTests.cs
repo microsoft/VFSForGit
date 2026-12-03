@@ -17,6 +17,142 @@ namespace GVFS.UnitTests.Common
     [TestFixture]
     public class GitConfigOptionsProviderTests
     {
+        [TestCase(null, 2, 0)]
+        [TestCase("", 2, 0)]
+        [TestCase("  ", 2, 0)]
+        [TestCase("0", 0, 0)]
+        [TestCase(" 3 ", 3, 3)]
+        [TestCase("2147483647", int.MaxValue, int.MaxValue)]
+        [TestCase("-1", 2, 0)]
+        [TestCase("2147483648", 2, 0)]
+        [TestCase("not-an-integer", 2, 0)]
+        public void RuntimePoliciesShareTheInitialSnapshotAndPreserveStartupRanges(string? value, int backoff, int maximum)
+        {
+            using MockTracer tracer = new MockTracer();
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(tracer, value, value);
+            options.ReadCount.ShouldEqual(1);
+            CollectionAssert.AreEquivalent(new[]
+            {
+                "gvfs.max-retries", "gvfs.timeout-seconds", "gvfs.read-timeout-seconds",
+                "gvfs.status-cache-backoff-seconds", "gvfs.max-active-enumerations",
+            }, options.RequestedNames);
+            options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(backoff));
+            options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(maximum);
+        }
+
+        [TestCase]
+        public void RuntimePoliciesValidateIndependentlyAndNotifyOnlyAcceptedChanges()
+        {
+            using MockTracer tracer = new MockTracer();
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(tracer, "10", "20");
+            IOptionsMonitor<GitStatusCacheConfig> status = options.Provider.GetStatusCacheOptions();
+            IOptionsMonitor<ActiveEnumerationConfig> enumerations = options.Provider.GetActiveEnumerationOptions();
+            int statusChanges = 0;
+            int enumerationChanges = 0;
+            int retryChanges = 0;
+            List<int> enumerationValuesAtStatusChange = new List<int>();
+            using IDisposable? statusSubscription = status.OnChange((_, _) =>
+            {
+                statusChanges++;
+                enumerationValuesAtStatusChange.Add(enumerations.CurrentValue.MaxActiveEnumerations);
+            });
+            using IDisposable? enumerationSubscription = enumerations.OnChange((_, _) => enumerationChanges++);
+            using IDisposable? retrySubscription = options.Provider.GetRetryOptions().OnChange((_, _) => retryChanges++);
+            options.Refresh("invalid", "5");
+            status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(10));
+            enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(5);
+            statusChanges.ShouldEqual(0);
+            enumerationChanges.ShouldEqual(1);
+            options.Refresh("0", "-1");
+            status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.Zero);
+            enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(5);
+            statusChanges.ShouldEqual(1);
+            enumerationChanges.ShouldEqual(1);
+            CollectionAssert.AreEqual(new[] { 5 }, enumerationValuesAtStatusChange);
+            options.Refresh("0", "5");
+            statusChanges.ShouldEqual(1);
+            enumerationChanges.ShouldEqual(1);
+            options.ReadSucceeds = false;
+            options.Refresh("1", "1");
+            status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.Zero);
+            enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(5);
+            statusChanges.ShouldEqual(1);
+            enumerationChanges.ShouldEqual(1);
+            options.ReadSucceeds = true;
+            options.Refresh(null, null);
+            status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(2));
+            enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(0);
+            statusChanges.ShouldEqual(2);
+            enumerationChanges.ShouldEqual(2);
+            CollectionAssert.AreEqual(new[] { 5, 0 }, enumerationValuesAtStatusChange);
+            retryChanges.ShouldEqual(0);
+            options.ReadCount.ShouldEqual(6);
+        }
+
+        [TestCase]
+        public void InvalidRuntimePolicyDetailsRemainBoundedAndLocalAtStartupAndRefresh()
+        {
+            const string Sensitive = "PRIVATE-CONFIG-";
+            using MockTracer tracer = new MockTracer();
+            string value = Sensitive + new string('x', 100_000);
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(tracer, value, value);
+            options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(2));
+            options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(0);
+            options.Refresh("3", "4");
+            options.Refresh(value, value);
+            options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(3));
+            options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(4);
+            foreach (MockTracer.RecordedEvent entry in tracer.SnapshotRelatedEvents().Where(e => (e.Keyword & GVFS.Common.Tracing.Keywords.Telemetry) != 0))
+            {
+                GVFSJsonOptions.Serialize(entry.Metadata).Contains(Sensitive).ShouldBeFalse();
+                entry.Metadata.ContainsKey("Error").ShouldBeFalse();
+            }
+
+            tracer.RelatedWarningEvents.Count.ShouldEqual(4);
+            foreach (string warning in tracer.RelatedWarningEvents)
+            {
+                Assert.That(warning.Length, Is.LessThan(2500));
+                warning.ShouldContain(Sensitive);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RuntimePolicyStartupAcceptsCompletedSlowSnapshotsButRefreshRejectsExpiredSnapshots(bool readSucceeds)
+        {
+            using MockTracer tracer = new MockTracer();
+            int reads = 0;
+            using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                tracer,
+                GitConfigOptionsProvider.CreateRegistrations(tracer),
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    reads++;
+                    snapshot = new GitConfigSnapshot(new Dictionary<string, string?>
+                    {
+                        { "gvfs.status-cache-backoff-seconds", reads == 1 ? "7" : "8" },
+                        { "gvfs.max-active-enumerations", reads == 1 ? "9" : "10" },
+                    });
+                    error = readSucceeds ? null : "The initial snapshot is unavailable.";
+                    cancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+                    return readSucceeds;
+                },
+                Timeout.InfiniteTimeSpan,
+                TimeSpan.FromMilliseconds(25),
+                TimeSpan.FromSeconds(2),
+                loadInitial: true);
+            reads.ShouldEqual(1);
+            IOptionsMonitor<GitStatusCacheConfig> status = provider.GetStatusCacheOptions();
+            IOptionsMonitor<ActiveEnumerationConfig> enumerations = provider.GetActiveEnumerationOptions();
+            status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(readSucceeds ? 7 : 2));
+            enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(readSucceeds ? 9 : 0);
+            provider.Refresh();
+            reads.ShouldEqual(2);
+            status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(readSucceeds ? 7 : 2));
+            enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(readSucceeds ? 9 : 0);
+            Assert.IsNotNull(provider.LastFailure);
+        }
+
         [TestCase(0)]
         [TestCase(1)]
         [TestCase(2)]

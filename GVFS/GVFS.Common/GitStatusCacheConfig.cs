@@ -14,6 +14,11 @@ namespace GVFS.Common
 
         private static readonly TimeSpan DefaultBackoffTime = TimeSpan.FromSeconds(2);
 
+        public GitStatusCacheConfig()
+            : this(DefaultBackoffTime)
+        {
+        }
+
         public GitStatusCacheConfig(TimeSpan backOffTime)
         {
             this.BackoffTime = backOffTime;
@@ -22,6 +27,28 @@ namespace GVFS.Common
         public static GitStatusCacheConfig DefaultConfig { get; } = new GitStatusCacheConfig(DefaultBackoffTime);
 
         public TimeSpan BackoffTime { get; private set; }
+
+        internal static GitConfigOptionsMonitor<GitStatusCacheConfig> CreateOptionsRegistration()
+        {
+            return new GitConfigOptionsMonitor<GitStatusCacheConfig>(
+                new[] { GVFSConstants.GitConfig.GitStatusCacheBackoffConfig },
+                DefaultConfig,
+                (GitConfigSnapshot snapshot, out GitStatusCacheConfig options, out string error) =>
+                {
+                    snapshot.TryGetValue(GVFSConstants.GitConfig.GitStatusCacheBackoffConfig, out string rawValue);
+                    options = null;
+                    if (!GitConfigHelper.TryParseIntSetting(
+                        GVFSConstants.GitConfig.GitStatusCacheBackoffConfig, rawValue,
+                        (int)DefaultBackoffTime.TotalSeconds, 0, out int seconds, out error))
+                    {
+                        return false;
+                    }
+
+                    options = new GitStatusCacheConfig(TimeSpan.FromSeconds(seconds));
+                    return true;
+                },
+                (left, right) => left.BackoffTime == right.BackoffTime);
+        }
 
         public static bool TryLoadFromGitConfig(ITracer tracer, Enlistment enlistment, out GitStatusCacheConfig gitStatusCacheConfig, out string error)
         {

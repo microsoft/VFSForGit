@@ -59,7 +59,6 @@ namespace GVFS.Mount
 
         private CacheServerInfo cacheServer;
         private readonly GitConfigOptionsProvider optionsProvider;
-        private GitStatusCacheConfig gitStatusCacheConfig;
 
         private GVFSContext context;
         private GVFSGitObjects gitObjects;
@@ -87,13 +86,12 @@ namespace GVFS.Mount
         // a folder dehydrate request
         private volatile bool resetForDehydrateInProgress;
 
-        internal InProcessMount(ITracer tracer, MountProcessResources mountResources, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, GitConfigOptionsProvider optionsProvider, GitStatusCacheConfig gitStatusCacheConfig, bool showDebugWindow)
+        internal InProcessMount(ITracer tracer, MountProcessResources mountResources, GVFSEnlistment enlistment, string mountId, string primaryEnlistmentId, CacheServerInfo cacheServer, GitConfigOptionsProvider optionsProvider, bool showDebugWindow)
         {
             this.tracer = tracer;
             this.mountId = mountId;
             this.primaryEnlistmentId = primaryEnlistmentId;
             this.optionsProvider = optionsProvider;
-            this.gitStatusCacheConfig = gitStatusCacheConfig;
             this.cacheServer = cacheServer;
             this.enlistment = enlistment;
             this.showDebugWindow = showDebugWindow;
@@ -1653,9 +1651,13 @@ namespace GVFS.Mount
 
             GitObjectsHttpRequestor objectRequestor = new GitObjectsHttpRequestor(this.context.Tracer, this.context.Enlistment, cache, this.optionsProvider.GetRetryOptions());
             this.gitObjects = new GVFSGitObjects(this.context, objectRequestor);
-            FileSystemVirtualizer virtualizer = this.CreateOrReportAndExit(() => GVFSPlatformLoader.CreateFileSystemVirtualizer(this.context, this.gitObjects), "Failed to create src folder virtualizer");
+            FileSystemVirtualizer virtualizer = this.CreateOrReportAndExit(
+                () => GVFSPlatformLoader.CreateFileSystemVirtualizer(this.context, this.gitObjects, this.optionsProvider.GetActiveEnumerationOptions()),
+                "Failed to create src folder virtualizer");
 
-            GitStatusCache gitStatusCache = (!this.context.Unattended && GVFSPlatform.Instance.IsGitStatusCacheSupported()) ? new GitStatusCache(this.context, this.gitStatusCacheConfig) : null;
+            GitStatusCache gitStatusCache = (!this.context.Unattended && GVFSPlatform.Instance.IsGitStatusCacheSupported())
+                ? new GitStatusCache(this.context, this.optionsProvider.GetStatusCacheOptions())
+                : null;
             if (gitStatusCache != null)
             {
                 this.tracer.RelatedInfo(10389, "Git status cache enabled. Backoff time: {0}ms", this.gitStatusCacheConfig.BackoffTime.TotalMilliseconds);

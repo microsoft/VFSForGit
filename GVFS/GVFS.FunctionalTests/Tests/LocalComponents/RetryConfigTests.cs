@@ -18,6 +18,45 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
     [TestFixture]
     public class RetryConfigTests
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RuntimePoliciesRefreshTogetherThroughBothGitBackends(bool useGit)
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                    "[gvfs]\n\tstatus-cache-backoff-seconds = 9\n\tmax-active-enumerations = 20\n");
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                using MockTracer tracer = new MockTracer();
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                    tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                IOptionsMonitor<GitStatusCacheConfig> status = provider.GetStatusCacheOptions();
+                IOptionsMonitor<ActiveEnumerationConfig> enumerations = provider.GetActiveEnumerationOptions();
+                status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(9));
+                enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(20);
+                string config = Path.Combine(repo.WorkingDirectory, ".git", "config");
+                File.WriteAllText(config,
+                    "[gvfs]\n\tstatus-cache-backoff-seconds = 0\n\tmax-active-enumerations = 1\n");
+                provider.Refresh();
+                status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.Zero);
+                enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(1);
+                File.WriteAllText(config,
+                    "[gvfs]\n\tstatus-cache-backoff-seconds = -1\n\tmax-active-enumerations = 0\n");
+                provider.Refresh();
+                status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.Zero);
+                enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(0);
+                File.WriteAllText(config,
+                    "[gvfs]\n\tstatus-cache-backoff-seconds = 3\n\tmax-active-enumerations = invalid\n");
+                provider.Refresh();
+                status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(3));
+                enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(0);
+                File.WriteAllText(config, string.Empty);
+                provider.Refresh();
+                status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(2));
+                enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(0);
+            });
+        }
+
         [TestCase(false, false)]
         [TestCase(true, false)]
         [TestCase(false, true)]

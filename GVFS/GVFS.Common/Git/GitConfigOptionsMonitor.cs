@@ -18,7 +18,7 @@ namespace GVFS.Common.Git
         where TOptions : class
     {
         private readonly string[] _names;
-        private readonly Func<GitConfigSnapshot?, string?, TOptions> _loadInitial;
+        private readonly Func<GitConfigSnapshot?, string?, TOptions>? _loadInitial;
         private readonly TryParseOptions _parse;
         private readonly Func<TOptions, TOptions, bool> _valuesEqual;
         private readonly Action<TOptions>? _onReload;
@@ -35,14 +35,22 @@ namespace GVFS.Common.Git
         internal GitConfigOptionsMonitor(
             string[] names,
             TOptions defaults,
-            Func<GitConfigSnapshot?, string?, TOptions> loadInitial,
+            TryParseOptions parse,
+            Func<TOptions, TOptions, bool> valuesEqual)
+            : this(names, defaults, null, parse, valuesEqual)
+        {
+        }
+
+        internal GitConfigOptionsMonitor(
+            string[] names,
+            TOptions defaults,
+            Func<GitConfigSnapshot?, string?, TOptions>? loadInitial,
             TryParseOptions parse,
             Func<TOptions, TOptions, bool> valuesEqual,
             Action<TOptions>? onReload = null)
         {
             ArgumentNullException.ThrowIfNull(names);
             ArgumentNullException.ThrowIfNull(defaults);
-            ArgumentNullException.ThrowIfNull(loadInitial);
             ArgumentNullException.ThrowIfNull(parse);
             ArgumentNullException.ThrowIfNull(valuesEqual);
             this._names = (string[])names.Clone();
@@ -99,9 +107,24 @@ namespace GVFS.Common.Git
             this._clearFailure = clearFailure;
             try
             {
-                TOptions value = this._loadInitial(snapshot, error);
-                ArgumentNullException.ThrowIfNull(value);
-                this._accepted = value;
+                if (this._loadInitial != null)
+                {
+                    TOptions value = this._loadInitial(snapshot, error);
+                    ArgumentNullException.ThrowIfNull(value);
+                    this._accepted = value;
+                }
+                else if (snapshot != null)
+                {
+                    if (this._parse(snapshot, out TOptions value, out string? parseError))
+                    {
+                        ArgumentNullException.ThrowIfNull(value);
+                        this._accepted = value;
+                    }
+                    else
+                    {
+                        reportFailure(this.OptionsType, "Initialize", parseError ?? "The options value is invalid.");
+                    }
+                }
             }
             catch (Exception e)
             {

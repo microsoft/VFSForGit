@@ -21,6 +21,8 @@ using GVFS.Common.Git;
 using GVFS.UnitTests.Mock.Virtualization.BlobSize;
 using GVFS.Virtualization.Projection;
 using System.Reflection;
+using Microsoft.Extensions.Options;
+using Moq;
 
 namespace GVFS.UnitTests.Windows.Virtualization
 {
@@ -1415,6 +1417,105 @@ namespace GVFS.UnitTests.Windows.Virtualization
         }
 
         [TestCase]
+        public void LiveEnumerationThresholdAppliesAtTheExistingSweepBoundary()
+        {
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(this.Repo.Context.Tracer);
+            using WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo, new[] { "test" });
+            tester.GitIndexProjection.EnumerationInMemory = true;
+            tester.WindowsVirtualizer.ActiveEnumerationOptionsForTest = options.Provider.GetActiveEnumerationOptions();
+            tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.FromMilliseconds(-1);
+            Guid first = Guid.NewGuid();
+            Guid second = Guid.NewGuid();
+            Guid third = Guid.NewGuid();
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                1, first, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                2, second, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            options.Refresh(null, "2");
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeTrue();
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeTrue();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(second).ShouldBeTrue();
+            options.Refresh(null, "1");
+            // A change alone does not evict, and the previous sweep still throttles the callback.
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                3, third, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeTrue();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(second).ShouldBeTrue();
+            tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.FromMinutes(5);
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeTrue();
+            tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.FromMilliseconds(-1);
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            tester.MockVirtualization.RequiredCallbacks.EndDirectoryEnumerationCallback(first).ShouldEqual(HResult.InternalError);
+            tester.MockVirtualization.RequiredCallbacks.EndDirectoryEnumerationCallback(second).ShouldEqual(HResult.InternalError);
+            tester.MockVirtualization.RequiredCallbacks.EndDirectoryEnumerationCallback(third).ShouldEqual(HResult.InternalError);
+            options.Refresh(null, "0");
+            Guid retained = Guid.NewGuid();
+            Guid alsoRetained = Guid.NewGuid();
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                4, retained, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                5, alsoRetained, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(retained).ShouldBeTrue();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(alsoRetained).ShouldBeTrue();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeFalse();
+            options.Refresh(null, "1");
+            options.Refresh(null, "invalid");
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(retained).ShouldBeFalse();
+            Guid removedKeyFirst = Guid.NewGuid();
+            Guid removedKeySecond = Guid.NewGuid();
+            options.Refresh(null, null);
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                6, removedKeyFirst, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                7, removedKeySecond, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            tester.MockVirtualization.RequiredCallbacks.EndDirectoryEnumerationCallback(removedKeyFirst).ShouldEqual(HResult.Ok);
+            tester.MockVirtualization.RequiredCallbacks.EndDirectoryEnumerationCallback(removedKeySecond).ShouldEqual(HResult.Ok);
+        }
+
+        [TestCase]
+        public void EnumerationSweepUsesOneThresholdForDecisionsAndDiagnosticsDuringAChange()
+        {
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(this.Repo.Context.Tracer, null, "1");
+            using WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo, new[] { "test" });
+            tester.GitIndexProjection.EnumerationInMemory = true;
+            tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.FromMilliseconds(-1);
+            Guid first = Guid.NewGuid();
+            Guid second = Guid.NewGuid();
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                1, first, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            tester.MockVirtualization.RequiredCallbacks.StartDirectoryEnumerationCallback(
+                2, second, "test", TriggeringProcessId, TriggeringProcessImageFileName).ShouldEqual(HResult.Ok);
+            Mock<IOptionsMonitor<ActiveEnumerationConfig>> changing = new Mock<IOptionsMonitor<ActiveEnumerationConfig>>();
+            changing.SetupGet(m => m.CurrentValue).Returns(() =>
+            {
+                ActiveEnumerationConfig captured = options.Provider.GetActiveEnumerationOptions().CurrentValue;
+                options.Refresh(null, "0");
+                return captured;
+            });
+            tester.WindowsVirtualizer.ActiveEnumerationOptionsForTest = changing.Object;
+            tester.WindowsVirtualizer.ForceEnumerationEvictionSweepForTest();
+            changing.VerifyGet(m => m.CurrentValue, Times.Once());
+            options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(0);
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(first).ShouldBeFalse();
+            tester.WindowsVirtualizer.ActiveEnumerationsContainsForTest(second).ShouldBeFalse();
+            MockTracer tracer = (MockTracer)this.Repo.Context.Tracer;
+            MockTracer.RecordedEvent eviction = tracer.SnapshotRelatedEvents().Single(e => e.Name == "EvictStaleEnumerations");
+            eviction.Metadata["maxActiveEnumerations"].ShouldEqual(1);
+            eviction.Metadata["evictedCount"].ShouldEqual(2);
+        }
+
+        private static IOptionsMonitor<ActiveEnumerationConfig> FixedEnumerationOptions(int maximum)
+        {
+            return Moq.Mock.Of<IOptionsMonitor<ActiveEnumerationConfig>>(m => m.CurrentValue == new ActiveEnumerationConfig(maximum));
+        }
+
+        [TestCase]
         public void StaleEnumerationsAreNotEvictedWhenDisabled()
         {
             using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo, new[] { "test" }))
@@ -1423,7 +1524,7 @@ namespace GVFS.UnitTests.Windows.Virtualization
 
                 // Eviction is disabled by default (gvfs.max-active-enumerations unset => 0). Even with
                 // a zero stale timeout - which would make every enumeration eligible - nothing is evicted.
-                tester.WindowsVirtualizer.MaxActiveEnumerationsForTest = 0;
+                tester.WindowsVirtualizer.ActiveEnumerationOptionsForTest = FixedEnumerationOptions(0);
                 tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.Zero;
 
                 Guid firstId = Guid.NewGuid();
@@ -1448,7 +1549,7 @@ namespace GVFS.UnitTests.Windows.Virtualization
                 tester.GitIndexProjection.EnumerationInMemory = true;
 
                 // Enable eviction above 1 live enumeration, treating anything idle longer than 20ms as stale.
-                tester.WindowsVirtualizer.MaxActiveEnumerationsForTest = 1;
+                tester.WindowsVirtualizer.ActiveEnumerationOptionsForTest = FixedEnumerationOptions(1);
                 tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.FromMilliseconds(20);
 
                 Guid staleId = Guid.NewGuid();
@@ -1476,7 +1577,7 @@ namespace GVFS.UnitTests.Windows.Virtualization
             {
                 tester.GitIndexProjection.EnumerationInMemory = true;
 
-                tester.WindowsVirtualizer.MaxActiveEnumerationsForTest = 1;
+                tester.WindowsVirtualizer.ActiveEnumerationOptionsForTest = FixedEnumerationOptions(1);
                 tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.FromMilliseconds(20);
 
                 Guid staleId = Guid.NewGuid();
@@ -1564,7 +1665,7 @@ namespace GVFS.UnitTests.Windows.Virtualization
             using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo, new[] { "test" }))
             {
                 tester.GitIndexProjection.EnumerationInMemory = true;
-                tester.WindowsVirtualizer.MaxActiveEnumerationsForTest = 1;
+                tester.WindowsVirtualizer.ActiveEnumerationOptionsForTest = FixedEnumerationOptions(1);
                 tester.WindowsVirtualizer.ActiveEnumerationStaleTimeoutForTest = TimeSpan.FromMilliseconds(20);
 
                 Guid staleId = Guid.NewGuid();
