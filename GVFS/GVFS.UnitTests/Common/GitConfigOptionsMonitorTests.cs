@@ -26,7 +26,7 @@ namespace GVFS.UnitTests.Common
             using MockTracer tracer = new MockTracer();
             RetryConfig initial = new RetryConfig(1, TimeSpan.FromSeconds(2));
             RetryConfig candidate = initial;
-            using GitConfigOptionsMonitor<RetryConfig> monitor = CreateMonitor(
+            using MockGitConfigOptionsMonitor monitor = CreateMonitor(
                 tracer,
                 initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
@@ -77,7 +77,7 @@ namespace GVFS.UnitTests.Common
                 return true;
             };
             RetryConfig.TryLoadFromGitConfig(readConfig, out RetryConfig initial, out _).ShouldBeTrue();
-            using GitConfigOptionsMonitor<RetryConfig> monitor = CreateMonitor(
+            using MockGitConfigOptionsMonitor monitor = CreateMonitor(
                 tracer,
                 initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
@@ -114,7 +114,7 @@ namespace GVFS.UnitTests.Common
             using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 1\n");
             using MockTracer tracer = new MockTracer();
             RetryConfig.ConfigStringReader reader = RetryConfig.CreateLibGit2Reader(tracer, repo.WorkingDirectory);
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer,
                 RetryConfig.LoadFromGitConfig(tracer, reader),
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
@@ -140,7 +140,7 @@ namespace GVFS.UnitTests.Common
             using MockTracer tracer = new MockTracer();
             RetryConfig initial = new RetryConfig(2);
             bool fails = true;
-            using GitConfigOptionsMonitor<RetryConfig> monitor = CreateMonitor(
+            using MockGitConfigOptionsMonitor monitor = CreateMonitor(
                 tracer,
                 initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
@@ -168,7 +168,7 @@ namespace GVFS.UnitTests.Common
             using ManualResetEventSlim finish = new ManualResetEventSlim();
             using ManualResetEventSlim disposed = new ManualResetEventSlim();
             using ManualResetEventSlim completed = new ManualResetEventSlim();
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer,
                 new RetryConfig(),
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
@@ -229,7 +229,7 @@ namespace GVFS.UnitTests.Common
             using ManualResetEventSlim changed = new ManualResetEventSlim();
             int fail = 1;
             RetryConfig initial = new RetryConfig(1);
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer,
                 initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
@@ -268,7 +268,7 @@ namespace GVFS.UnitTests.Common
         {
             using MockTracer tracer = new MockTracer();
             RetryConfig candidate = new RetryConfig(1);
-            using GitConfigOptionsMonitor<RetryConfig> monitor = CreateMonitor(
+            using MockGitConfigOptionsMonitor monitor = CreateMonitor(
                 tracer, candidate,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -297,7 +297,7 @@ namespace GVFS.UnitTests.Common
         {
             using ThrowingTracer tracer = new ThrowingTracer();
             RetryConfig candidate = new RetryConfig(1);
-            using GitConfigOptionsMonitor<RetryConfig> monitor = CreateMonitor(
+            using MockGitConfigOptionsMonitor monitor = CreateMonitor(
                 tracer, candidate,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -329,7 +329,7 @@ namespace GVFS.UnitTests.Common
         {
             using MockTracer tracer = new MockTracer();
             RetryConfig initial = new RetryConfig(1);
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer, initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -356,7 +356,7 @@ namespace GVFS.UnitTests.Common
         public void ReloadErrorTelemetryAndRetainedStateDoNotContainRawUnboundedValues()
         {
             using MockTracer tracer = new MockTracer();
-            using GitConfigOptionsMonitor<RetryConfig> monitor = CreateMonitor(
+            using MockGitConfigOptionsMonitor monitor = CreateMonitor(
                 tracer, new RetryConfig(1),
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -385,7 +385,7 @@ namespace GVFS.UnitTests.Common
             using ManualResetEventSlim reading = new ManualResetEventSlim();
             using ManualResetEventSlim release = new ManualResetEventSlim();
             using ManualResetEventSlim completed = new ManualResetEventSlim();
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer, new RetryConfig(1),
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -420,7 +420,7 @@ namespace GVFS.UnitTests.Common
             using MockTracer tracer = new MockTracer();
             using ManualResetEventSlim changed = new ManualResetEventSlim();
             using ManualResetEventSlim allowRead = new ManualResetEventSlim();
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer, new RetryConfig(1),
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -448,7 +448,7 @@ namespace GVFS.UnitTests.Common
         {
             using MockTracer tracer = new MockTracer();
             using ManualResetEventSlim reading = new ManualResetEventSlim();
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer, new RetryConfig(1),
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -477,6 +477,7 @@ namespace GVFS.UnitTests.Common
             using MockTracer tracer = new MockTracer();
             using ManualResetEventSlim timedOut = new ManualResetEventSlim();
             using ManualResetEventSlim changed = new ManualResetEventSlim();
+            using ManualResetEventSlim callbackStarted = new ManualResetEventSlim();
             int fail = 1;
             RetryConfig initial = new RetryConfig(1);
             tracer.RelatedEventCallback = (name, metadata) =>
@@ -486,7 +487,7 @@ namespace GVFS.UnitTests.Common
                     timedOut.Set();
                 }
             };
-            using GitConfigOptionsMonitor<RetryConfig> monitor = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer, initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
@@ -495,8 +496,13 @@ namespace GVFS.UnitTests.Common
                     if (Volatile.Read(ref fail) != 0)
                     {
                         using CancellationTokenRegistration registration =
-                            cancellation.Register(() => throw new IOException("Deadline callback failed."));
+                            cancellation.Register(() =>
+                            {
+                                callbackStarted.Set();
+                                throw new IOException("Deadline callback failed.");
+                            });
                         cancellation.WaitHandle.WaitOne();
+                        callbackStarted.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
                         cancellation.ThrowIfCancellationRequested();
                     }
 
@@ -540,12 +546,12 @@ namespace GVFS.UnitTests.Common
             }
         }
 
-        private static GitConfigOptionsMonitor<RetryConfig> CreateMonitor(
+        private static MockGitConfigOptionsMonitor CreateMonitor(
             MockTracer tracer,
             RetryConfig initial,
-            GitConfigOptionsMonitor<RetryConfig>.TryReadOptions read)
+            MockGitConfigOptionsMonitor.TryReadOptions read)
         {
-            return new GitConfigOptionsMonitor<RetryConfig>(tracer, initial, read, SameValues, Timeout.InfiniteTimeSpan);
+            return new MockGitConfigOptionsMonitor(tracer, initial, read, SameValues, Timeout.InfiniteTimeSpan);
         }
 
         private static bool SameValues(RetryConfig left, RetryConfig right)

@@ -253,6 +253,20 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        public void LibGit2GroupPreservesPresenceForBareEmptyAndAbsentKeys()
+        {
+            using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                "[gvfs]\n\ttest-bare\n\ttest-empty = \"\"\n");
+            LibGit2Repo.TryGetConfigStrings(NullTracer.Instance, repo.WorkingDirectory,
+                new[] { "gvfs.test-bare", "gvfs.test-empty", "gvfs.test-absent" },
+                out Dictionary<string, string> values, out string error).ShouldBeTrue(error);
+            values.ContainsKey("gvfs.test-absent").ShouldBeFalse();
+            values.ContainsKey("gvfs.test-bare").ShouldBeTrue();
+            values["gvfs.test-bare"].ShouldBeNull();
+            values["gvfs.test-empty"].ShouldEqual(string.Empty);
+        }
+
+        [TestCase]
         public void LibGit2RejectsAnIncompatibleGroupWithoutPartialValues()
         {
             using RetryConfigTestRepository repo = new RetryConfigTestRepository(

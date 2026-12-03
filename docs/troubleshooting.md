@@ -105,6 +105,10 @@ git config --global gvfs.read-timeout-seconds 120
 
 Do not use this setting to limit the total download time.
 Mounted enlistments refresh all three retry values every 10 seconds.
+One enlistment-owned provider reads the registered configuration in one batch.
+Each options type retains its own accepted value and change notifications.
+A shared read error keeps all types unchanged.
+An invalid value blocks only its own options type.
 New HTTP retry sequences use the refreshed values.
 Active retry sequences and response bodies retain their original values.
 No remount is necessary.

@@ -421,11 +421,28 @@ namespace GVFS.Common.Git
 
         private static string ReadSnapshotString(IntPtr snapshotHandle, string name)
         {
-            // The snapshot owns this UTF-8 pointer. Copy it without transferring ownership.
-            Native.ResultCode resultCode = Native.Config.GetString(out IntPtr valuePtr, snapshotHandle, name);
-            if (resultCode == Native.ResultCode.NotFound)
+            Native.ResultCode result = Native.Config.GetString(out IntPtr pointer, snapshotHandle, name);
+            if (result == Native.ResultCode.NotFound)
             {
                 return null;
+            }
+
+            if (result != Native.ResultCode.Success)
+            {
+                throw new LibGit2Exception($"Failed to get config value for '{name}': {Native.GetLastError()}");
+            }
+
+            return pointer == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(pointer);
+        }
+
+        private static bool TryReadSnapshotString(IntPtr snapshotHandle, string name, out string value)
+        {
+            value = null;
+            // Copy the UTF-8 value before releasing its entry.
+            Native.ResultCode resultCode = Native.Config.GetEntry(out IntPtr entryPointer, snapshotHandle, name);
+            if (resultCode == Native.ResultCode.NotFound)
+            {
+                return false;
             }
 
             if (resultCode != Native.ResultCode.Success)
@@ -433,7 +450,15 @@ namespace GVFS.Common.Git
                 throw new LibGit2Exception($"Failed to get config value for '{name}': {Native.GetLastError()}");
             }
 
-            return valuePtr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(valuePtr);
+            try
+            {
+                value = Marshal.PtrToStructure<Native.Config.GitConfigEntry>(entryPointer).GetValue();
+                return true;
+            }
+            finally
+            {
+                Native.Config.FreeEntry(entryPointer);
+            }
         }
 
         /// <summary>
@@ -834,7 +859,10 @@ namespace GVFS.Common.Git
                                     Dictionary<string, string> entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                                     foreach (string name in names)
                                     {
-                                        entries.Add(name, ReadSnapshotString(snapshot, name));
+                                        if (TryReadSnapshotString(snapshot, name, out string value))
+                                        {
+                                            entries.Add(name, value);
+                                        }
                                     }
 
                                     return entries;
@@ -1274,6 +1302,12 @@ namespace GVFS.Common.Git
 
                 [DllImport(Git2NativeLibName, EntryPoint = "git_config_get_string")]
                 public static extern ResultCode GetString(out IntPtr value, IntPtr configHandle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+                [DllImport(Git2NativeLibName, EntryPoint = "git_config_get_entry")]
+                public static extern ResultCode GetEntry(out IntPtr entry, IntPtr configHandle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+                [DllImport(Git2NativeLibName, EntryPoint = "git_config_entry_free")]
+                public static extern void FreeEntry(IntPtr entry);
 
                 [DllImport(Git2NativeLibName, EntryPoint = "git_config_get_multivar_foreach")]
                 public static extern ResultCode GetMultivarForeach(

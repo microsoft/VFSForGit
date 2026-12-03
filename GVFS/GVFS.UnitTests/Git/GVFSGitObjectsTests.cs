@@ -58,7 +58,7 @@ namespace GVFS.UnitTests.Git
             using MockTracer tracer = new MockTracer();
             RetryConfig initial = new RetryConfig(1);
             RetryConfig candidate = initial;
-            using GitConfigOptionsMonitor<RetryConfig> options = new GitConfigOptionsMonitor<RetryConfig>(
+            using MockGitConfigOptionsMonitor options = new MockGitConfigOptionsMonitor(
                 tracer, initial,
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
                 {
