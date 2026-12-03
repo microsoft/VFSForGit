@@ -179,6 +179,7 @@ FOR %%P IN (
     "%VFS_SRCDIR%\GVFS\GVFS.Service\GVFS.Service.csproj"
     "%VFS_SRCDIR%\GVFS\FastFetch\FastFetch.csproj"
     "%VFS_SRCDIR%\GVFS\GVFS.UnitTests\GVFS.UnitTests.csproj"
+    "%VFS_SRCDIR%\GVFS\GVFS.CommandLine.Tests\GVFS.CommandLine.Tests.csproj"
     "%VFS_SRCDIR%\GVFS\GVFS.FunctionalTests\GVFS.FunctionalTests.csproj"
     "%VFS_SRCDIR%\GVFS\GVFS.PerfProfiling\GVFS.PerfProfiling.csproj"
 ) DO (

@@ -1,6 +1,9 @@
 using System;
+using System.Diagnostics;
+using System.Threading;
 using GVFS.Common.Tracing;
 using GVFS.Tests.Should;
+using GVFS.UnitTests.Category;
 using Moq;
 using NUnit.Framework;
 
@@ -9,6 +12,46 @@ namespace GVFS.UnitTests.Tracing
     [TestFixture]
     public class QueuedPipeStringWriterTests
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void FlushTimesOutForAnInFlightWriteOrAFullQueue(bool fullQueue)
+        {
+            using (ManualResetEventSlim entered = new ManualResetEventSlim())
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            using (QueuedPipeStringWriter writer = new QueuedPipeStringWriter(
+                () =>
+                {
+                    entered.Set();
+                    release.Wait();
+                    throw new Exception("Synthetic unavailable pipe");
+                },
+                eventSink: null,
+                maxQueueSize: 1))
+            {
+                writer.Start();
+                try
+                {
+                    Assert.That(writer.TryEnqueue("In flight"), Is.True);
+                    Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+                    if (fullQueue)
+                    {
+                        Assert.That(writer.TryEnqueue("Queued"), Is.True);
+                    }
+
+                    Stopwatch elapsed = Stopwatch.StartNew();
+                    Assert.That(writer.TryFlush(TimeSpan.FromMilliseconds(100)), Is.False);
+                    Assert.That(elapsed.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
+                }
+                finally
+                {
+                    release.Set();
+                }
+
+                Assert.That(writer.TryFlush(TimeSpan.FromSeconds(5)), Is.True);
+            }
+        }
+
         [TestCase]
         public void Stop_RaisesStateStopped()
         {

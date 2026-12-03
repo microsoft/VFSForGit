@@ -132,7 +132,7 @@ namespace GVFS.Common.Git
                 this.Notify(() => listener(value, name)));
         }
 
-        public void Dispose()
+        public void RequestStop()
         {
             if (Interlocked.Exchange(ref this._disposed, 1) == 0)
             {
@@ -149,6 +149,11 @@ namespace GVFS.Common.Git
                 }
             }
 
+        }
+
+        public void Dispose()
+        {
+            this.RequestStop();
             if (this._workerStarted && Thread.CurrentThread != this._worker &&
                 !this._worker.Join(this._shutdownTimeout))
             {

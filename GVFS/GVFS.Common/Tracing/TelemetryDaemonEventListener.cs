@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO.Pipes;
 using GVFS.Common.Git;
 using System.Text.Json;
@@ -79,6 +80,14 @@ namespace GVFS.Common.Tracing
             }
 
             base.Dispose();
+        }
+
+        internal bool TryFlush(TimeSpan timeout)
+        {
+            Stopwatch elapsed = Stopwatch.StartNew();
+            this.aggregator.Flush(this.SendMessage);
+            TimeSpan remaining = timeout - elapsed.Elapsed;
+            return this.pipeWriter.TryFlush(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
         }
 
         void IQueuedPipeStringWriterEventSink.OnStateChanged(

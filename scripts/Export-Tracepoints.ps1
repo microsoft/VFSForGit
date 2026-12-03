@@ -19,7 +19,7 @@ if (!$OutputPath) {
 }
 
 # Read compiler metadata, not trimmed/AOT publish output. Build every producer first.
-$projects = 'GVFS.Common', 'GVFS.Platform.Windows', 'GVFS.Virtualization', 'GVFS', 'GVFS.Mount', 'GVFS.Hooks', 'GVFS.Service', 'FastFetch', 'GVFS.PerfProfiling', 'GVFS.UnitTests', 'GVFS.FunctionalTests'
+$projects = 'GVFS.Common', 'GVFS.Platform.Windows', 'GVFS.Virtualization', 'GVFS', 'GVFS.Mount', 'GVFS.Hooks', 'GVFS.Service', 'FastFetch', 'GVFS.PerfProfiling', 'GVFS.UnitTests', 'GVFS.CommandLine.Tests', 'GVFS.FunctionalTests'
 $assemblies = foreach ($project in $projects) {
     $assembly = Join-Path $out "$project\bin\$Configuration\net10.0-windows10.0.17763.0\win-$Arch\$project.dll"
     if (!(Test-Path -LiteralPath $assembly -PathType Leaf)) {

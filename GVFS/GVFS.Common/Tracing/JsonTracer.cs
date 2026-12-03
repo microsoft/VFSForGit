@@ -108,6 +108,28 @@ namespace GVFS.Common.Tracing
             }
         }
 
+        /// <summary>
+        /// Waits for pending telemetry write attempts within the timeout.
+        /// Listener diagnostics report transport failures; completion does not acknowledge collector receipt.
+        /// </summary>
+        public bool TryFlushTelemetry(TimeSpan timeout)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+
+            Stopwatch elapsed = Stopwatch.StartNew();
+            foreach (TelemetryDaemonEventListener listener in this.listeners.OfType<TelemetryDaemonEventListener>())
+            {
+                TimeSpan remaining = timeout - elapsed.Elapsed;
+                if (!listener.TryFlush(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                {
+                    this.RelatedWarning(11200, "Telemetry pipe flush timed out. Pending messages can be lost when the process exits.");
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         public void AddEventListener(EventListener listener)
         {
             if (this.isDisposed)

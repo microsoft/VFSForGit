@@ -45,6 +45,7 @@ namespace GVFS.Virtualization
 
         private GitStatusCache gitStatusCache;
         private bool enableGitStatusCache;
+        private bool virtualizationStarted;
 
         public FileSystemCallbacks(
             GVFSContext context,
@@ -178,6 +179,7 @@ namespace GVFS.Virtualization
                 return false;
             }
 
+            this.virtualizationStarted = true;
             return true;
         }
 
@@ -191,7 +193,11 @@ namespace GVFS.Virtualization
             this.backgroundFileSystemTaskRunner.Shutdown();
             this.GitIndexProjection.Shutdown();
             this.BlobSizes.Shutdown();
-            this.fileSystemVirtualizer.Stop();
+            if (this.virtualizationStarted)
+            {
+                this.fileSystemVirtualizer.Stop();
+                this.virtualizationStarted = false;
+            }
         }
 
         public void Dispose()
