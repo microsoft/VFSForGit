@@ -1,5 +1,6 @@
 using GVFS.Common;
 using GVFS.Common.Git;
+using GVFS.Common.Tracing;
 using GVFS.Tests.Should;
 using GVFS.FunctionalTests.Properties;
 using GVFS.UnitTests.Mock.Common;
@@ -7,6 +8,7 @@ using GVFS.UnitTests.Mock.Git;
 using Microsoft.Extensions.Options;
 using NUnit.Framework;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using IsolatedTestProcess = GVFS.FunctionalTests.Tools.IsolatedTestProcess;
@@ -16,6 +18,82 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
     [TestFixture]
     public class RetryConfigTests
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LiveOptionsRetainRepositoryValuesWhenTheBackingRootIsUnavailable(bool useGit)
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository other = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 99\n");
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 2\n");
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                Environment.SetEnvironmentVariable("GIT_DIR", Path.Combine(other.WorkingDirectory, ".git"));
+                using MockTracer tracer = new MockTracer();
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                    tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
+                options.CurrentValue.MaxRetries.ShouldEqual(2);
+                RetryConfig accepted = options.CurrentValue;
+                string unavailable = repo.WorkingDirectory + ".unavailable";
+                Directory.Move(repo.WorkingDirectory, unavailable);
+                try
+                {
+                    provider.Refresh();
+                    options.CurrentValue.ShouldBeSameAs(accepted);
+                    provider.LastFailure.ShouldContain("backing directory is unavailable");
+                }
+                finally
+                {
+                    Directory.Move(unavailable, repo.WorkingDirectory);
+                }
+
+                File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "config"),
+                    "[gvfs]\n\tmax-retries = 3\n");
+                provider.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(3);
+            });
+        }
+
+        [TestCase]
+        public void GroupedGitReaderPreservesUtf8PresenceAndLastScalarWithoutNearMatches()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                const string Value = "caf\u00e9 \u6771\u4eac \U0001F600";
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                    "[gvfs]\n\ttest-label = first\n\ttest-label = \"" + Value + "\"\n" +
+                    "\ttest-bare\n\ttest-empty = \"\"\n\ttest-label-extra = excluded\n");
+                GitProcess git = new ConfigEnlistment(repo.WorkingDirectory).CreateGitProcess(NullTracer.Instance);
+                string pattern = GitConfigSnapshot.CreateGitPattern(
+                    new[] { "GVFS.TEST-LABEL", "gvfs.test-bare", "gvfs.test-empty", "gvfs.test-absent" });
+                git.TryGetConfigEntries(pattern, CancellationToken.None,
+                    out Dictionary<string, List<string>> entries, out string error).ShouldBeTrue(error);
+                entries["gvfs.test-label"].Count.ShouldEqual(2);
+                entries["gvfs.test-label"][1].ShouldEqual(Value);
+                entries["gvfs.test-bare"][0].ShouldBeNull();
+                entries["gvfs.test-empty"][0].ShouldEqual(string.Empty);
+                entries.ContainsKey("gvfs.test-absent").ShouldBeFalse();
+                entries.ContainsKey("gvfs.test-label-extra").ShouldBeFalse();
+            });
+        }
+
+        [TestCase]
+        [Category("ExceptionExpected")]
+        public void FallbackDiagnosticFailuresDoNotPreventTheInitialGitRead()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                    "[includeIf \"onbranch:main\"]\n\tpath = missing.gitconfig\n[gvfs]\n\tmax-retries = 11\n");
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", null);
+                using MockTracer tracer = new ThrowingFallbackTracer();
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                    tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(11);
+                provider.LastFailure.ShouldContain("FallbackDiagnostics");
+            });
+        }
+
         [TestCase]
         public void LiveOptionsObserveIncludesPrecedenceRemovalAndRecovery()
         {
@@ -345,6 +423,19 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     tracer.RelatedWarningEvents.Count.ShouldEqual(0);
                 }
             });
+        }
+
+        private sealed class ThrowingFallbackTracer : MockTracer
+        {
+            public override void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string name, EventMetadata metadata)
+            {
+                if (name == "RetryConfig_ReadWithGit")
+                {
+                    throw new InvalidOperationException("The fallback diagnostic sink failed.");
+                }
+
+                base.RelatedEvent(tracepointId, level, name, metadata);
+            }
         }
 
         private sealed class ConfigEnlistment : Enlistment

@@ -122,12 +122,12 @@ namespace GVFS.Common
             };
         }
 
-        internal static RetryConfig LoadFromGitConfig(ITracer tracer, ConfigStringReader readConfig)
+        internal static RetryConfig LoadFromGitConfig(ITracer tracer, ConfigStringReader readConfig, bool safeDiagnostics = false)
         {
             RetryConfig retryConfig = Create(
-                LoadIntOrDefault(tracer, readConfig, MaxRetriesSetting),
-                LoadIntOrDefault(tracer, readConfig, TimeoutSetting),
-                LoadIntOrDefault(tracer, readConfig, ReadTimeoutSetting));
+                LoadIntOrDefault(tracer, readConfig, MaxRetriesSetting, safeDiagnostics),
+                LoadIntOrDefault(tracer, readConfig, TimeoutSetting, safeDiagnostics),
+                LoadIntOrDefault(tracer, readConfig, ReadTimeoutSetting, safeDiagnostics));
             TraceLoaded(tracer, retryConfig);
             return retryConfig;
         }
@@ -168,7 +168,7 @@ namespace GVFS.Common
                         }
 
                         return snapshot.ReadString(name, out value, out readError);
-                    });
+                    }, safeDiagnostics: true);
                 },
                 (GitConfigSnapshot snapshot, out RetryConfig options, out string error) =>
                     TryLoadFromGitConfig(snapshot.ReadString, out options, out error),
@@ -202,12 +202,28 @@ namespace GVFS.Common
             };
         }
 
-        private static int LoadIntOrDefault(ITracer tracer, ConfigStringReader readConfig, IntSetting setting)
+        private static int LoadIntOrDefault(ITracer tracer, ConfigStringReader readConfig, IntSetting setting, bool safeDiagnostics)
         {
             if (TryLoadInt(readConfig, setting,
                 out int value, out string error, out Exception readException))
             {
                 return value;
+            }
+
+            if (safeDiagnostics)
+            {
+                string detail = readException != null ? GitConfigOptionsProvider.DescribeException(readException) : error;
+                tracer?.RelatedEvent(11303,
+                    EventLevel.Warning,
+                    "RetryConfig_InvalidInitialSetting",
+                    new EventMetadata
+                    {
+                        { "ConfigName", setting.Name },
+                        { "Error", detail != null && detail.Length > 2048 ? detail.Substring(0, 2048) : detail },
+                    },
+                    Keywords.None);
+                error = "InvalidOrUnavailable";
+                readException = null;
             }
 
             EventMetadata metadata = new EventMetadata

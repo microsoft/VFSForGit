@@ -38,7 +38,7 @@ namespace GVFS.Common.Git
             : this(
                   tracer,
                   new GitConfigOptionsRegistration[] { RetryConfig.CreateOptionsRegistration(tracer) },
-                  CreateGitReader(tracer, enlistment),
+                  reportFailure => CreateGitReader(tracer, enlistment, reportFailure),
                   refreshInterval,
                   TimeSpan.FromSeconds(5),
                   TimeSpan.FromSeconds(2),
@@ -54,10 +54,23 @@ namespace GVFS.Common.Git
             TimeSpan readTimeout,
             TimeSpan shutdownTimeout,
             bool loadInitial = false)
+            : this(tracer, registrations, _ => readSnapshot ?? throw new ArgumentNullException(nameof(readSnapshot)),
+                  refreshInterval, readTimeout, shutdownTimeout, loadInitial)
+        {
+        }
+
+        private GitConfigOptionsProvider(
+            ITracer tracer,
+            GitConfigOptionsRegistration[] registrations,
+            Func<Action<Type, string, string>, TryReadSnapshot> createReader,
+            TimeSpan refreshInterval,
+            TimeSpan readTimeout,
+            TimeSpan shutdownTimeout,
+            bool loadInitial)
         {
             ArgumentNullException.ThrowIfNull(tracer);
             ArgumentNullException.ThrowIfNull(registrations);
-            ArgumentNullException.ThrowIfNull(readSnapshot);
+            ArgumentNullException.ThrowIfNull(createReader);
             if (registrations.Length == 0 ||
                 registrations.Select(registration => registration.OptionsType).Distinct().Count() != registrations.Length)
             {
@@ -88,7 +101,7 @@ namespace GVFS.Common.Git
                 throw new ArgumentException("Register at least one Git configuration key.", nameof(registrations));
             }
 
-            this._readSnapshot = readSnapshot;
+            this._readSnapshot = createReader(this.ReportFailure);
             this._refreshInterval = refreshInterval;
             this._readTimeout = readTimeout;
             this._shutdownTimeout = shutdownTimeout;
@@ -98,11 +111,17 @@ namespace GVFS.Common.Git
             {
                 try
                 {
-                    if (!this.TryReadWithDeadline(out initial, out error))
+                    if (!this.TryReadWithDeadline(out initial, out error, acceptCompletedRead: true))
                     {
                         this.ReportFailure(typeof(GitConfigOptionsProvider), "Read", error ?? "The Git configuration read failed.");
                         initial = null;
                     }
+                }
+                catch (OperationCanceledException)
+                {
+                    error = "The Git configuration read timed out.";
+                    initial = null;
+                    this.ReportFailure(typeof(GitConfigOptionsProvider), "ReadTimeout", error);
                 }
                 catch (Exception e)
                 {
@@ -114,7 +133,9 @@ namespace GVFS.Common.Git
 
             foreach (GitConfigOptionsRegistration registration in this._registrations)
             {
-                registration.Initialize(initial, error, this.ReportFailure, this.ClearFailure);
+                registration.Initialize(initial,
+                    initial == null ? "The shared Git configuration read failed. See the local configuration diagnostic." : null,
+                    this.ReportFailure, this.ClearFailure);
             }
 
             this._worker = new Thread(this.Run)
@@ -140,7 +161,7 @@ namespace GVFS.Common.Git
             out GitConfigSnapshot snapshot,
             out string? error);
 
-        public string? LastFailure => Volatile.Read(ref this._lastFailure);
+        internal string? LastFailure => Volatile.Read(ref this._lastFailure);
 
         public IOptionsMonitor<RetryConfig> GetRetryOptions() => this.GetOptions<RetryConfig>();
 
@@ -268,13 +289,14 @@ namespace GVFS.Common.Git
             {
                 return error.ToString();
             }
-            catch
+            catch (Exception formattingError)
             {
-                return error.GetType().Name;
+                return error.GetType().Name + " (exception formatting failed: " + formattingError.GetType().Name + ")";
             }
         }
 
-        private static TryReadSnapshot CreateGitReader(ITracer tracer, Enlistment enlistment)
+        private static TryReadSnapshot CreateGitReader(
+            ITracer tracer, Enlistment enlistment, Action<Type, string, string> reportFailure)
         {
             ArgumentNullException.ThrowIfNull(enlistment);
             string? lastFallbackError = null;
@@ -283,10 +305,16 @@ namespace GVFS.Common.Git
             {
                 snapshot = null!;
                 error = null;
+                string root = enlistment.WorkingDirectoryBackingRoot;
+                if (!Directory.Exists(root))
+                {
+                    error = "The Git configuration backing directory is unavailable.";
+                    return false;
+                }
+
                 if (!LibGit2Repo.EnvironmentChangesGitConfig())
                 {
-                    string root = enlistment.WorkingDirectoryBackingRoot;
-                    if (LibGit2Repo.TryGetConfigStrings(NullTracer.Instance, Directory.Exists(root) ? root : null,
+                    if (LibGit2Repo.TryGetConfigStrings(NullTracer.Instance, root,
                         names, out Dictionary<string, string> values, out error))
                     {
                         lastFallbackError = null;
@@ -303,7 +331,14 @@ namespace GVFS.Common.Git
                     if (!string.Equals(lastFallbackError, boundedError, StringComparison.Ordinal))
                     {
                         lastFallbackError = boundedError;
-                        RetryConfig.TraceGitFallback(tracer, nameof(GitConfigOptionsProvider), boundedError);
+                        try
+                        {
+                            RetryConfig.TraceGitFallback(tracer, string.Join(", ", names), boundedError);
+                        }
+                        catch (Exception e)
+                        {
+                            reportFailure(typeof(GitConfigOptionsProvider), "FallbackDiagnostics", DescribeException(e));
+                        }
                     }
                 }
 
@@ -325,7 +360,8 @@ namespace GVFS.Common.Git
             };
         }
 
-        private bool TryReadWithDeadline(out GitConfigSnapshot snapshot, out string? error)
+        private bool TryReadWithDeadline(
+            out GitConfigSnapshot snapshot, out string? error, bool acceptCompletedRead = false)
         {
             CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(this._stopping.Token);
             Timer? timeout = null;
@@ -333,13 +369,21 @@ namespace GVFS.Common.Git
             {
                 timeout = new Timer(this.CancelDeadline, deadline, this._readTimeout, Timeout.InfiniteTimeSpan);
                 bool loaded = this._readSnapshot(this._names, deadline.Token, out snapshot, out error);
-                deadline.Token.ThrowIfCancellationRequested();
+                if (acceptCompletedRead && loaded)
+                {
+                    this._stopping.Token.ThrowIfCancellationRequested();
+                }
+                else
+                {
+                    deadline.Token.ThrowIfCancellationRequested();
+                }
                 return loaded;
             }
             finally
             {
                 try
                 {
+                    // Finish cancellation callbacks before disposing their source.
                     timeout?.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 }
                 finally
