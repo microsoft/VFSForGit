@@ -52,13 +52,8 @@ REM .NET 10 SDK ships MSBuild 18.x; VS 2022 ships MSBuild 17.x.
 REM Managed (csproj) projects require MSBuild 18.x via "dotnet build".
 REM Native C++ (vcxproj) projects require VS MSBuild with VC++ targets.
 
-ECHO ^**********************
-ECHO ^* Restoring Packages *
-ECHO ^**********************
-dotnet restore "%VFS_SRCDIR%\GVFS.sln" ^
-        /v:%VERBOSITY% ^
-        /p:Configuration=%CONFIGURATION% ^
-        /p:VfsArch=%ARCH% || GOTO ERROR
+REM Each dotnet publish below restores its managed project and references.
+REM Do not restore the solution with dotnet: it cannot restore vcxproj projects.
 
 ECHO ^*************************************
 ECHO ^* Installing vcpkg native libraries *
@@ -94,8 +89,13 @@ EXIT /B 1
 
 :FOUND_VCPKG
 ECHO INFO: Using vcpkg at '%VCPKG_EXEC%'
-"%VCPKG_EXEC%" install --triplet %ARCH%-windows-static-aot --x-install-root="%VFS_OUTDIR%\vcpkg_installed\static" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
-"%VCPKG_EXEC%" install --triplet %ARCH%-windows-dynamic --x-install-root="%VFS_OUTDIR%\vcpkg_installed\dynamic" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
+REM Preserve external roots for standalone executables without an installation marker.
+SET "VCPKG_ROOT_ARG="
+FOR %%F IN ("%VCPKG_EXEC%") DO (
+    IF EXIST "%%~dpF.vcpkg-root" SET VCPKG_ROOT_ARG=--vcpkg-root="%%~dpF."
+)
+"%VCPKG_EXEC%" install %VCPKG_ROOT_ARG% --triplet %ARCH%-windows-static-aot --x-install-root="%VFS_OUTDIR%\vcpkg_installed\static" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
+"%VCPKG_EXEC%" install %VCPKG_ROOT_ARG% --triplet %ARCH%-windows-dynamic --x-install-root="%VFS_OUTDIR%\vcpkg_installed\dynamic" --x-manifest-root="%VFS_SRCDIR%" || GOTO ERROR
 :VCPKG_DONE
 
 ECHO ^**************************
@@ -179,6 +179,7 @@ FOR %%P IN (
     "%VFS_SRCDIR%\GVFS\GVFS.Service\GVFS.Service.csproj"
     "%VFS_SRCDIR%\GVFS\FastFetch\FastFetch.csproj"
     "%VFS_SRCDIR%\GVFS\GVFS.UnitTests\GVFS.UnitTests.csproj"
+    "%VFS_SRCDIR%\GVFS\GVFS.CommandLine.Tests\GVFS.CommandLine.Tests.csproj"
     "%VFS_SRCDIR%\GVFS\GVFS.FunctionalTests\GVFS.FunctionalTests.csproj"
     "%VFS_SRCDIR%\GVFS\GVFS.PerfProfiling\GVFS.PerfProfiling.csproj"
 ) DO (

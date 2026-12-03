@@ -1,10 +1,10 @@
-; This script requires Inno Setup Compiler 5.5.9 or later to compile
+; Compile this script with the Tools.InnoSetup version in Directory.Packages.props.
 ; The Inno Setup Compiler (and IDE) can be found at http://www.jrsoftware.org/isinfo.php
 
 ; General documentation on how to use InnoSetup scripts: http://www.jrsoftware.org/ishelp/index.php
 
 #define MyAppName "VFS for Git"
-#define MyAppInstallerVersion GetFileVersion(LayoutDir + "\GVFS.exe")
+#define MyAppInstallerVersion GetVersionNumbersString(LayoutDir + "\GVFS.exe")
 #define MyAppPublisher "Microsoft"
 #define MyAppPublisherURL "http://www.microsoft.com"
 #define MyAppURL "https://github.com/microsoft/VFSForGit"
@@ -38,9 +38,7 @@ AppPublisherURL={#MyAppPublisherURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 AppCopyright=Copyright (c) Microsoft 2021
-BackColor=clWhite
-BackSolid=yes
-DefaultDirName={pf}\{#MyAppName}
+DefaultDirName={commonpf}\{#MyAppName}
 OutputBaseFilename=SetupGVFS.{#GVFSVersion}{#ArchSuffix}
 OutputDir=Setup
 Compression=lzma2
@@ -53,7 +51,6 @@ SetupIconFile="{#LayoutDir}\GitVirtualFileSystem.ico"
 ArchitecturesInstallIn64BitMode={#TargetArch}
 ArchitecturesAllowed={#TargetArch}
 WizardImageStretch=no
-WindowResizable=no
 CloseApplications=no
 ChangesEnvironment=yes
 RestartIfNeededByRun=yes
@@ -562,7 +559,8 @@ begin
   // 4 = ReturnCode.FilterError
   if (ResultCode = 4) then
     begin
-      RaiseException('Fatal: Could not configure and start Windows Projected File System.');
+      Log('gvfs service --mount-all failed with FilterError: ' + MountOutput);
+      RaiseException('Fatal: Could not configure and start Windows Projected File System.' + #13#10 + MountOutput);
     end
   else if (ResultCode <> 0) then
     begin

@@ -13,6 +13,13 @@ namespace GVFS.UnitTests.Mock.Git
         private Dictionary<string, MockGitObject> objects = new Dictionary<string, MockGitObject>();
         private string rootSha;
 
+        public Dictionary<string, string> ConfigValues { get; } = new Dictionary<string, string>();
+
+        public override bool TryGetConfigValue(string name, out string value)
+        {
+            return this.ConfigValues.TryGetValue(name, out value);
+        }
+
         public MockGitRepo(ITracer tracer, Enlistment enlistment, PhysicalFileSystem fileSystem)
             : base(tracer)
         {
@@ -20,21 +27,14 @@ namespace GVFS.UnitTests.Mock.Git
             this.AddTree(this.rootSha, ".");
         }
 
-        public Dictionary<string, string> Config { get; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, string[]> MultiValueConfig { get; } = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         public bool ConfigAvailable { get; set; } = true;
-
-        public override bool TryGetConfigValue(string name, out string value)
-        {
-            this.Config.TryGetValue(name, out value);
-            return this.ConfigAvailable;
-        }
 
         public override bool TryGetConfigValues(string name, out string[] values)
         {
             if (!this.MultiValueConfig.TryGetValue(name, out values))
             {
-                values = this.Config.TryGetValue(name, out string value) ? new[] { value } : Array.Empty<string>();
+                values = this.ConfigValues.TryGetValue(name, out string value) ? new[] { value } : Array.Empty<string>();
             }
 
             return this.ConfigAvailable;

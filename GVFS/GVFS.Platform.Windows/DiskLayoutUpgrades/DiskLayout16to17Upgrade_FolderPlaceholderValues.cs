@@ -30,7 +30,7 @@ namespace GVFS.Platform.Windows.DiskLayoutUpgrades
                     out placeholders,
                     out error))
                 {
-                    tracer.RelatedError("Failed to open placeholder database: " + error);
+                    tracer.RelatedError(10432, "Failed to open placeholder database: " + error);
                     return false;
                 }
 
@@ -56,12 +56,12 @@ namespace GVFS.Platform.Windows.DiskLayoutUpgrades
             }
             catch (IOException ex)
             {
-                tracer.RelatedError("Could not write to placeholder database: " + ex.ToString());
+                tracer.RelatedError(10433, "Could not write to placeholder database: " + ex.ToString());
                 return false;
             }
             catch (Exception ex)
             {
-                tracer.RelatedError("Error updating placeholder database folder entries: " + ex.ToString());
+                tracer.RelatedError(10434, "Error updating placeholder database folder entries: " + ex.ToString());
                 return false;
             }
 

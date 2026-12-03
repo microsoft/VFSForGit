@@ -114,7 +114,7 @@ namespace FastFetch
                     // Update the index - note that this will take some time
                     EventMetadata updateIndexMetadata = new EventMetadata();
                     updateIndexMetadata.Add("IndexSigningIsOff", shouldSignIndex);
-                    using (ITracer activity = this.Tracer.StartActivity("UpdateIndex", EventLevel.Informational, Keywords.Telemetry, updateIndexMetadata))
+                    using (ITracer activity = this.Tracer.StartActivity(10000, "UpdateIndex", EventLevel.Informational, Keywords.Telemetry, updateIndexMetadata))
                     {
                         Index sourceIndex = this.GetSourceIndex();
                         GitIndexGenerator indexGen = new GitIndexGenerator(this.Tracer, this.Enlistment, shouldSignIndex);
@@ -134,10 +134,10 @@ namespace FastFetch
                             bool allowIndexMetadataUpdateFromWorkingTree = this.allowIndexMetadataUpdateFromWorkingTree || checkout.UpdatedWholeTree;
                             newIndex.UpdateFileSizesAndTimes(checkout.AddedOrEditedLocalFiles, allowIndexMetadataUpdateFromWorkingTree, shouldSignIndex, sourceIndex);
 
-                            // All the slow stuff is over, so we will now move the final index into .git\index, shortly followed by
+                            // All the slow stuff is over, so we will now move the final index into place, shortly followed by
                             // updating the ref files and releasing index.lock.
-                            string indexPath = Path.Combine(this.Enlistment.DotGitRoot, GVFSConstants.DotGit.IndexName);
-                            this.Tracer.RelatedEvent(EventLevel.Informational, "MoveUpdatedIndexToFinalLocation", new EventMetadata() { { "UpdatedIndex", indexGen.TemporaryIndexFilePath }, { "Index", indexPath } });
+                            string indexPath = this.Enlistment.GitIndexPath;
+                            this.Tracer.RelatedEvent(10001, EventLevel.Informational, "MoveUpdatedIndexToFinalLocation", new EventMetadata() { { "UpdatedIndex", indexGen.TemporaryIndexFilePath }, { "Index", indexPath } });
                             File.Delete(indexPath);
                             File.Move(indexGen.TemporaryIndexFilePath, indexPath);
                             newIndex.WriteFastFetchIndexVersionMarker();
@@ -153,14 +153,14 @@ namespace FastFetch
                             // Update the refspec before setting the upstream or git will complain the remote branch doesn't exist
                             this.HasFailures |= !this.UpdateRefSpec(this.Tracer, this.Enlistment, branchOrCommit, refs);
 
-                            using (ITracer activity = this.Tracer.StartActivity("SetUpstream", EventLevel.Informational))
+                            using (ITracer activity = this.Tracer.StartActivity(10002, "SetUpstream", EventLevel.Informational))
                             {
                                 string remoteBranch = refs.GetBranchRefPairs().Single().Key;
                                 GitProcess git = new GitProcess(this.Enlistment);
                                 GitProcess.Result result = git.SetUpstream(branchOrCommit, remoteBranch);
                                 if (result.ExitCodeIsFailure)
                                 {
-                                    activity.RelatedError("Could not set upstream for {0} to {1}: {2}", branchOrCommit, remoteBranch, result.Errors);
+                                    activity.RelatedError(10003, "Could not set upstream for {0} to {1}: {2}", branchOrCommit, remoteBranch, result.Errors);
                                     this.HasFailures = true;
                                 }
                             }
@@ -196,7 +196,7 @@ namespace FastFetch
 
         private Index GetSourceIndex()
         {
-            string indexPath = Path.Combine(this.Enlistment.DotGitRoot, GVFSConstants.DotGit.IndexName);
+            string indexPath = this.Enlistment.GitIndexPath;
 
             if (File.Exists(indexPath))
             {

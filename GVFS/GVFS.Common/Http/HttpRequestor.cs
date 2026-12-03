@@ -38,6 +38,11 @@ namespace GVFS.Common.Http
         }
 
         protected HttpRequestor(ITracer tracer, RetryConfig retryConfig, Enlistment enlistment)
+            : this(tracer, retryConfig, enlistment, handlerOverride: null)
+        {
+        }
+
+        internal HttpRequestor(ITracer tracer, RetryConfig retryConfig, Enlistment enlistment, HttpMessageHandler handlerOverride)
         {
             this.RetryConfig = retryConfig;
 
@@ -61,14 +66,19 @@ namespace GVFS.Common.Http
             // GVFS cache servers and Azure DevOps accept PAT/OAuth tokens via the
             // "Authorization: Basic <base64>" header that SendRequest already attaches.
             // Transport-level credentials are redundant and purely wasteful.
-            SocketsHttpHandler handler = new SocketsHttpHandler()
+            HttpMessageHandler handler = handlerOverride;
+            if (handler == null)
             {
-                MaxConnectionsPerServer = Environment.ProcessorCount,
-                PooledConnectionLifetime = Timeout.InfiniteTimeSpan,
-                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
-            };
+                SocketsHttpHandler socketsHandler = new SocketsHttpHandler()
+                {
+                    MaxConnectionsPerServer = Environment.ProcessorCount,
+                    PooledConnectionLifetime = Timeout.InfiniteTimeSpan,
+                    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(5),
+                };
 
-            this.authentication.ConfigureSocketsHandlerSslIfNeeded(this.Tracer, handler, enlistment.CreateGitProcess());
+                this.authentication.ConfigureSocketsHandlerSslIfNeeded(this.Tracer, socketsHandler, enlistment.CreateGitProcess());
+                handler = socketsHandler;
+            }
 
             this.client = new HttpClient(handler)
             {
@@ -152,7 +162,7 @@ namespace GVFS.Common.Http
             {
                 TimeSpan connectionWaitTime = requestStopwatch.Elapsed;
                 responseMetadata.Add("connectionWaitTimeMS", $"{connectionWaitTime.TotalMilliseconds:F4}");
-                this.Tracer.RelatedWarning(responseMetadata, "SendRequest: Connection pool exhausted, all connections busy");
+                this.Tracer.RelatedWarning(10200, responseMetadata, "SendRequest: Connection pool exhausted, all connections busy");
 
                 return new GitEndPointResponseData(
                     HttpStatusCode.ServiceUnavailable,
@@ -169,7 +179,7 @@ namespace GVFS.Common.Http
                 contentionMetadata.Add("RequestId", requestId);
                 contentionMetadata.Add("availableConnections", availableConnections.CurrentCount);
                 contentionMetadata.Add("connectionWaitTimeMS", $"{connectionWaitTimeElapsed.TotalMilliseconds:F4}");
-                this.Tracer.RelatedWarning(contentionMetadata, "SendRequest: Connection pool contention detected");
+                this.Tracer.RelatedWarning(10201, contentionMetadata, "SendRequest: Connection pool contention detected");
             }
 
             TimeSpan responseWaitTime = default(TimeSpan);
@@ -190,7 +200,7 @@ namespace GVFS.Common.Http
                      * This resubmit can throw (instead of returning a proper status code) in some cases, such
                      * as when there is an exception loading the default credentials.
                      * If we can extract the original response message from the exception, we can continue and process the original failed status code. */
-                    Tracer.RelatedWarning(responseMetadata, $"An exception occurred while resubmitting the request, but the original response is available.");
+                    Tracer.RelatedWarning(10202, responseMetadata, $"An exception occurred while resubmitting the request, but the original response is available.");
                 }
                 finally
                 {
@@ -199,6 +209,15 @@ namespace GVFS.Common.Http
 
                 responseMetadata.Add("CacheName", GetSingleHeaderOrEmpty(response.Headers, "X-Cache-Name"));
                 responseMetadata.Add("StatusCode", response.StatusCode);
+                EventMetadata bodyMetadata = new EventMetadata
+                {
+                    { "RequestId", requestId },
+                    { "StatusCode", response.StatusCode },
+                    { "CacheName", GetCacheNameForTelemetry((string)responseMetadata["CacheName"]) },
+                    { "RequestAuthority", GetAuthorityForTelemetry(requestUri) },
+                    { "HeaderWaitMs", responseWaitTime.TotalMilliseconds },
+                    { "ContentLength", response.Content.Headers.ContentLength ?? -1 },
+                };
 
                 if (response.StatusCode == HttpStatusCode.OK)
                 {
@@ -210,18 +229,47 @@ namespace GVFS.Common.Http
                         this.authentication.ApproveCredentials(this.Tracer, authString);
                     }
 
-                    Stream responseStream = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult();
+                    Stream responseStream = response.Content.ReadAsStreamAsync(cancellationToken).GetAwaiter().GetResult();
 
                     gitEndPointResponseData = new GitEndPointResponseData(
                         response.StatusCode,
                         contentType,
-                        responseStream,
+                        new HttpResponseStream(
+                            responseStream,
+                            this.RetryConfig.ReadTimeout,
+                            cancellationToken,
+                            this.Tracer,
+                            bodyMetadata),
                         message: response,
                         onResponseDisposed: () => availableConnections.Release());
                 }
                 else
                 {
-                    errorMessage = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    string bodyReadFailure = null;
+                    try
+                    {
+                        using (HttpResponseStream responseStream = new HttpResponseStream(
+                            response.Content.ReadAsStreamAsync(cancellationToken).GetAwaiter().GetResult(),
+                            this.RetryConfig.ReadTimeout,
+                            cancellationToken,
+                            this.Tracer,
+                            bodyMetadata))
+                        using (StreamContent content = new StreamContent(responseStream))
+                        {
+                            content.Headers.ContentType = response.Content.Headers.ContentType;
+                            errorMessage = content.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+                        }
+                    }
+                    catch (Exception e) when (e is IOException || e is HttpRequestException)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        this.Tracer.RelatedWarning(10203,
+                            new EventMetadata(bodyMetadata) { { "Exception", e.ToString() } },
+                            "The server returned an error status, but the response body read failed.",
+                            Keywords.Network | Keywords.Telemetry);
+                        bodyReadFailure = "The response body read failed: " + (e.InnerException?.Message ?? e.Message);
+                        errorMessage = bodyReadFailure;
+                    }
                     int statusInt = (int)response.StatusCode;
 
                     bool shouldRetry = ShouldRetry(response.StatusCode);
@@ -231,21 +279,18 @@ namespace GVFS.Common.Http
                     {
                         shouldRetry = false;
                         errorMessage = "Anonymous request was rejected with a 401";
-                    }
-                    else if (ShouldRejectCredentials(response.StatusCode, errorMessage))
-                    {
-                        this.authentication.RejectCredentials(this.Tracer, authString);
-                        if (!this.authentication.IsBackingOff)
+                        if (bodyReadFailure != null)
                         {
-                            errorMessage = string.Format("Server returned error code {0} ({1}). Your PAT may be expired and we are asking for a new one. Original error message from server: {2}", statusInt, response.StatusCode, errorMessage);
-                        }
-                        else
-                        {
-                            errorMessage = string.Format("Server returned error code {0} ({1}) after successfully renewing your PAT. You may not have access to this repo. Original error message from server: {2}", statusInt, response.StatusCode, errorMessage);
+                            errorMessage += ". " + bodyReadFailure;
                         }
                     }
                     else
                     {
+                        if (ShouldRejectCredentials(response.StatusCode, errorMessage))
+                        {
+                            this.authentication.RejectCredentials(this.Tracer, authString);
+                        }
+
                         errorMessage = string.Format("Server returned error code {0} ({1}). Original error message from server: {2}", statusInt, response.StatusCode, errorMessage);
                     }
 
@@ -294,17 +339,28 @@ namespace GVFS.Common.Http
                 responseMetadata.Add("connectionWaitTimeMS", $"{connectionWaitTimeElapsed.TotalMilliseconds:F4}");
                 responseMetadata.Add("responseWaitTimeMS", $"{responseWaitTime.TotalMilliseconds:F4}");
 
-                this.Tracer.RelatedEvent(EventLevel.Informational, "NetworkResponse", responseMetadata);
-
-                if (gitEndPointResponseData == null)
+                try
                 {
-                    // If gitEndPointResponseData is null there was an unhandled exception
-                    if (response != null)
+                    this.Tracer.RelatedEvent(10204, EventLevel.Informational, "NetworkResponse", responseMetadata);
+                }
+                catch
+                {
+                    gitEndPointResponseData?.Dispose();
+                    throw;
+                }
+                finally
+                {
+                    if (gitEndPointResponseData == null)
                     {
-                        response.Dispose();
+                        try
+                        {
+                            response?.Dispose();
+                        }
+                        finally
+                        {
+                            availableConnections.Release();
+                        }
                     }
-
-                    availableConnections.Release();
                 }
             }
 
@@ -383,6 +439,15 @@ namespace GVFS.Common.Http
             return uri.Authority;
         }
 
+        internal static string GetCacheNameForTelemetry(string cacheName)
+        {
+            const int MaxCacheNameLength = 128;
+            return new string(cacheName.Take(MaxCacheNameLength).Select(
+                character => char.IsLetterOrDigit(character) || character == '-' || character == '_' || character == '.'
+                    ? character
+                    : '_').ToArray());
+        }
+
         private static string GetSingleHeaderOrEmpty(HttpHeaders headers, string headerName)
         {
             IEnumerable<string> values;
@@ -448,7 +513,7 @@ namespace GVFS.Common.Http
                 {
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("error", error);
-                    tracer.RelatedWarning(metadata, "HttpRequestor: Invalid gvfs.max-http-connections config value, using default");
+                    tracer.RelatedWarning(10205, metadata, "HttpRequestor: Invalid gvfs.max-http-connections config value, using default");
                     return;
                 }
 
@@ -477,14 +542,14 @@ namespace GVFS.Common.Http
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("configuredLimit", configuredLimit);
                     metadata.Add("previousLimit", currentLimit);
-                    tracer.RelatedEvent(EventLevel.Informational, "HttpRequestor_ConnectionLimitConfigured", metadata);
+                    tracer.RelatedEvent(10206, EventLevel.Informational, "HttpRequestor_ConnectionLimitConfigured", metadata);
                 }
             }
             catch (Exception e)
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Exception", e.ToString());
-                tracer.RelatedWarning(metadata, "HttpRequestor: Failed to read gvfs.max-http-connections config, using default");
+                tracer.RelatedWarning(10207, metadata, "HttpRequestor: Failed to read gvfs.max-http-connections config, using default");
             }
         }
     }

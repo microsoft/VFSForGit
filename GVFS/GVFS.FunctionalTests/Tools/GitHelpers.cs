@@ -23,7 +23,7 @@ namespace GVFS.FunctionalTests.Tools
         private const string WindowsPathSeparator = "\\";
         private const string GitPathSeparator = "/";
 
-        private static string LockHolderCommandPath
+        public static string LockHolderCommandPath
         {
             get
             {
@@ -104,7 +104,7 @@ namespace GVFS.FunctionalTests.Tools
             bool removeFSMonitorMessages,
             bool removeGvfsHealthMessages)
         {
-            if (!string.IsNullOrEmpty(input) && (removeWaitingMessages || removeUpgradeMessages || removePartialHydrationMessages || removeFSMonitorMessages))
+            if (!string.IsNullOrEmpty(input) && (removeWaitingMessages || removeUpgradeMessages || removePartialHydrationMessages || removeFSMonitorMessages || removeGvfsHealthMessages))
             {
                 IEnumerable<string> lines = SplitLinesKeepingNewlines(input);
                 IEnumerable<string> filteredLines = lines.Where(line =>
@@ -113,7 +113,7 @@ namespace GVFS.FunctionalTests.Tools
                         (removeUpgradeMessages && line.StartsWith("A new version of VFS for Git is available.")) ||
                         (removeWaitingMessages && line.StartsWith("Waiting for ")) ||
                         (removePartialHydrationMessages && line.StartsWith("You are in a partially-hydrated checkout with ")) ||
-                        (removeGvfsHealthMessages && line.TrimEnd().EndsWith("Run 'gvfs health' for details.")) ||
+                        (removeGvfsHealthMessages && (line.StartsWith("Estimated hydration: ") || line.TrimEnd().EndsWith("Run 'gvfs health' for details."))) ||
                         (removeFSMonitorMessages && line.TrimEnd().EndsWith(" is incompatible with fsmonitor")))
                     {
                         return false;
@@ -187,6 +187,46 @@ namespace GVFS.FunctionalTests.Tools
                 GitHelpers.LockHolderCommandName,
                 "done",
                 out processId);
+        }
+
+        public static void RunWithGVFSLock(GVFSFunctionalTestEnlistment enlistment, Action action)
+        {
+            ArgumentNullException.ThrowIfNull(enlistment);
+            ArgumentNullException.ThrowIfNull(action);
+
+            ProcessStartInfo processInfo = new ProcessStartInfo(LockHolderCommandPath)
+            {
+                WorkingDirectory = enlistment.RepoRoot,
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+
+            using (Process holdingProcess = Process.Start(processInfo))
+            {
+                try
+                {
+                    enlistment.WaitForLock(LockHolderCommandName)
+                        .ShouldBeTrue("The test lock holder did not acquire the GVFS lock.");
+                    action();
+                }
+                finally
+                {
+                    holdingProcess.StandardInput.WriteLine("done");
+                    holdingProcess.StandardInput.Close();
+
+                    bool exited = holdingProcess.WaitForExit(10000);
+                    if (!exited)
+                    {
+                        holdingProcess.Kill(entireProcessTree: true);
+                        holdingProcess.WaitForExit();
+                    }
+
+                    exited.ShouldBeTrue("The lock holder did not exit after the test released it.");
+                    holdingProcess.ExitCode.ShouldEqual(0);
+                }
+            }
         }
 
         /// <summary>

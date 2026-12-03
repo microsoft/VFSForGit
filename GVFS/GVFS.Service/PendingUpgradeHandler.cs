@@ -103,7 +103,7 @@ namespace GVFS.Service
                     if (processPath != null && !IsInstalledMountPath(installDir, processPath))
                     {
                         include = false;
-                        tracer.RelatedInfo(
+                        tracer.RelatedInfo(10559,
                             $"{nameof(PendingUpgradeHandler)}: Skipping GVFS.Mount PID {process.Id} " +
                             $"(path: {processPath}, not in install dir)");
                     }
@@ -143,7 +143,7 @@ namespace GVFS.Service
             {
                 EventMetadata readyMetadata = new EventMetadata();
                 readyMetadata.Add("PendingUpgradeDir", pendingUpgradeDir);
-                tracer.RelatedWarning(
+                tracer.RelatedWarning(10560,
                     readyMetadata,
                     $"{nameof(PendingUpgradeHandler)}: PendingUpgrade directory exists but {ReadyMarkerFileName} marker " +
                     "is missing — installer was likely interrupted. Skipping until next install completes.",
@@ -151,7 +151,7 @@ namespace GVFS.Service
                 return UpgradeResult.NotReady;
             }
 
-            tracer.RelatedInfo($"{nameof(PendingUpgradeHandler)}: Pending upgrade detected at {pendingUpgradeDir}");
+            tracer.RelatedInfo(10561, $"{nameof(PendingUpgradeHandler)}: Pending upgrade detected at {pendingUpgradeDir}");
 
             List<Process> mountProcesses = new List<Process>();
             try
@@ -161,7 +161,7 @@ namespace GVFS.Service
                 {
                     EventMetadata deferMetadata = new EventMetadata();
                     deferMetadata.Add("MountProcessCount", mountProcesses.Count);
-                    tracer.RelatedEvent(
+                    tracer.RelatedEvent(10562,
                         EventLevel.Informational,
                         $"{nameof(PendingUpgradeHandler)}_Deferred",
                         deferMetadata,
@@ -193,14 +193,14 @@ namespace GVFS.Service
                     // from scratch to ensure all files are backed up.
                     if (Directory.Exists(previousVersionDir))
                     {
-                        tracer.RelatedWarning(
+                        tracer.RelatedWarning(10563,
                             $"{nameof(PendingUpgradeHandler)}: Phase 1 incomplete from prior attempt, restarting backup",
                             Keywords.Telemetry);
                         TryRestoreFromPreviousVersion(tracer, previousVersionDir, installDir);
                         TryDeleteDirectory(tracer, previousVersionDir, "incomplete PreviousVersion");
                     }
 
-                    tracer.RelatedInfo($"{nameof(PendingUpgradeHandler)}: Phase 1 - backing up {stagedFiles.Length} file(s) to PreviousVersion");
+                    tracer.RelatedInfo(10564, $"{nameof(PendingUpgradeHandler)}: Phase 1 - backing up {stagedFiles.Length} file(s) to PreviousVersion");
 
                     int backedUp = 0;
                     foreach (string relativePath in OrderForRemoval(stagedFiles, pendingUpgradeDir))
@@ -221,17 +221,17 @@ namespace GVFS.Service
                     }
 
                     File.WriteAllText(phase1Marker, string.Empty);
-                    tracer.RelatedInfo($"{nameof(PendingUpgradeHandler)}: Phase 1 complete. Backed up {backedUp} file(s)");
+                    tracer.RelatedInfo(10565, $"{nameof(PendingUpgradeHandler)}: Phase 1 complete. Backed up {backedUp} file(s)");
                 }
                 else
                 {
-                    tracer.RelatedInfo($"{nameof(PendingUpgradeHandler)}: Phase 1 already done ({Phase1CompleteMarkerFileName} exists). Resuming phase 2.");
+                    tracer.RelatedInfo(10566, $"{nameof(PendingUpgradeHandler)}: Phase 1 already done ({Phase1CompleteMarkerFileName} exists). Resuming phase 2.");
                 }
 
                 // Phase 2: Move new files from PendingUpgrade to install dir.
                 // priority exes are moved LAST so all supporting files (DLLs,
                 // hooks, etc.) are in place before any GVFS process can start.
-                tracer.RelatedInfo($"{nameof(PendingUpgradeHandler)}: Phase 2 - applying {stagedFiles.Length} staged file(s)");
+                tracer.RelatedInfo(10567, $"{nameof(PendingUpgradeHandler)}: Phase 2 - applying {stagedFiles.Length} staged file(s)");
 
                 int applied = 0;
                 foreach (string relativePath in OrderForInstall(stagedFiles, pendingUpgradeDir))
@@ -255,7 +255,7 @@ namespace GVFS.Service
                     applied++;
                 }
 
-                tracer.RelatedInfo(
+                tracer.RelatedInfo(10568,
                     $"{nameof(PendingUpgradeHandler)}: Phase 2 complete. Applied={applied}");
 
                 // Phase 3: Clean up
@@ -278,7 +278,7 @@ namespace GVFS.Service
                 successMetadata.Add("NewVersion", newVersion);
                 successMetadata.Add("OldVersion", oldVersion ?? "unknown");
                 successMetadata.Add("FilesApplied", applied);
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10569,
                     EventLevel.Informational,
                     $"{nameof(PendingUpgradeHandler)}_Complete",
                     successMetadata,
@@ -289,7 +289,7 @@ namespace GVFS.Service
             {
                 EventMetadata errorMetadata = new EventMetadata();
                 errorMetadata.Add("Exception", ex.ToString());
-                tracer.RelatedError(
+                tracer.RelatedError(10570,
                     errorMetadata,
                     $"{nameof(PendingUpgradeHandler)}: Upgrade failed: {ex.Message}. " +
                     "PendingUpgrade retained for retry on next service start. " +
@@ -436,7 +436,7 @@ namespace GVFS.Service
                     {
                         if (PathComparer.Equals(process.MainModule?.FileName, filePath))
                         {
-                            tracer.RelatedWarning(
+                            tracer.RelatedWarning(10571,
                                 $"{nameof(PendingUpgradeHandler)}: Killing process {process.ProcessName} " +
                                 $"(PID {process.Id}) that is locking {filePath}");
                             process.Kill();
@@ -456,7 +456,7 @@ namespace GVFS.Service
             }
             catch (Exception ex)
             {
-                tracer.RelatedWarning($"{nameof(PendingUpgradeHandler)}: Error enumerating processes: {ex.Message}");
+                tracer.RelatedWarning(10572, $"{nameof(PendingUpgradeHandler)}: Error enumerating processes: {ex.Message}");
             }
 
             return killed;
@@ -502,7 +502,7 @@ namespace GVFS.Service
             }
             catch (Exception ex)
             {
-                tracer.RelatedWarning(
+                tracer.RelatedWarning(10573,
                     $"{nameof(PendingUpgradeHandler)}: Failed to restore from PreviousVersion: {ex.Message}",
                     Keywords.Telemetry);
             }
@@ -518,11 +518,11 @@ namespace GVFS.Service
             try
             {
                 Directory.Delete(path, recursive: true);
-                tracer.RelatedInfo($"{nameof(PendingUpgradeHandler)}: Removed {description} directory");
+                tracer.RelatedInfo(10574, $"{nameof(PendingUpgradeHandler)}: Removed {description} directory");
             }
             catch (Exception ex)
             {
-                tracer.RelatedWarning($"{nameof(PendingUpgradeHandler)}: Failed to remove {description} directory: {ex.Message}");
+                tracer.RelatedWarning(10575, $"{nameof(PendingUpgradeHandler)}: Failed to remove {description} directory: {ex.Message}");
             }
         }
     }

@@ -36,7 +36,7 @@ namespace GVFS.Common
         /// Returns true if the hydration status feature should be skipped due to
         /// too many recent failures.
         /// </summary>
-        public bool IsDisabled()
+        public virtual bool IsDisabled()
         {
             try
             {
@@ -65,7 +65,7 @@ namespace GVFS.Common
             }
             catch (Exception ex)
             {
-                this.tracer.RelatedWarning($"Error reading hydration status circuit breaker: {ex.Message}");
+                this.tracer.RelatedWarning(10188, $"Error reading hydration status circuit breaker: {ex.Message}");
                 return false;
             }
         }
@@ -75,7 +75,7 @@ namespace GVFS.Common
         /// the circuit breaker trips and <see cref="IsDisabled"/> returns true.
         /// Uses exclusive file access to prevent concurrent processes from losing counts.
         /// </summary>
-        public void RecordFailure()
+        public virtual void RecordFailure()
         {
             try
             {
@@ -125,14 +125,14 @@ namespace GVFS.Common
 
                 if (failureCount >= MaxFailuresPerDay)
                 {
-                    this.tracer.RelatedWarning(
+                    this.tracer.RelatedWarning(10189,
                         $"Hydration status circuit breaker tripped after {failureCount} failures today. " +
                         $"Feature will be disabled until tomorrow or a GVFS update.");
                 }
             }
             catch (Exception ex)
             {
-                this.tracer.RelatedWarning($"Error writing hydration status circuit breaker: {ex.Message}");
+                this.tracer.RelatedWarning(10190, $"Error writing hydration status circuit breaker: {ex.Message}");
             }
         }
 

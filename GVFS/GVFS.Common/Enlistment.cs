@@ -1,5 +1,6 @@
 ﻿using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
+using GVFS.Common.Tracing;
 using System;
 using System.IO;
 
@@ -62,6 +63,12 @@ namespace GVFS.Common
         public string WorkingDirectoryRoot { get; }
         public string WorkingDirectoryBackingRoot { get; }
 
+        /// <summary>
+        /// Path to the git directory that holds the repository metadata GVFS reads or writes
+        /// directly. The default is "&lt;WorkingDirectoryBackingRoot&gt;\.git", which is a file in a
+        /// linked worktree. Enlistments that support linked worktrees must set it to the
+        /// shared (common) git directory during construction.
+        /// </summary>
         public string DotGitRoot { get; protected set; }
         public abstract string GitObjectsRoot { get; protected set; }
         public abstract string LocalObjectsRoot { get; protected set; }
@@ -116,6 +123,11 @@ namespace GVFS.Common
         public virtual GitProcess CreateGitProcess()
         {
             return new GitProcess(this);
+        }
+
+        public virtual GitProcess CreateGitProcess(ITracer tracer)
+        {
+            return new GitProcess(this, tracer);
         }
     }
 }

@@ -37,7 +37,7 @@ namespace GVFS.CommandLine
 
         protected override void Execute(GVFSEnlistment enlistment)
         {
-            using (ITracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "CacheVerb"))
+            using (ITracer tracer = new JsonTracer(10703, GVFSConstants.GVFSEtwProviderName, "CacheVerb"))
             {
                 string localCacheRoot;
                 string gitObjectsRoot;
@@ -57,7 +57,7 @@ namespace GVFS.CommandLine
                 {
                     this.Output.WriteLine();
                     this.Output.WriteLine("Pack directory not found: " + packRoot);
-                    tracer.RelatedError("Pack directory not found: " + packRoot);
+                    tracer.RelatedError(10704, "Pack directory not found: " + packRoot);
                     return;
                 }
 
@@ -85,7 +85,7 @@ namespace GVFS.CommandLine
                     }
                     catch (ArgumentOutOfRangeException)
                     {
-                        tracer.RelatedWarning("Prefetch timestamp out of range: " + latestPrefetchTimestamp);
+                        tracer.RelatedWarning(10705, "Prefetch timestamp out of range: " + latestPrefetchTimestamp);
                     }
                 }
 
@@ -101,7 +101,7 @@ namespace GVFS.CommandLine
                 metadata.Add("otherPackSize", otherPackSize);
                 metadata.Add("latestPrefetchTimestamp", latestPrefetchTimestamp);
                 metadata.Add("looseObjectCount", looseObjectCount);
-                tracer.RelatedEvent(EventLevel.Informational, "CacheInfo", metadata, Keywords.Telemetry);
+                tracer.RelatedEvent(10706, EventLevel.Informational, "CacheInfo", metadata, Keywords.Telemetry);
             }
         }
 
@@ -220,12 +220,12 @@ namespace GVFS.CommandLine
                 {
                     if (!RepoMetadata.Instance.TryGetLocalCacheRoot(out localCacheRoot, out error))
                     {
-                        tracer.RelatedWarning("Failed to read local cache root: " + error);
+                        tracer.RelatedWarning(10707, "Failed to read local cache root: " + error);
                     }
 
                     if (!RepoMetadata.Instance.TryGetGitObjectsRoot(out gitObjectsRoot, out error))
                     {
-                        tracer.RelatedWarning("Failed to read git objects root: " + error);
+                        tracer.RelatedWarning(10708, "Failed to read git objects root: " + error);
                     }
                 }
                 else

@@ -30,13 +30,13 @@ namespace GVFS.Service.Handlers
             if (this.registry.TryDeactivateRepo(this.request.EnlistmentRoot, out errorMessage))
             {
                 response.State = NamedPipeMessages.CompletionState.Success;
-                this.tracer.RelatedInfo("Deactivated repo {0}", this.request.EnlistmentRoot);
+                this.tracer.RelatedInfo(10557, "Deactivated repo {0}", this.request.EnlistmentRoot);
             }
             else
             {
                 response.ErrorMessage = errorMessage;
                 response.State = NamedPipeMessages.CompletionState.Failure;
-                this.tracer.RelatedError("Failed to deactivate repo {0} with error: {1}", this.request.EnlistmentRoot, errorMessage);
+                this.tracer.RelatedError(10558, "Failed to deactivate repo {0} with error: {1}", this.request.EnlistmentRoot, errorMessage);
             }
 
             this.WriteToClient(response.ToMessage(), this.connection, this.tracer);

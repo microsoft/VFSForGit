@@ -33,7 +33,8 @@ namespace GVFS.Common.Git
 
             this.libgit2RepoInvoker = new LibGit2RepoInvoker(
                 tracer,
-                repoFactory ?? (() => new LibGit2Repo(this.tracer, this.enlistment.WorkingDirectoryBackingRoot)));
+                repoFactory ?? (() => new LibGit2Repo(this.tracer, this.enlistment.WorkingDirectoryBackingRoot)),
+                this.TryReadConfigBoolWithGit);
         }
 
         // For Unit Testing
@@ -122,7 +123,7 @@ namespace GVFS.Common.Git
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("sha", SHA1Util.ToLoggableShaString(sha));
                 metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.LooseObjectExists) + ": Malformed SHA cannot exist as a loose object");
-                this.tracer.RelatedEvent(EventLevel.Warning, nameof(this.LooseObjectExists) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
+                this.tracer.RelatedEvent(10119, EventLevel.Warning, nameof(this.LooseObjectExists) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
                 return false;
             }
 
@@ -240,6 +241,11 @@ namespace GVFS.Common.Git
             }
         }
 
+        private bool TryReadConfigBoolWithGit(string key, out bool? value, out string error)
+        {
+            return this.enlistment.CreateGitProcess(this.tracer).TryGetBoolFromConfig(key, out value, out error);
+        }
+
         private static bool ReadLooseObjectHeader(Stream input, out long size)
         {
             size = 0;
@@ -324,7 +330,7 @@ namespace GVFS.Common.Git
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("blobPath", blobPath);
                 metadata.Add("Exception", ex.ToString());
-                this.tracer.RelatedWarning(metadata, nameof(this.GetLooseBlobStateAtPath) + ": Failed to stream blob (InvalidDataException)", Keywords.Telemetry);
+                this.tracer.RelatedWarning(10120, metadata, nameof(this.GetLooseBlobStateAtPath) + ": Failed to stream blob (InvalidDataException)", Keywords.Telemetry);
 
                 size = -1;
                 return LooseBlobState.Corrupt;
@@ -334,7 +340,7 @@ namespace GVFS.Common.Git
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("blobPath", blobPath);
                 metadata.Add("Exception", ex.ToString());
-                this.tracer.RelatedWarning(metadata, nameof(this.GetLooseBlobStateAtPath) + ": Failed to stream blob from disk", Keywords.Telemetry);
+                this.tracer.RelatedWarning(10121, metadata, nameof(this.GetLooseBlobStateAtPath) + ": Failed to stream blob from disk", Keywords.Telemetry);
 
                 size = -1;
                 return LooseBlobState.Unknown;
@@ -350,7 +356,7 @@ namespace GVFS.Common.Git
                     metadata.Add("blobPath", blobPath);
                     metadata.Add("corruptBlobPath", corruptBlobPath);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.GetLooseBlobStateAtPath) + ": Renaming corrupt loose object");
-                    this.tracer.RelatedEvent(EventLevel.Informational, nameof(this.GetLooseBlobStateAtPath) + "_RenameCorruptObject", metadata);
+                    this.tracer.RelatedEvent(10122, EventLevel.Informational, nameof(this.GetLooseBlobStateAtPath) + "_RenameCorruptObject", metadata);
 
                     try
                     {
@@ -364,7 +370,7 @@ namespace GVFS.Common.Git
                         metadata.Add("blobBackupPath", corruptBlobPath);
                         metadata.Add("Exception", e.ToString());
                         metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.GetLooseBlobStateAtPath) + ": Failed to rename corrupt loose object");
-                        this.tracer.RelatedEvent(EventLevel.Warning, nameof(this.GetLooseBlobStateAtPath) + "_RenameCorruptObjectFailed", metadata, Keywords.Telemetry);
+                        this.tracer.RelatedEvent(10123, EventLevel.Warning, nameof(this.GetLooseBlobStateAtPath) + "_RenameCorruptObjectFailed", metadata, Keywords.Telemetry);
                     }
                 }
             }
@@ -394,7 +400,7 @@ namespace GVFS.Common.Git
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("sha", SHA1Util.ToLoggableShaString(blobSha));
                 metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.GetLooseBlobState) + ": Refusing to build loose object path from malformed blob SHA");
-                this.tracer.RelatedEvent(EventLevel.Warning, nameof(this.GetLooseBlobState) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
+                this.tracer.RelatedEvent(10124, EventLevel.Warning, nameof(this.GetLooseBlobState) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
 
                 return LooseBlobState.Invalid;
             }

@@ -7,12 +7,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\FastFetch\FastFetch.csproj" />
     <ProjectReference Include="..\GVFS.Common\GVFS.Common.csproj" />
     <ProjectReference Include="..\GVFS.Service\GVFS.Service.csproj" />
     <ProjectReference Include="..\GVFS.Tests\GVFS.Tests.csproj" />
     <ProjectReference Include="..\GVFS.Virtualization\GVFS.Virtualization.csproj" />
     <ProjectReference Include="..\GVFS.Platform.Windows\GVFS.Platform.Windows.csproj" />
     <ProjectReference Include="..\GVFS\GVFS.csproj" />
+    <ProjectReference Include="..\GVFS.Hooks\GVFS.Hooks.csproj" Aliases="Hooks" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
@@ -27,6 +29,15 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\GVFS.Hooks\GitCommandLock.cs">
+      <Link>Hooks\GitCommandLock.cs</Link>
+    </Compile>
+    <Compile Include="..\GVFS.Hooks\GitCommandResolver.cs">
+      <Link>Hooks\GitCommandResolver.cs</Link>
+    </Compile>
+    <Compile Include="..\GVFS.Hooks\Program.CommandLocking.cs">
+      <Link>Hooks\Program.CommandLocking.cs</Link>
+    </Compile>
     <Compile Include="..\GVFS.Hooks\UnstageCommandParser.cs">
       <Link>Hooks\UnstageCommandParser.cs</Link>
     </Compile>
@@ -57,4 +68,3 @@
   </ItemGroup>
 
 </Project>
-

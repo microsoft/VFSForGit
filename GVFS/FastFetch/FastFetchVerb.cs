@@ -223,7 +223,7 @@ namespace FastFetch
                 Console.WriteLine("The ParentActivityId provided (" + this.ParentActivityId + ") is not a valid GUID.");
             }
 
-            using (JsonTracer tracer = new JsonTracer("Microsoft.Git.FastFetch", parentActivityId, "FastFetch", enlistmentId: null, mountId: null, disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10017, "Microsoft.Git.FastFetch", parentActivityId, "FastFetch", enlistmentId: null, mountId: null, disableTelemetry: true))
             {
                 if (this.Verbose)
                 {
@@ -252,18 +252,22 @@ namespace FastFetch
                     });
 
                 string error;
-                if (!enlistment.Authentication.TryInitialize(tracer, enlistment, out error))
+                RetryConfig retryConfig = RetryConfig.LoadFromGitConfig(tracer, enlistment);
+                if (!enlistment.Authentication.TryInitializeAndQueryGVFSConfig(
+                    tracer, enlistment, retryConfig, out _, out error, out _))
                 {
-                    tracer.RelatedError(error);
+                    tracer.RelatedError(10018, error);
                     Console.WriteLine(error);
                     return ExitFailure;
                 }
 
-                RetryConfig retryConfig = new RetryConfig(this.MaxAttempts, TimeSpan.FromMinutes(RetryConfig.FetchAndCloneTimeoutMinutes));
+                retryConfig.MaxRetries = this.MaxAttempts;
+                retryConfig.Timeout = TimeSpan.FromMinutes(RetryConfig.FetchAndCloneTimeoutMinutes);
+
                 BlobPrefetcher prefetcher = this.GetFolderPrefetcher(tracer, enlistment, cacheServer, retryConfig);
                 if (!BlobPrefetcher.TryLoadFolderList(enlistment, this.FolderList, this.FolderListFile, prefetcher.FolderList, readListFromStdIn: false, error: out error))
                 {
-                    tracer.RelatedError(error);
+                    tracer.RelatedError(10019, error);
                     Console.WriteLine(error);
                     return ExitFailure;
                 }
@@ -283,7 +287,7 @@ namespace FastFetch
                             }
                             catch (BlobPrefetcher.FetchException e)
                             {
-                                tracer.RelatedError(e.Message);
+                                tracer.RelatedError(10020, e.Message);
                                 return false;
                             }
                         };
@@ -311,13 +315,13 @@ namespace FastFetch
                     isSuccess = false;
                     foreach (Exception ex in e.Flatten().InnerExceptions)
                     {
-                        tracer.RelatedError(ex.ToString());
+                        tracer.RelatedError(10021, ex.ToString());
                     }
                 }
                 catch (Exception e)
                 {
                     isSuccess = false;
-                    tracer.RelatedError(e.ToString());
+                    tracer.RelatedError(10022, e.ToString());
                 }
 
                 EventMetadata stopMetadata = new EventMetadata();

@@ -200,7 +200,8 @@ namespace GVFS.Virtualization.Projection
                         {
                             EventMetadata metadata = CreateEventMetadata();
                             metadata.Add("SHA", childNeedingSize.Sha);
-                            tracer.RelatedError(metadata, "PopulateMissingSizesFromRemote: Failed to download size for child entry", Keywords.Network);
+                            metadata.SetTelemetryAggregation("PopulateMissingSizesFromRemote", TelemetryFailureCategory.MissingObjectSize, "Failed");
+                            tracer.RelatedError(10696, metadata, "PopulateMissingSizesFromRemote: Failed to download size for child entry", Keywords.Network);
                             throw new SizesUnavailableException("Failed to download size for " + childNeedingSize.Sha);
                         }
                     }

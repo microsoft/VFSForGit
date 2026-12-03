@@ -31,14 +31,29 @@ namespace GVFS.Common
             GC.SuppressFinalize(this);
         }
 
+        public void DisposeWithoutTracer()
+        {
+            this.Dispose(disposing: true, disposeTracer: false);
+            GC.SuppressFinalize(this);
+        }
+
         protected virtual void Dispose(bool disposing)
+        {
+            this.Dispose(disposing, disposeTracer: true);
+        }
+
+        private void Dispose(bool disposing, bool disposeTracer)
         {
             if (!this.disposedValue)
             {
                 if (disposing)
                 {
                     this.Repository.Dispose();
-                    this.Tracer.Dispose();
+                    if (disposeTracer)
+                    {
+                        this.Tracer.Dispose();
+                    }
+
                     this.Tracer = null;
                 }
 

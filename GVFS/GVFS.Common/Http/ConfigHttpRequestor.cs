@@ -35,13 +35,13 @@ namespace GVFS.Common.Http
                 metadata.Add("Method", nameof(this.TryQueryGVFSConfig));
                 metadata.Add("Exception", e.ToString());
                 metadata.Add("Url", gvfsConfigEndpointString);
-                this.Tracer.RelatedError(metadata, "UriFormatException when constructing Uri", Keywords.Network);
+                this.Tracer.RelatedError(10193, metadata, "UriFormatException when constructing Uri", Keywords.Network);
 
                 return false;
             }
 
             long requestId = HttpRequestor.GetNewRequestId();
-            RetryWrapper<ServerGVFSConfig> retrier = new RetryWrapper<ServerGVFSConfig>(this.RetryConfig.MaxAttempts, CancellationToken.None);
+            RetryWrapper<ServerGVFSConfig> retrier = new RetryWrapper<ServerGVFSConfig>(this.RetryConfig.MaxAttempts, CancellationToken.None, tracer: logErrors ? this.Tracer : null);
 
             if (logErrors)
             {
@@ -92,7 +92,7 @@ namespace GVFS.Common.Http
 
             if (logErrors)
             {
-                this.Tracer.RelatedError(
+                this.Tracer.RelatedError(10194,
                     new EventMetadata
                     {
                         { "Exception", output.Error.ToString() }

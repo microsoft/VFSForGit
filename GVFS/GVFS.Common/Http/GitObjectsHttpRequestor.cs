@@ -54,11 +54,12 @@ namespace GVFS.Common.Http
                 metadata.Add("ObjectIdJson", objectIdsJson);
             }
 
-            this.Tracer.RelatedEvent(EventLevel.Informational, "QueryFileSizes", metadata, Keywords.Network);
+            this.Tracer.RelatedEvent(10195, EventLevel.Informational, "QueryFileSizes", metadata, Keywords.Network);
 
             RetryWrapper<List<GitObjectSize>> retrier = new RetryWrapper<List<GitObjectSize>>(
                 this.RetryConfig.MaxAttempts + (hasEndpointOverride && !useOrigin ? 2 : 0),
-                cancellationToken);
+                cancellationToken,
+                tracer: this.Tracer);
             retrier.OnFailure += RetryWrapper<List<GitObjectSize>>.StandardErrorHandler(this.Tracer, requestId, "QueryFileSizes");
 
             RetryWrapper<List<GitObjectSize>>.InvocationResult requestTask = retrier.Invoke(
@@ -161,7 +162,7 @@ namespace GVFS.Common.Http
                 return null;
             }
 
-            RetryWrapper<GitRefs> retrier = new RetryWrapper<GitRefs>(this.RetryConfig.MaxAttempts, CancellationToken.None);
+            RetryWrapper<GitRefs> retrier = new RetryWrapper<GitRefs>(this.RetryConfig.MaxAttempts, CancellationToken.None, tracer: this.Tracer);
             retrier.OnFailure += RetryWrapper<GitRefs>.StandardErrorHandler(this.Tracer, requestId, "QueryInfoRefs");
 
             RetryWrapper<GitRefs>.InvocationResult output = retrier.Invoke(
@@ -200,7 +201,7 @@ namespace GVFS.Common.Http
             metadata.Add("retryOnFailure", retryOnFailure);
             metadata.Add("requestId", requestId);
             metadata.Add("requestSource", requestSource);
-            this.Tracer.RelatedEvent(EventLevel.Informational, "DownloadLooseObject", metadata, Keywords.Network);
+            this.Tracer.RelatedEvent(10196, EventLevel.Informational, "DownloadLooseObject", metadata, Keywords.Network);
 
             return this.TrySendProtocolRequest(
                 requestId,
@@ -257,7 +258,7 @@ namespace GVFS.Common.Http
                 metadata.Add("ObjectIdCount", objectCount);
             }
 
-            this.Tracer.RelatedEvent(EventLevel.Informational, "DownloadObjects", metadata, Keywords.Network);
+            this.Tracer.RelatedEvent(10197, EventLevel.Informational, "DownloadObjects", metadata, Keywords.Network);
 
             return this.TrySendProtocolRequest(
                 requestId,
@@ -362,7 +363,8 @@ namespace GVFS.Common.Http
 
             RetryWrapper<GitObjectTaskResult> retrier = new RetryWrapper<GitObjectTaskResult>(
                 (retryOnFailure ? this.RetryConfig.MaxAttempts : 1) + (hasFallbackEndPoint ? 1 : 0),
-                cancellationToken);
+                cancellationToken,
+                tracer: this.Tracer);
             if (onFailure != null)
             {
                 retrier.OnFailure += onFailure;
@@ -533,7 +535,7 @@ namespace GVFS.Common.Http
             metadata.Add("SourceAuthority", GetAuthorityForTelemetry(source));
             metadata.Add("TargetRoute", targetRoute);
             metadata.Add("TargetAuthority", GetAuthorityForTelemetry(target));
-            this.Tracer.RelatedEvent(EventLevel.Informational, "CacheServerFallback", metadata, Keywords.Network | Keywords.Telemetry);
+            this.Tracer.RelatedEvent(10198, EventLevel.Informational, "CacheServerFallback", metadata, Keywords.Network | Keywords.Telemetry);
         }
 
         protected virtual GitEndPointResponseData SendProtocolRequest(
@@ -588,7 +590,7 @@ namespace GVFS.Common.Http
                 metadata.Add("ObjectIdCount", objectCount);
             }
 
-            this.Tracer.RelatedEvent(EventLevel.Informational, "DownloadObjects", metadata, Keywords.Network);
+            this.Tracer.RelatedEvent(10199, EventLevel.Informational, "DownloadObjects", metadata, Keywords.Network);
             return objectIdsJson;
         }
 

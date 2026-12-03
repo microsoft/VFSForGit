@@ -37,7 +37,34 @@ namespace GVFS.Common.Git
         /// </summary>
         private const int MaxCapturedStdOutChars = 128 * 1024 * 1024; // ~256 MB of UTF-16
 
+        private const string MissingPasswordErrorMessage = "Git credential fill returned no password";
+        private const int MaxCredentialOutputKeys = 32;
+        private const int MaxCredentialOutputKeyLength = 32;
+
         private static readonly Encoding UTF8NoBOM = new UTF8Encoding(false);
+
+        // Key names defined by the git credential protocol. They are names, not values, so they are
+        // safe to trace. Any other key is reported as "<other>".
+        private static readonly HashSet<string> CredentialOutputKeyAllowlist = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "authtype",
+            "capability[]",
+            "continue",
+            "credential",
+            "ephemeral",
+            "host",
+            "oauth_refresh_token",
+            "password",
+            "password_expiry_utc",
+            "path",
+            "protocol",
+            "quit",
+            "state[]",
+            "url",
+            "username",
+            "wwwauth[]"
+        };
+
         private static bool failedToSetEncoding = false;
         private static string expireTimeDateString;
 
@@ -55,9 +82,12 @@ namespace GVFS.Common.Git
 
         private string gitBinPath;
         private string workingDirectoryRoot;
-        private string dotGitRoot;
+        private string gitDirPath;
+        private readonly ITracer tracer;
+        private readonly Action<TimeSpan> configReadDelay;
         private Process executingProcess;
         private bool stopping;
+        private long lastAuthenticationConfigurationTimestamp;
 
         static GitProcess()
         {
@@ -85,11 +115,26 @@ namespace GVFS.Common.Git
         }
 
         public GitProcess(Enlistment enlistment)
-            : this(enlistment.GitBinPath, enlistment.WorkingDirectoryBackingRoot)
+            : this(enlistment.GitBinPath, enlistment.WorkingDirectoryBackingRoot, NullTracer.Instance, GitConfigReadRetry.Delay)
+        {
+        }
+
+        public GitProcess(Enlistment enlistment, ITracer tracer)
+            : this(enlistment.GitBinPath, enlistment.WorkingDirectoryBackingRoot, tracer, GitConfigReadRetry.Delay)
+        {
+        }
+
+        internal GitProcess(Enlistment enlistment, ITracer tracer, Action<TimeSpan> configReadDelay)
+            : this(enlistment.GitBinPath, enlistment.WorkingDirectoryBackingRoot, tracer, configReadDelay)
         {
         }
 
         public GitProcess(string gitBinPath, string workingDirectoryRoot)
+            : this(gitBinPath, workingDirectoryRoot, NullTracer.Instance, GitConfigReadRetry.Delay)
+        {
+        }
+
+        internal GitProcess(string gitBinPath, string workingDirectoryRoot, ITracer tracer, Action<TimeSpan> configReadDelay)
         {
             if (string.IsNullOrWhiteSpace(gitBinPath))
             {
@@ -98,10 +143,23 @@ namespace GVFS.Common.Git
 
             this.gitBinPath = gitBinPath;
             this.workingDirectoryRoot = workingDirectoryRoot;
+            this.tracer = tracer ?? NullTracer.Instance;
+            this.configReadDelay = configReadDelay ?? GitConfigReadRetry.Delay;
 
             if (this.workingDirectoryRoot != null)
             {
-                this.dotGitRoot = Path.Combine(this.workingDirectoryRoot, GVFSConstants.DotGit.Root);
+                // Deliberately not Enlistment.DotGitRoot. In a linked worktree, --git-dir must be
+                // the path of the worktree's .git file, not the gitdir: target stored inside it.
+                // Given that file, git reads the gitdir: pointer itself. It resolves files in the
+                // per-worktree git directory by default (for example HEAD, index, ORIG_HEAD,
+                // logs/HEAD, MERGE_HEAD, CHERRY_PICK_HEAD, BISECT_START, FETCH_HEAD, rebase-merge/,
+                // refs/bisect, refs/worktree, refs/rewritten). Only an explicit shared set goes
+                // through commondir to the shared git directory (config, objects, packed-refs,
+                // refs/heads, hooks).
+                // Passing Enlistment.DotGitRoot would bind commands to the main worktree instead.
+                // Built from an Enlistment, workingDirectoryRoot is WorkingDirectoryBackingRoot,
+                // the same root that the base Enlistment uses to derive DotGitRoot.
+                this.gitDirPath = Path.Combine(this.workingDirectoryRoot, GVFSConstants.DotGit.Root);
             }
         }
 
@@ -127,22 +185,28 @@ namespace GVFS.Common.Git
 
         public static ConfigResult GetFromGlobalConfig(string gitBinPath, string settingName)
         {
-            return new ConfigResult(
-                new GitProcess(gitBinPath, workingDirectoryRoot: null).InvokeGitOutsideEnlistment("config --global " + settingName),
+            GitProcess git = new GitProcess(gitBinPath, workingDirectoryRoot: null);
+            return new ConfigResult(git.InvokeConfigRead(
+                settingName,
+                () => git.InvokeGitOutsideEnlistment("config --global " + settingName)),
                 settingName);
         }
 
         public static ConfigResult GetFromSystemConfig(string gitBinPath, string settingName)
         {
-            return new ConfigResult(
-                new GitProcess(gitBinPath, workingDirectoryRoot: null).InvokeGitOutsideEnlistment("config --system " + settingName),
+            GitProcess git = new GitProcess(gitBinPath, workingDirectoryRoot: null);
+            return new ConfigResult(git.InvokeConfigRead(
+                settingName,
+                () => git.InvokeGitOutsideEnlistment("config --system " + settingName)),
                 settingName);
         }
 
         public static ConfigResult GetFromFileConfig(string gitBinPath, string configFile, string settingName)
         {
-            return new ConfigResult(
-                new GitProcess(gitBinPath, workingDirectoryRoot: null).InvokeGitOutsideEnlistment("config --file " + configFile + " " + settingName),
+            GitProcess git = new GitProcess(gitBinPath, workingDirectoryRoot: null);
+            return new ConfigResult(git.InvokeConfigRead(
+                settingName,
+                () => git.InvokeGitOutsideEnlistment("config --file " + configFile + " " + settingName)),
                 settingName);
         }
 
@@ -218,7 +282,7 @@ namespace GVFS.Common.Git
 
             if (result.ExitCodeIsFailure)
             {
-                tracer.RelatedWarning("Git could not reject credentials: {0}", result.Errors);
+                tracer.RelatedWarning(10109, "Git could not reject credentials: {0}", result.Errors);
 
                 errorMessage = result.Errors;
                 return false;
@@ -246,7 +310,7 @@ namespace GVFS.Common.Git
 
             if (result.ExitCodeIsFailure)
             {
-                tracer.RelatedWarning("Git could not approve credentials: {0}", result.Errors);
+                tracer.RelatedWarning(10110, "Git could not approve credentials: {0}", result.Errors);
 
                 errorMessage = result.Errors;
                 return false;
@@ -271,7 +335,7 @@ namespace GVFS.Common.Git
             password = null;
             errorMessage = null;
 
-            using (ITracer activity = tracer.StartActivity("TryGetCertificatePassword", EventLevel.Informational))
+            using (ITracer activity = tracer.StartActivity(10111, "TryGetCertificatePassword", EventLevel.Informational))
             {
                 // Record whether the current process has a visible console window, using the same value
                 // GetGitProcess uses to decide whether to detach git from a hidden console. Capturing it
@@ -281,31 +345,27 @@ namespace GVFS.Common.Git
 
                 // See GetFromConfig for why pre-command hook is disabled
                 // for bootstrap-time git operations.
-                Result gitCredentialOutput = this.InvokeGitAgainstDotGitFolder(
+                Result gitCredentialOutput = this.InvokeCredentialFill(
+                    tracer,
                     "credential fill",
-                    stdin => stdin.Write("protocol=cert\npath=" + certificatePath + "\nusername=\n\n"),
-                    parseStdOutLine: null,
-                    usePreCommandHook: false,
-                    mayRequireAuth: true,
-                    hasVisibleConsoleWindow: hasVisibleConsoleWindow);
+                    "protocol=cert\npath=" + certificatePath + "\nusername=\n\n",
+                    hasVisibleConsoleWindow);
 
                 if (gitCredentialOutput.ExitCodeIsFailure)
                 {
                     EventMetadata errorData = new EventMetadata();
                     errorData.Add("CertificatePath", certificatePath);
                     errorData.Add("hasVisibleConsoleWindow", hasVisibleConsoleWindow);
-                    tracer.RelatedWarning(
-                        errorData,
-                        "Git could not get credentials: " + gitCredentialOutput.Errors,
-                        Keywords.Network | Keywords.Telemetry);
-                    errorMessage = gitCredentialOutput.Errors;
+                    AddCredentialFillResult(errorData, gitCredentialOutput);
+                    TraceCredentialFillFailure(tracer, errorData, gitCredentialOutput.Errors);
+                    errorMessage = GetCredentialFillFailureMessage(gitCredentialOutput);
 
                     return false;
                 }
 
                 password = ParseValue(gitCredentialOutput.Output, "password=");
 
-                bool success = password != null;
+                bool success = !string.IsNullOrEmpty(password);
 
                 EventMetadata metadata = new EventMetadata
                 {
@@ -316,7 +376,11 @@ namespace GVFS.Common.Git
 
                 if (!success)
                 {
-                    metadata.Add("Output", gitCredentialOutput.Output);
+                    errorMessage = MissingPasswordErrorMessage;
+                    EventMetadata rejectedData = new EventMetadata();
+                    rejectedData.Add("CertificatePath", certificatePath);
+                    rejectedData.Add("hasVisibleConsoleWindow", hasVisibleConsoleWindow);
+                    TraceCredentialFillMissingPassword(tracer, rejectedData, gitCredentialOutput);
                 }
 
                 activity.Stop(metadata);
@@ -336,7 +400,7 @@ namespace GVFS.Common.Git
             password = null;
             errorMessage = null;
 
-            using (ITracer activity = tracer.StartActivity(nameof(this.TryGetCredential), EventLevel.Informational))
+            using (ITracer activity = tracer.StartActivity(10112, nameof(this.TryGetCredential), EventLevel.Informational))
             {
                 // Record whether the current process has a visible console window, using the same value
                 // GetGitProcess uses to decide whether to detach git from a hidden console. Capturing it
@@ -346,35 +410,33 @@ namespace GVFS.Common.Git
 
                 // See GetFromConfig for why pre-command hook is disabled
                 // for bootstrap-time git operations.
-                Result gitCredentialOutput = this.InvokeGitAgainstDotGitFolder(
+                Result gitCredentialOutput = this.InvokeCredentialFill(
+                    tracer,
                     GenerateCredentialVerbCommand("fill"),
-                    stdin => stdin.Write($"url={repoUrl}\n\n"),
-                    parseStdOutLine: null,
-                    usePreCommandHook: false,
-                    timeoutMs: timeoutMs,
-                    mayRequireAuth: true,
-                    hasVisibleConsoleWindow: hasVisibleConsoleWindow);
+                    $"url={repoUrl}\n\n",
+                    hasVisibleConsoleWindow,
+                    timeoutMs);
 
                 if (gitCredentialOutput.ExitCodeIsFailure)
                 {
+                    this.TraceAuthenticationConfiguration(tracer, repoUrl, gitCredentialOutput.CredentialFillEnvironment);
                     EventMetadata errorData = new EventMetadata();
                     errorData.Add("hasVisibleConsoleWindow", hasVisibleConsoleWindow);
+                    AddCredentialFillResult(errorData, gitCredentialOutput);
 
                     if (gitCredentialOutput.Errors.StartsWith("Operation timed out"))
                     {
                         errorMessage = "Credential manager did not respond within " + (timeoutMs / 1000) + " seconds";
-                        tracer.RelatedWarning(
+                        tracer.RelatedWarning(10113,
                             errorData,
                             "Git credential fill timed out after " + timeoutMs + "ms",
                             Keywords.Network | Keywords.Telemetry);
+                        TraceCredentialFillErrorOutput(tracer, gitCredentialOutput.Errors);
                     }
                     else
                     {
-                        errorMessage = gitCredentialOutput.Errors;
-                        tracer.RelatedWarning(
-                            errorData,
-                            "Git could not get credentials: " + gitCredentialOutput.Errors,
-                            Keywords.Network | Keywords.Telemetry);
+                        errorMessage = GetCredentialFillFailureMessage(gitCredentialOutput);
+                        TraceCredentialFillFailure(tracer, errorData, gitCredentialOutput.Errors);
                     }
 
                     return false;
@@ -386,18 +448,23 @@ namespace GVFS.Common.Git
                 // when a prompt fails to appear.
                 EventMetadata consoleMetadata = new EventMetadata();
                 consoleMetadata.Add("hasVisibleConsoleWindow", hasVisibleConsoleWindow);
-                activity.RelatedInfo(consoleMetadata, "Credential fill console window visibility");
+                activity.RelatedInfo(10114, consoleMetadata, "Credential fill console window visibility");
 
-                username = ParseValue(gitCredentialOutput.Output, "username=");
+                // Some helpers return only a token. An absent username is valid;
+                // an absent password is not.
+                username = ParseValue(gitCredentialOutput.Output, "username=") ?? string.Empty;
                 password = ParseValue(gitCredentialOutput.Output, "password=");
 
-                bool success = username != null && password != null;
-
+                bool success = !string.IsNullOrEmpty(password);
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Success", success);
                 if (!success)
                 {
-                    metadata.Add("Output", gitCredentialOutput.Output);
+                    errorMessage = MissingPasswordErrorMessage;
+                    EventMetadata rejectedData = new EventMetadata();
+                    rejectedData.Add("hasVisibleConsoleWindow", hasVisibleConsoleWindow);
+                    this.TraceAuthenticationConfiguration(tracer, repoUrl, gitCredentialOutput.CredentialFillEnvironment);
+                    TraceCredentialFillMissingPassword(tracer, rejectedData, gitCredentialOutput);
                 }
 
                 activity.Stop(metadata);
@@ -412,6 +479,40 @@ namespace GVFS.Common.Git
             // rather than blocking the mount that would fix it.
             Result result = this.InvokeGitAgainstDotGitFolder("rev-parse --show-toplevel", usePreCommandHook: false);
             return result.ExitCodeIsSuccess;
+        }
+
+        protected virtual EventMetadata GetAuthenticationConfiguration(string repoUrl, Dictionary<string, string> credentialFillEnvironment, ITracer tracer)
+        {
+            return AuthenticationConfiguration.Collect(
+                repoUrl,
+                command => this.GetGitProcess(
+                    $"-c {GitConfigSetting.CredentialUseHttpPath}=true " + command,
+                    Environment.SystemDirectory,
+                    this.gitDirPath,
+                    useReadObjectHook: false,
+                    gitObjectsDirectory: null,
+                    usePreCommandHook: false),
+                credentialFillEnvironment,
+                tracer);
+        }
+
+        private void TraceAuthenticationConfiguration(ITracer tracer, string repoUrl, Dictionary<string, string> credentialFillEnvironment)
+        {
+            long now = Stopwatch.GetTimestamp();
+            long previous = Interlocked.Read(ref this.lastAuthenticationConfigurationTimestamp);
+            if (previous != 0 && Stopwatch.GetElapsedTime(previous, now) < TimeSpan.FromMinutes(5))
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref this.lastAuthenticationConfigurationTimestamp, now, previous) == previous)
+            {
+                tracer.RelatedEvent(10115,
+                    EventLevel.Informational,
+                    "AuthenticationConfiguration",
+                    this.GetAuthenticationConfiguration(repoUrl, credentialFillEnvironment, tracer),
+                    Keywords.Network | Keywords.Telemetry);
+            }
         }
 
         public Result RevParse(string gitRef)
@@ -459,17 +560,24 @@ namespace GVFS.Common.Git
         public Result SetInFileConfig(string configFile, string settingName, string value, bool replaceAll = false)
         {
             return this.InvokeGitOutsideEnlistment(string.Format(
-                "config --file {0} {1} \"{2}\" \"{3}\"",
+                "config --file \"{0}\" {1}\"{2}\" \"{3}\"",
                  configFile,
                  replaceAll ? "--replace-all " : string.Empty,
                  settingName,
                  value));
         }
 
+        public Result DeleteFromFileConfig(string configFile, string settingName)
+        {
+            return this.InvokeGitOutsideEnlistment($"config --file \"{configFile}\" --unset-all {settingName}");
+        }
+
         public bool TryGetConfigUrlMatch(string section, string repositoryUrl, out Dictionary<string, GitConfigSetting> configSettings)
         {
             // See GetFromConfig for why pre-command hook is disabled.
-            Result result = this.InvokeGitAgainstDotGitFolder($"config --get-urlmatch {section} {repositoryUrl}", usePreCommandHook: false);
+            Result result = this.InvokeConfigRead(
+                section,
+                () => this.InvokeGitAgainstDotGitFolder($"config --get-urlmatch {section} {repositoryUrl}", usePreCommandHook: false));
             if (result.ExitCodeIsFailure)
             {
                 configSettings = null;
@@ -485,7 +593,11 @@ namespace GVFS.Common.Git
             configSettings = null;
             string localParameter = localOnly ? "--local" : string.Empty;
             // See GetFromConfig for why pre-command hook is disabled.
-            ConfigResult result = new ConfigResult(this.InvokeGitAgainstDotGitFolder("config --list " + localParameter, usePreCommandHook: false), "--list");
+            ConfigResult result = new ConfigResult(
+                this.InvokeConfigRead(
+                    "--list",
+                    () => this.InvokeGitAgainstDotGitFolder("config --list " + localParameter, usePreCommandHook: false)),
+                "--list");
 
             if (result.TryParseAsString(out string output, out string _, string.Empty))
             {
@@ -494,6 +606,29 @@ namespace GVFS.Common.Git
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Lists the local config with every value of every key, in file order. A key
+        /// without a value, which git reads as boolean true, has a null value.
+        /// </summary>
+        public bool TryGetLocalConfigEntries(out Dictionary<string, List<string>> configEntries)
+        {
+            // See GetFromConfig for why pre-command hook is disabled.
+            return TryParseConfigEntries(
+                this.InvokeConfigRead("--list --local", () => this.InvokeGitAgainstDotGitFolder("config --list --local -z", usePreCommandHook: false)),
+                out configEntries);
+        }
+
+        /// <summary>
+        /// Lists a config file like <see cref="TryGetLocalConfigEntries"/>. Git fails when
+        /// the file does not exist, so check for the file before you call this.
+        /// </summary>
+        public bool TryGetFileConfigEntries(string configFile, out Dictionary<string, List<string>> configEntries)
+        {
+            return TryParseConfigEntries(
+                this.InvokeConfigRead(configFile, () => this.InvokeGitOutsideEnlistment($"config --file \"{configFile}\" --list -z")),
+                out configEntries);
         }
 
         /// <summary>
@@ -507,24 +642,28 @@ namespace GVFS.Common.Git
         /// <returns>The value found for the setting.</returns>
         public virtual ConfigResult GetFromConfig(string settingName, bool forceOutsideEnlistment = false, PhysicalFileSystem fileSystem = null)
         {
-            string command = string.Format("config {0}", settingName);
-            fileSystem = fileSystem ?? new PhysicalFileSystem();
+            Result result = this.ReadConfig(settingName, string.Format("config {0}", settingName), forceOutsideEnlistment, fileSystem);
+            return new ConfigResult(result, settingName);
+        }
 
-            // This method is called at clone time, so the physical repo may not exist yet.
-            // Pre-command hook never applies to `git config` reads (no working tree
-            // mutation happens), and skipping the hook makes us robust to a broken
-            // hook config in the enlistment - which is exactly what we'd be trying
-            // to repair via TryUpdateHooks at mount time.
-            return
-                fileSystem.DirectoryExists(this.workingDirectoryRoot) && !forceOutsideEnlistment
-                    ? new ConfigResult(this.InvokeGitAgainstDotGitFolder(command, usePreCommandHook: false), settingName)
-                    : new ConfigResult(this.InvokeGitOutsideEnlistment(command), settingName);
+        /// <summary>
+        /// Reads a boolean config value. <paramref name="value"/> is null when the key is unset.
+        /// Matches <see cref="LibGit2Repo.TryReadConfigBoolWithGit"/>.
+        /// </summary>
+        public bool TryGetBoolFromConfig(string settingName, out bool? value, out string error)
+        {
+            Result result = this.ReadConfig(settingName, LibGit2Repo.GetConfigBoolArguments(settingName), forceOutsideEnlistment: false, fileSystem: null);
+            return LibGit2Repo.TryParseConfigBoolOutput(settingName, result.ExitCode, result.Output, result.Errors, out value, out error);
         }
 
         public ConfigResult GetFromLocalConfig(string settingName)
         {
             // See GetFromConfig above for why pre-command hook is disabled here.
-            return new ConfigResult(this.InvokeGitAgainstDotGitFolder("config --local " + settingName, usePreCommandHook: false), settingName);
+            return new ConfigResult(
+                this.InvokeConfigRead(
+                    settingName,
+                    () => this.InvokeGitAgainstDotGitFolder("config --local " + settingName, usePreCommandHook: false)),
+                settingName);
         }
 
         /// <summary>
@@ -556,7 +695,12 @@ namespace GVFS.Common.Git
         {
             /* Disable precommand hook because this config call is used during mounting process
              * which needs to be able to fix a bad precommand hook configuration. */
-            return new ConfigResult(this.InvokeGitAgainstDotGitFolder("config --local remote.origin.url", usePreCommandHook: false), "remote.origin.url");
+            const string ConfigName = "remote.origin.url";
+            return new ConfigResult(
+                this.InvokeConfigRead(
+                    ConfigName,
+                    () => this.InvokeGitAgainstDotGitFolder("config --local " + ConfigName, usePreCommandHook: false)),
+                ConfigName);
         }
 
         public Result DiffTree(string sourceTreeish, string targetTreeish, Action<string> onResult)
@@ -929,9 +1073,9 @@ namespace GVFS.Common.Git
             return this.InvokeGitAgainstDotGitFolder($"-c pack.threads=1 -c repack.packKeptObjects=true multi-pack-index repack --object-dir=\"{gitObjectDirectory}\" --batch-size={batchSize} --no-progress");
         }
 
-        public Process GetGitProcess(string command, string workingDirectory, string dotGitDirectory, bool useReadObjectHook, string gitObjectsDirectory, bool usePreCommandHook, bool mayRequireAuth = false, bool? hasVisibleConsoleWindow = null)
+        public virtual Process GetGitProcess(string command, string workingDirectory, string dotGitDirectory, bool useReadObjectHook, string gitObjectsDirectory, bool usePreCommandHook, bool mayRequireAuth = false, bool? hasVisibleConsoleWindow = null)
         {
-            ProcessStartInfo processInfo = new ProcessStartInfo(this.gitBinPath);
+            ProcessStartInfo processInfo = ProcessHelper.CreateGitStartInfo(this.gitBinPath);
             processInfo.WorkingDirectory = workingDirectory;
             processInfo.UseShellExecute = false;
             processInfo.RedirectStandardInput = true;
@@ -1031,6 +1175,7 @@ namespace GVFS.Common.Git
                 return new Result(string.Empty, "Attempting to use to stdin, but the process does not have the right input encodings set.", Result.GenericFailureCode);
             }
 
+            Dictionary<string, string> credentialFillEnvironment = null;
             try
             {
                 // From https://msdn.microsoft.com/en-us/library/system.diagnostics.process.standardoutput.aspx
@@ -1077,6 +1222,12 @@ namespace GVFS.Common.Git
                                 return new Result(string.Empty, nameof(GitProcess) + " is stopping", Result.GenericFailureCode);
                             }
 
+                            if (mayRequireAuth && command == GenerateCredentialVerbCommand("fill"))
+                            {
+                                credentialFillEnvironment = this.executingProcess.StartInfo.Environment
+                                    .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
+                            }
+
                             this.executingProcess.Start();
 
                             if (this.LowerPriority)
@@ -1102,16 +1253,28 @@ namespace GVFS.Common.Git
                         {
                             this.executingProcess.Kill();
 
-                            return new Result(output.ToString(), "Operation timed out: " + errors.ToString(), Result.GenericFailureCode, output.Truncated, errors.Truncated);
+                            return new Result(output.ToString(), "Operation timed out: " + errors.ToString(), Result.GenericFailureCode, output.Truncated, errors.Truncated)
+                            {
+                                CredentialFillEnvironment = credentialFillEnvironment,
+                            };
                         }
+
+                        // A timed wait does not wait for redirected-stream callbacks to finish.
+                        this.executingProcess.WaitForExit();
                     }
 
-                    return new Result(output.ToString(), errors.ToString(), this.executingProcess.ExitCode, output.Truncated, errors.Truncated);
+                    return new Result(output.ToString(), errors.ToString(), this.executingProcess.ExitCode, output.Truncated, errors.Truncated)
+                    {
+                        CredentialFillEnvironment = credentialFillEnvironment,
+                    };
                 }
             }
             catch (Win32Exception e)
             {
-                return new Result(string.Empty, e.Message, Result.GenericFailureCode);
+                return new Result(string.Empty, e.Message, Result.GenericFailureCode)
+                {
+                    CredentialFillEnvironment = credentialFillEnvironment,
+                };
             }
             finally
             {
@@ -1138,22 +1301,275 @@ namespace GVFS.Common.Git
             }
         }
 
-        private static string ParseValue(string contents, string prefix)
+        private Result InvokeCredentialFill(
+            ITracer tracer,
+            string command,
+            string input,
+            bool hasVisibleConsoleWindow,
+            int timeoutMs = Timeout.Infinite)
         {
-            int startIndex = contents.IndexOf(prefix) + prefix.Length;
-            if (startIndex >= 0 && startIndex < contents.Length)
-            {
-                int endIndex = contents.IndexOf('\n', startIndex);
-                if (endIndex >= 0 && endIndex < contents.Length)
+            // Each attempt gets only the time that remains of the caller's timeout.
+            Stopwatch timer = Stopwatch.StartNew();
+            bool firstAttempt = true;
+            return GitConfigReadRetry.InvokeResult(
+                "credential fill",
+                () =>
                 {
-                    return
-                        contents
-                        .Substring(startIndex, endIndex - startIndex)
-                        .Trim('\r');
+                    int attemptTimeoutMs = firstAttempt || timeoutMs == Timeout.Infinite
+                        ? timeoutMs
+                        : (int)Math.Max(0, timeoutMs - timer.ElapsedMilliseconds);
+                    firstAttempt = false;
+                    return this.InvokeGitAgainstDotGitFolder(
+                        command,
+                        stdin => stdin.Write(input),
+                        parseStdOutLine: null,
+                        usePreCommandHook: false,
+                        timeoutMs: attemptTimeoutMs,
+                        mayRequireAuth: true,
+                        hasVisibleConsoleWindow: hasVisibleConsoleWindow);
+                },
+                IsCredentialConfigReadFailure,
+                tracer,
+                this.configReadDelay,
+                canWait: delay => timeoutMs == Timeout.Infinite || timeoutMs - timer.ElapsedMilliseconds > delay.TotalMilliseconds,
+                beforeRetry: result => TraceCredentialFillErrorOutput(tracer, result.Errors));
+        }
+
+        private static bool IsCredentialConfigReadFailure(Result result)
+        {
+            if (!result.ExitCodeIsFailure || result.ErrorsTruncated || result.OutputTruncated ||
+                !string.IsNullOrEmpty(result.Output))
+            {
+                return false;
+            }
+
+            // Only retry Git's config-read failure, not a credential helper or prompt failure.
+            bool configReadFailed = false;
+            bool transientAccessFailure = false;
+            foreach (string errorLine in result.Errors.Split('\n'))
+            {
+                string line = errorLine.TrimEnd('\r');
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                if (line == "fatal: unknown error occurred while reading the configuration files")
+                {
+                    configReadFailed = true;
+                }
+                else if (line.StartsWith("warning: unable to access '", StringComparison.Ordinal) &&
+                    GitConfigReadRetry.IsTransientFileAccessError(line))
+                {
+                    transientAccessFailure = true;
+                }
+                else
+                {
+                    return false;
                 }
             }
 
-            return null;
+            return configReadFailed && transientAccessFailure;
+        }
+
+        private Result ReadConfig(string settingName, string command, bool forceOutsideEnlistment, PhysicalFileSystem fileSystem)
+        {
+            fileSystem = fileSystem ?? new PhysicalFileSystem();
+
+            // This method is called at clone time, so the physical repo may not exist yet.
+            // Pre-command hook never applies to `git config` reads (no working tree
+            // mutation happens), and skipping the hook makes us robust to a broken
+            // hook config in the enlistment - which is exactly what we'd be trying
+            // to repair via TryUpdateHooks at mount time.
+            return
+                fileSystem.DirectoryExists(this.workingDirectoryRoot) && !forceOutsideEnlistment
+                    ? this.InvokeConfigRead(settingName, () => this.InvokeGitAgainstDotGitFolder(command, usePreCommandHook: false))
+                    : this.InvokeConfigRead(settingName, () => this.InvokeGitOutsideEnlistment(command));
+        }
+
+        private Result InvokeConfigRead(string configName, Func<Result> readConfig)
+        {
+            return GitProcessConfigReader.Read(
+                configName,
+                readConfig,
+                this.tracer,
+                this.configReadDelay);
+        }
+
+        private static void AddCredentialFillResult(EventMetadata data, Result result)
+        {
+            // Describes the failure without the text of stderr, which can contain a secret.
+            data.Add("ExitCode", result.ExitCode);
+            data.Add("ErrorsLength", result.Errors.Length);
+            data.Add("ErrorsTruncated", result.ErrorsTruncated);
+        }
+
+        private static void TraceCredentialFillFailure(ITracer tracer, EventMetadata errorData, string errors)
+        {
+            tracer.RelatedWarning(10116, errorData, "Git could not get credentials", Keywords.Network | Keywords.Telemetry);
+            TraceCredentialFillErrorOutput(tracer, errors);
+        }
+
+        private static void TraceCredentialFillErrorOutput(ITracer tracer, string errors)
+        {
+            // Git can echo unparseable helper output, including secrets, to stderr. Telemetry events and
+            // the error message that is returned to callers carry no stderr; the text stays in the local log.
+            tracer.RelatedWarning(10117, "Git credential fill error output: " + errors);
+        }
+
+        private static string GetCredentialFillFailureMessage(Result result)
+        {
+            return "Git credential fill failed with exit code " + result.ExitCode + "; see the log for its error output";
+        }
+
+        private static void TraceCredentialFillMissingPassword(ITracer tracer, EventMetadata errorData, Result result)
+        {
+            AddCredentialFillResult(errorData, result);
+            errorData.Add("OutputKeys", GetCredentialOutputKeys(result.Output, result.OutputTruncated));
+            tracer.RelatedWarning(10118, errorData, MissingPasswordErrorMessage, Keywords.Network | Keywords.Telemetry);
+        }
+
+        /// <summary>
+        /// Summarizes the output of "git credential fill" for diagnostics.
+        /// The output is a list of "key=value" lines that can include the
+        /// plaintext secret, so the summary never includes a value.
+        /// Lines end at "\n", as in git. Each line maps to a known key name,
+        /// "&lt;other&gt;" for an unknown key, or "&lt;malformed&gt;" for a line
+        /// without a key. The summary lists at most
+        /// <see cref="MaxCredentialOutputKeys"/> lines.
+        /// </summary>
+        private static string GetCredentialOutputKeys(string credentialOutput, bool outputTruncated)
+        {
+            if (string.IsNullOrEmpty(credentialOutput))
+            {
+                return string.Empty;
+            }
+
+            if (outputTruncated)
+            {
+                return "<truncated>";
+            }
+
+            StringBuilder keys = new StringBuilder();
+            int keyCount = 0;
+            int position = 0;
+            while (position < credentialOutput.Length)
+            {
+                int lineEnd = credentialOutput.IndexOf('\n', position);
+                if (lineEnd < 0)
+                {
+                    lineEnd = credentialOutput.Length;
+                }
+
+                ReadOnlySpan<char> line = credentialOutput.AsSpan(position, lineEnd - position).TrimEnd('\r');
+                position = lineEnd + 1;
+                if (line.IsWhiteSpace())
+                {
+                    continue;
+                }
+
+                if (keyCount == MaxCredentialOutputKeys)
+                {
+                    keys.Append(",...");
+                    break;
+                }
+
+                if (keyCount > 0)
+                {
+                    keys.Append(',');
+                }
+
+                int separatorIndex = line.IndexOf('=');
+                if (separatorIndex <= 0)
+                {
+                    keys.Append("<malformed>");
+                }
+                else if (separatorIndex > MaxCredentialOutputKeyLength)
+                {
+                    keys.Append("<other>");
+                }
+                else
+                {
+                    string key = line.Slice(0, separatorIndex).ToString();
+                    keys.Append(CredentialOutputKeyAllowlist.Contains(key) ? key : "<other>");
+                }
+
+                keyCount++;
+            }
+
+            return keys.ToString();
+        }
+
+        /// <summary>
+        /// Returns the value of the "key=value" line that starts with <paramref name="prefix"/>,
+        /// or null if no line has that prefix. Lines end at "\n", the last line need not end with one,
+        /// and a repeated key takes its last value. This is how git reads credential output.
+        /// </summary>
+        /// <remarks>
+        /// The scan reads all of the output, with no early exit, because the last value wins. The
+        /// output is bounded by <see cref="MaxCapturedStdOutChars"/> and a real helper writes a few lines.
+        /// Unlike git, which stops reading at the first empty line, this skips empty lines and keeps
+        /// reading. That accepts every output that git accepts.
+        /// </remarks>
+        private static string ParseValue(string contents, string prefix)
+        {
+            string value = null;
+            int position = 0;
+            while (position < contents.Length)
+            {
+                int lineEnd = contents.IndexOf('\n', position);
+                if (lineEnd < 0)
+                {
+                    lineEnd = contents.Length;
+                }
+
+                ReadOnlySpan<char> line = contents.AsSpan(position, lineEnd - position).TrimEnd('\r');
+                if (line.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    value = line.Slice(prefix.Length).ToString();
+                }
+
+                position = lineEnd + 1;
+            }
+
+            return value;
+        }
+
+        /// <summary>
+        /// Parses `git config --list -z` output. Each entry ends with NUL and is either
+        /// "key", for a key without a value, or "key\nvalue". GitProcess reads output by
+        /// line, so the separator arrives as "\r\n" and a final line break follows.
+        /// </summary>
+        private static bool TryParseConfigEntries(Result result, out Dictionary<string, List<string>> configEntries)
+        {
+            configEntries = null;
+            if (result.ExitCodeIsFailure)
+            {
+                return false;
+            }
+
+            configEntries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (string entry in (result.Output ?? string.Empty).Split('\0'))
+            {
+                int separator = entry.IndexOf('\n');
+                string key = (separator < 0 ? entry : entry.Substring(0, separator)).TrimEnd('\r');
+                if (key.Length == 0)
+                {
+                    continue;
+                }
+
+                string value = separator < 0 ? null : entry.Substring(separator + 1);
+
+                if (!configEntries.TryGetValue(key, out List<string> values))
+                {
+                    values = new List<string>();
+                    configEntries.Add(key, values);
+                }
+
+                values.Add(value);
+            }
+
+            return true;
         }
 
         /// <summary>
@@ -1204,7 +1620,8 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Invokes git.exe against an enlistment's .git folder.
+        /// Invokes git.exe against this process's --git-dir path. In a linked worktree this is
+        /// the worktree's .git file, not the gitdir target named inside it.
         /// This method should be used only with git-commands that ignore the working directory
         /// </summary>
         private Result InvokeGitAgainstDotGitFolder(string command, bool usePreCommandHook = true)
@@ -1228,7 +1645,7 @@ namespace GVFS.Common.Git
             return this.InvokeGitImpl(
                 command,
                 workingDirectory: Environment.SystemDirectory,
-                dotGitDirectory: this.dotGitRoot,
+                dotGitDirectory: this.gitDirPath,
                 useReadObjectHook: false,
                 writeStdIn: writeStdIn,
                 parseStdOutLine: parseStdOutLine,
@@ -1261,6 +1678,7 @@ namespace GVFS.Common.Git
             public string Output { get; }
             public string Errors { get; }
             public int ExitCode { get; }
+            internal Dictionary<string, string> CredentialFillEnvironment { get; set; }
 
             /// <summary>
             /// True if the git process produced more stdout than the capture buffer allowed, so
@@ -1392,32 +1810,13 @@ namespace GVFS.Common.Git
             public bool TryParseAsInt(int defaultValue, int minValue, out int value, out string error)
             {
                 value = defaultValue;
-                error = string.Empty;
 
                 if (!this.TryParseAsString(out string valueString, out error))
                 {
                     return false;
                 }
 
-                if (string.IsNullOrWhiteSpace(valueString))
-                {
-                    // Use default value
-                    return true;
-                }
-
-                if (!int.TryParse(valueString, out value))
-                {
-                    error = string.Format("Misconfigured config setting {0}, could not parse value `{1}` as an int", this.configName, valueString);
-                    return false;
-                }
-
-                if (value < minValue)
-                {
-                    error = string.Format("Invalid value {0} for setting {1}, value must be greater than or equal to {2}", value, this.configName, minValue);
-                    return false;
-                }
-
-                return true;
+                return GitConfigHelper.TryParseIntSetting(this.configName, valueString, defaultValue, minValue, out value, out error);
             }
         }
     }

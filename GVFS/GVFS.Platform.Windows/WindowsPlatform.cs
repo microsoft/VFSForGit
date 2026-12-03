@@ -218,7 +218,7 @@ namespace GVFS.Platform.Windows
                 metadata.Add(nameof(programName), programName);
                 metadata.Add(nameof(programArguments), programArguments);
                 metadata.Add("Exception", ex.ToString());
-                tracer.RelatedError(metadata, "Failed to start background process.");
+                tracer.RelatedError(10509, metadata, "Failed to start background process.");
                 throw;
             }
         }
@@ -333,7 +333,7 @@ namespace GVFS.Platform.Windows
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Operation", nameof(this.ConfigureVisualStudio));
                 metadata.Add("Exception", ex.ToString());
-                tracer.RelatedWarning(metadata, "Error while trying to set Visual Studio’s GitSourceControl regkey");
+                tracer.RelatedWarning(10510, metadata, "Error while trying to set Visual Studio’s GitSourceControl regkey");
             }
         }
 

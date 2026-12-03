@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO.Pipes;
 using GVFS.Common.Git;
 using System.Text.Json;
@@ -13,15 +14,17 @@ namespace GVFS.Common.Tracing
         private readonly string mountId;
         private readonly string vfsVersion;
         private readonly string vfsArchitecture;
+        private readonly TelemetryAggregator aggregator;
 
         private QueuedPipeStringWriter pipeWriter;
 
-        private TelemetryDaemonEventListener(
+        internal TelemetryDaemonEventListener(
             string providerName,
             string enlistmentId,
             string mountId,
             string pipeName,
-            IEventListenerEventSink eventSink)
+            IEventListenerEventSink eventSink,
+            TimeProvider timeProvider = null)
             : base(EventLevel.Verbose, Keywords.Telemetry, eventSink)
         {
             this.providerName = providerName;
@@ -29,6 +32,7 @@ namespace GVFS.Common.Tracing
             this.mountId = mountId;
             this.vfsVersion = ProcessHelper.GetCurrentProcessVersion();
             this.vfsArchitecture = ProcessHelper.GetCurrentProcessArchitecture();
+            this.aggregator = new TelemetryAggregator(timeProvider);
 
             this.pipeWriter = new QueuedPipeStringWriter(
                 () => new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.Asynchronous),
@@ -69,12 +73,21 @@ namespace GVFS.Common.Tracing
         {
             if (this.pipeWriter != null)
             {
+                this.aggregator.Flush(this.SendMessage);
                 this.pipeWriter.Stop();
                 this.pipeWriter.Dispose();
                 this.pipeWriter = null;
             }
 
             base.Dispose();
+        }
+
+        internal bool TryFlush(TimeSpan timeout)
+        {
+            Stopwatch elapsed = Stopwatch.StartNew();
+            this.aggregator.Flush(this.SendMessage);
+            TimeSpan remaining = timeout - elapsed.Elapsed;
+            return this.pipeWriter.TryFlush(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
         }
 
         void IQueuedPipeStringWriterEventSink.OnStateChanged(
@@ -94,6 +107,11 @@ namespace GVFS.Common.Tracing
         }
 
         protected override void RecordMessageInternal(TraceEventMessage message)
+        {
+            this.aggregator.Record(message, this.SendMessage);
+        }
+
+        private void SendMessage(TraceEventMessage message)
         {
             string pipeMessage = this.CreatePipeMessage(message);
 
@@ -136,13 +154,14 @@ namespace GVFS.Common.Tracing
                 Architecture = this.vfsArchitecture,
                 ProviderName = this.providerName,
                 EventName = message.EventName,
+                TracepointId = message.TracepointId,
                 EventLevel = message.Level,
                 EventOpcode = message.Opcode,
                 Payload = new PipeMessage.PipeMessagePayload
                 {
                     EnlistmentId = this.enlistmentId,
                     MountId = this.mountId,
-                    GitCommandSessionId = this.GitCommandSessionId,
+                    GitCommandSessionId = message.EventName == TelemetryAggregator.SummaryEventName ? null : this.GitCommandSessionId,
                     Json = message.Payload
                 },
 
@@ -162,6 +181,8 @@ namespace GVFS.Common.Tracing
             public string ProviderName { get; set; }
             [JsonPropertyName("eventName")]
             public string EventName { get; set; }
+            [JsonPropertyName("tracepointId")]
+            public int TracepointId { get; set; }
             [JsonPropertyName("eventLevel")]
             public EventLevel EventLevel { get; set; }
             [JsonPropertyName("eventOpcode")]
@@ -186,6 +207,7 @@ namespace GVFS.Common.Tracing
                 [JsonPropertyName("mountId")]
                 public string MountId { get; set; }
                 [JsonPropertyName("gitCommandSessionId")]
+                [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
                 public string GitCommandSessionId { get; set; }
                 [JsonPropertyName("json")]
                 public string Json { get; set; }

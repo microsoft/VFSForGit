@@ -65,6 +65,7 @@ namespace GVFS.Virtualization.Projection
         private ManualResetEventSlim projectionParseComplete;
 
         private volatile bool projectionInvalid;
+        private long projectionGeneration;
 
         // Number of times that the negative path cache has (potentially) been updated by GVFS preventing
         // git from creating a placeholder (since the last time the cache was cleared)
@@ -124,8 +125,14 @@ namespace GVFS.Virtualization.Projection
         }
 
         // For Unit Testing
-        protected GitIndexProjection()
+        protected GitIndexProjection(
+            GVFSContext context = null,
+            FileSystemVirtualizer fileSystemVirtualizer = null,
+            BackgroundFileSystemTaskRunner backgroundFileSystemTaskRunner = null)
         {
+            this.context = context;
+            this.fileSystemVirtualizer = fileSystemVirtualizer;
+            this.backgroundFileSystemTaskRunner = backgroundFileSystemTaskRunner;
         }
 
         public enum FileType : short
@@ -135,6 +142,10 @@ namespace GVFS.Virtualization.Projection
             Regular,
             SymLink,
             GitLink,
+
+            // A sparse-directory entry in a sparse index (git index.sparse). It has mode 040000
+            // and stands in for a collapsed subtree.
+            Directory,
         }
 
         public enum PathSparseState
@@ -188,7 +199,7 @@ namespace GVFS.Virtualization.Projection
             {
                 string message = "GVFS requires the .git\\index to exist";
                 EventMetadata metadata = CreateEventMetadata();
-                this.context.Tracer.RelatedError(metadata, message);
+                this.context.Tracer.RelatedError(10666, metadata, message);
                 throw new FileNotFoundException(message);
             }
 
@@ -232,8 +243,8 @@ namespace GVFS.Virtualization.Projection
         public virtual void Shutdown()
         {
             this.isStopping = true;
-            this.wakeUpIndexParsingThread.Set();
-            this.indexParsingThread.Wait();
+            this.wakeUpIndexParsingThread?.Set();
+            this.indexParsingThread?.Wait();
         }
 
         public void WaitForProjectionUpdate()
@@ -250,7 +261,7 @@ namespace GVFS.Virtualization.Projection
                 // We MUST NOT release the lock until all processing has been completed, so that once
                 // control returns to the user, the projection is in a consistent state
 
-                this.context.Tracer.RelatedEvent(EventLevel.Informational, "ReleaseExternalLockRequested", null);
+                this.context.Tracer.RelatedEvent(10667, EventLevel.Informational, "ReleaseExternalLockRequested", null);
                 this.context.Repository.GVFSLock.Stats.RecordReleaseExternalLockRequested();
 
                 this.ClearNegativePathCacheIfPollutedByGit();
@@ -300,13 +311,34 @@ namespace GVFS.Virtualization.Projection
                 metadata.Add("ExternalHolder", string.Empty);
             }
 
-            this.context.Tracer.RelatedError(metadata, "GitIndexProjection: Received a release request from a process that does not own the lock");
+            this.context.Tracer.RelatedError(10668, metadata, "GitIndexProjection: Received a release request from a process that does not own the lock");
             return new NamedPipeMessages.ReleaseLock.Response(NamedPipeMessages.ReleaseLock.FailureResult);
         }
 
         public virtual bool IsProjectionParseComplete()
         {
             return this.projectionParseComplete.IsSet;
+        }
+
+        public virtual long ProjectionGeneration => Interlocked.Read(ref this.projectionGeneration);
+
+        public virtual bool TryCreatePlaceholder(long generation, Action create)
+        {
+            this.projectionReadWriteLock.EnterReadLock();
+            try
+            {
+                if (!this.projectionParseComplete.IsSet || generation != this.ProjectionGeneration)
+                {
+                    return false;
+                }
+
+                create();
+                return true;
+            }
+            finally
+            {
+                this.projectionReadWriteLock.ExitReadLock();
+            }
         }
 
         /// <summary>
@@ -350,9 +382,10 @@ namespace GVFS.Virtualization.Projection
 
         public virtual void InvalidateProjection()
         {
-            this.context.Tracer.RelatedEvent(EventLevel.Informational, "InvalidateProjection", null);
+            this.context.Tracer.RelatedEvent(10669, EventLevel.Informational, "InvalidateProjection", null);
 
             this.projectionParseComplete.Reset();
+            Interlocked.Increment(ref this.projectionGeneration);
 
             try
             {
@@ -364,7 +397,7 @@ namespace GVFS.Virtualization.Projection
             {
                 EventMetadata metadata = CreateEventMetadata(e);
                 metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.InvalidateProjection) + ": Failed to delete GVFS_Projection file");
-                this.context.Tracer.RelatedEvent(EventLevel.Informational, nameof(this.InvalidateProjection) + "_FailedToDeleteProjection", metadata);
+                this.context.Tracer.RelatedEvent(10670, EventLevel.Informational, nameof(this.InvalidateProjection) + "_FailedToDeleteProjection", metadata);
             }
 
             this.SetProjectionAndPlaceholdersAsInvalid();
@@ -373,7 +406,7 @@ namespace GVFS.Virtualization.Projection
 
         public void InvalidateModifiedFiles()
         {
-            this.context.Tracer.RelatedEvent(EventLevel.Informational, "ModifiedFilesInvalid", null);
+            this.context.Tracer.RelatedEvent(10671, EventLevel.Informational, "ModifiedFilesInvalid", null);
             this.modifiedFilesInvalid = true;
         }
 
@@ -396,7 +429,7 @@ namespace GVFS.Virtualization.Projection
             }
         }
 
-        public void OnPlaceholderFolderCreated(string virtualPath)
+        public virtual void OnPlaceholderFolderCreated(string virtualPath)
         {
             string sha = null;
             if (this.updateUsnJournal && this.TryGetFolderDataFromTreeUsingPath(virtualPath, out FolderData folderData))
@@ -546,7 +579,7 @@ namespace GVFS.Virtualization.Projection
             }
             catch (GVFSDatabaseException ex)
             {
-                this.context.Tracer.RelatedWarning($"{nameof(this.TryAddSparseFolder)} failed for {virtualPath}.  {ex.ToString()}");
+                this.context.Tracer.RelatedWarning(10672, $"{nameof(this.TryAddSparseFolder)} failed for {virtualPath}.  {ex.ToString()}");
                 return false;
             }
         }
@@ -614,7 +647,7 @@ namespace GVFS.Virtualization.Projection
             if (!File.Exists(this.indexPath))
             {
                 EventMetadata metadata = CreateEventMetadata();
-                this.context.Tracer.RelatedError(metadata, "AcquireIndexLockAndOpenForWrites: Can't open the index because it doesn't exist");
+                this.context.Tracer.RelatedError(10673, metadata, "AcquireIndexLockAndOpenForWrites: Can't open the index because it doesn't exist");
 
                 return FileSystemTaskResult.FatalError;
             }
@@ -630,13 +663,13 @@ namespace GVFS.Virtualization.Projection
             catch (IOException e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                this.context.Tracer.RelatedWarning(metadata, "IOException in AcquireIndexLockAndOpenForWrites (Retryable)");
+                this.context.Tracer.RelatedWarning(10674, metadata, "IOException in AcquireIndexLockAndOpenForWrites (Retryable)");
                 result = FileSystemTaskResult.RetryableError;
             }
             catch (Exception e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                this.context.Tracer.RelatedError(metadata, "Exception in AcquireIndexLockAndOpenForWrites (FatalError)");
+                this.context.Tracer.RelatedError(10675, metadata, "Exception in AcquireIndexLockAndOpenForWrites (FatalError)");
                 result = FileSystemTaskResult.FatalError;
             }
 
@@ -660,7 +693,7 @@ namespace GVFS.Virtualization.Projection
             {
                 if (this.modifiedFilesInvalid)
                 {
-                    using (ITracer activity = this.context.Tracer.StartActivity(
+                    using (ITracer activity = this.context.Tracer.StartActivity(10676,
                         nameof(this.indexParser.AddMissingModifiedFilesAndRemoveThemFromPlaceholderList),
                         EventLevel.Informational))
                     {
@@ -677,17 +710,27 @@ namespace GVFS.Virtualization.Projection
                     }
                 }
             }
+            catch (SparseIndexNotSupportedException e)
+            {
+                // Make the next mount parse .git\index, so that it reports the recovery steps.
+                this.SetProjectionInvalid(true);
+
+                EventMetadata metadata = CreateEventMetadata(e);
+                this.context.Tracer.RelatedError(10677, metadata, "Sparse index in " + nameof(this.AddMissingModifiedFiles) + " (FatalError)");
+
+                return FileSystemTaskResult.FatalError;
+            }
             catch (IOException e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                this.context.Tracer.RelatedWarning(metadata, "IOException in " + nameof(this.AddMissingModifiedFiles) + " (Retryable)");
+                this.context.Tracer.RelatedWarning(10678, metadata, "IOException in " + nameof(this.AddMissingModifiedFiles) + " (Retryable)");
 
                 return FileSystemTaskResult.RetryableError;
             }
             catch (Exception e)
             {
                 EventMetadata metadata = CreateEventMetadata(e);
-                this.context.Tracer.RelatedError(metadata, "Exception in " + nameof(this.AddMissingModifiedFiles) + " (FatalError)");
+                this.context.Tracer.RelatedError(10679, metadata, "Exception in " + nameof(this.AddMissingModifiedFiles) + " (FatalError)");
 
                 return FileSystemTaskResult.FatalError;
             }
@@ -704,6 +747,15 @@ namespace GVFS.Virtualization.Projection
         {
             this.Dispose(true);
             GC.SuppressFinalize(this);
+        }
+
+        /// <summary>
+        /// Test seam. Puts the projection into the "index parsing thread is still
+        /// running" state that a failed mount produces, without needing a real repo.
+        /// </summary>
+        internal void SetIndexParsingThreadForTests(Task indexParsingTask)
+        {
+            this.indexParsingThread = indexParsingTask;
         }
 
         protected virtual void Dispose(bool disposing)
@@ -730,7 +782,9 @@ namespace GVFS.Virtualization.Projection
 
                 if (this.indexParsingThread != null)
                 {
-                    this.indexParsingThread.Dispose();
+                    // Dispose can run while this task is still running, and Task.Dispose
+                    // throws unless the task has completed. A Task holds no unmanaged
+                    // resources, so it is not disposed here.
                     this.indexParsingThread = null;
                 }
             }
@@ -965,7 +1019,7 @@ namespace GVFS.Virtualization.Projection
                     EventMetadata metadata = CreateEventMetadata();
                     metadata.Add("gitPath", gitPath);
                     metadata.Add("parentFolder", parentFolderName);
-                    this.context.Tracer.RelatedError(metadata, "AddFileToTree: Found a file where a folder was expected");
+                    this.context.Tracer.RelatedError(10680, metadata, "AddFileToTree: Found a file where a folder was expected");
 
                     throw new InvalidDataException("Found a file (" + parentFolderName + ") where a folder was expected: " + gitPath);
                 }
@@ -1105,7 +1159,7 @@ namespace GVFS.Virtualization.Projection
                 EventMetadata metadata = CreateEventMetadata();
                 metadata.Add("folderPath", folderPath);
                 metadata.Add(TracingConstants.MessageKey.InfoMessage, "Found file at path");
-                this.context.Tracer.RelatedEvent(
+                this.context.Tracer.RelatedEvent(10681,
                     EventLevel.Informational,
                     $"{nameof(this.TryGetFolderDataFromTreeUsingPath)}_FileAtPath",
                     metadata);
@@ -1176,21 +1230,21 @@ namespace GVFS.Virtualization.Projection
                                 this.SetProjectionAndPlaceholdersAsInvalid();
 
                                 EventMetadata metadata = CreateEventMetadata(e);
-                                this.context.Tracer.RelatedWarning(metadata, "Win32Exception when reparsing index for projection");
+                                this.context.Tracer.RelatedWarning(10682, metadata, "Win32Exception when reparsing index for projection");
                             }
                             catch (IOException e)
                             {
                                 this.SetProjectionAndPlaceholdersAsInvalid();
 
                                 EventMetadata metadata = CreateEventMetadata(e);
-                                this.context.Tracer.RelatedWarning(metadata, "IOException when reparsing index for projection");
+                                this.context.Tracer.RelatedWarning(10683, metadata, "IOException when reparsing index for projection");
                             }
                             catch (UnauthorizedAccessException e)
                             {
                                 this.SetProjectionAndPlaceholdersAsInvalid();
 
                                 EventMetadata metadata = CreateEventMetadata(e);
-                                this.context.Tracer.RelatedWarning(metadata, "UnauthorizedAccessException when reparsing index for projection");
+                                this.context.Tracer.RelatedWarning(10684, metadata, "UnauthorizedAccessException when reparsing index for projection");
                             }
 
                             if (this.isStopping)
@@ -1249,7 +1303,7 @@ namespace GVFS.Virtualization.Projection
             clearCacheMetadata.Add("negativePathCacheUpdatedForGitCount", gitCount);
             clearCacheMetadata.Add("clearCacheResult.Result", clearCacheResult.ToString());
             clearCacheMetadata.Add("clearCacheResult.RawResult", clearCacheResult.RawResult);
-            this.context.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.ClearNegativePathCache)}_ClearedCache", clearCacheMetadata);
+            this.context.Tracer.RelatedEvent(10685, EventLevel.Informational, $"{nameof(this.ClearNegativePathCache)}_ClearedCache", clearCacheMetadata);
 
             if (clearCacheResult.Result != FSResult.Ok)
             {
@@ -1274,7 +1328,7 @@ namespace GVFS.Virtualization.Projection
             metadata.Add("File placeholder count", placeholderFilesListCopy.Count);
             metadata.Add("Folder placeholders count", placeholderFoldersListCopy.Count);
 
-            using (ITracer activity = this.context.Tracer.StartActivity("UpdatePlaceholders", EventLevel.Informational, metadata))
+            using (ITracer activity = this.context.Tracer.StartActivity(10686, "UpdatePlaceholders", EventLevel.Informational, metadata))
             {
                 // folderPlaceholdersToKeep always contains the empty path so as to avoid unnecessary attempts
                 // to remove the repository's root folder.
@@ -1694,7 +1748,7 @@ namespace GVFS.Virtualization.Projection
                     metadata.Add("result.Result", result.Result.ToString());
                     metadata.Add("result.RawResult", result.RawResult);
                     metadata.Add("UpdateFailureCause", failureReason.ToString());
-                    this.context.Tracer.RelatedEvent(EventLevel.Informational, nameof(this.RemoveFolderPlaceholderIfEmpty) + "_DeleteFileFailure", metadata);
+                    this.context.Tracer.RelatedEvent(10687, EventLevel.Informational, nameof(this.RemoveFolderPlaceholderIfEmpty) + "_DeleteFileFailure", metadata);
                     return result.Result;
             }
         }
@@ -1753,7 +1807,7 @@ namespace GVFS.Virtualization.Projection
 
                         EventMetadata metadata = CreateEventMetadata(e);
                         metadata.Add("virtualPath", placeholder.Path);
-                        this.context.Tracer.RelatedWarning(metadata, "UpdateOrDeletePlaceholder: Exception while trying to update placeholder");
+                        this.context.Tracer.RelatedWarning(10688, metadata, "UpdateOrDeletePlaceholder: Exception while trying to update placeholder");
                     }
 
                     this.ProcessGvUpdateDeletePlaceholderResult(
@@ -1806,7 +1860,7 @@ namespace GVFS.Virtualization.Projection
                     metadata.Add("result.Result", result.ToString());
                     metadata.Add("result.RawResult", result.RawResult);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, "UpdateOrDeletePlaceholder: StatusIoReparseTagNotHandled");
-                    this.context.Tracer.RelatedEvent(EventLevel.Informational, "UpdatePlaceholders_StatusIoReparseTagNotHandled", metadata);
+                    this.context.Tracer.RelatedEvent(10689, EventLevel.Informational, "UpdatePlaceholders_StatusIoReparseTagNotHandled", metadata);
 
                     break;
 
@@ -1845,7 +1899,7 @@ namespace GVFS.Virtualization.Projection
                     metadata.Add("failureReason", failureReason.ToString());
                     metadata.Add("backgroundCount", this.backgroundFileSystemTaskRunner.Count);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, "UpdateOrDeletePlaceholder: attempted an invalid operation");
-                    this.context.Tracer.RelatedEvent(EventLevel.Informational, "UpdatePlaceholders_InvalidOperation", metadata);
+                    this.context.Tracer.RelatedEvent(10690, EventLevel.Informational, "UpdatePlaceholders_InvalidOperation", metadata);
 
                     break;
 
@@ -1866,7 +1920,7 @@ namespace GVFS.Virtualization.Projection
                         metadata.Add("result.Result", result.ToString());
                         metadata.Add("result.RawResult", result.RawResult);
                         metadata.Add("failureReason", failureReason.ToString());
-                        this.context.Tracer.RelatedWarning(metadata, "UpdateOrDeletePlaceholder: did not succeed");
+                        this.context.Tracer.RelatedWarning(10691, metadata, "UpdateOrDeletePlaceholder: did not succeed");
                     }
 
                     break;
@@ -1917,7 +1971,7 @@ namespace GVFS.Virtualization.Projection
         private void LogErrorAndExit(string message, Exception e = null)
         {
             EventMetadata metadata = CreateEventMetadata(e);
-            this.context.Tracer.RelatedError(metadata, message);
+            this.context.Tracer.RelatedError(10692, metadata, message);
             Environment.Exit(1);
         }
 
@@ -1931,7 +1985,7 @@ namespace GVFS.Virtualization.Projection
         {
             this.SetProjectionInvalid(false);
 
-            using (ITracer tracer = this.context.Tracer.StartActivity("ParseGitIndex", EventLevel.Informational))
+            using (ITracer tracer = this.context.Tracer.StartActivity(10693, "ParseGitIndex", EventLevel.Informational))
             {
                 using (FileStream indexStream = new FileStream(this.projectionIndexBackupPath, FileMode.Open, FileAccess.Read, FileShare.Read, IndexFileStreamBufferSize))
                 {
@@ -1942,7 +1996,7 @@ namespace GVFS.Virtualization.Projection
                     catch (Exception e)
                     {
                         EventMetadata metadata = CreateEventMetadata(e);
-                        this.context.Tracer.RelatedWarning(metadata, $"{nameof(this.BuildProjection)}: Exception thrown by {nameof(GitIndexParser.RebuildProjection)}");
+                        this.context.Tracer.RelatedWarning(10694, metadata, $"{nameof(this.BuildProjection)}: Exception thrown by {nameof(GitIndexParser.RebuildProjection)}");
 
                         this.SetProjectionInvalid(true);
                         throw;

@@ -23,7 +23,7 @@ namespace FastFetch
                 bytesWritten = 0;
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("ObjectSha", sha);
-                this.Tracer.RelatedError(metadata, "Couldn't find object");
+                this.Tracer.RelatedError(10016, metadata, "Couldn't find object");
                 return false;
             }
 

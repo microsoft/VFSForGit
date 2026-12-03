@@ -12,6 +12,7 @@ Thank you for taking the time to contribute!
 * [Background Threads](#background-threads)
 * [Coding Conventions](#coding-conventions)
 * [Testing](#testing)
+* [Reviewing coverage](#reviewing-coverage)
 
 ## Code of Conduct
 
@@ -44,6 +45,83 @@ The design review process is as follows:
   When platform specific code is required, it should be placed in `GVFSPlatform` or one of the platforms it contains (e.g. `IKernelDriver`)
 
 ## Tracing and Logging
+
+### Tracepoint identity
+
+Each instrumentation callsite requires a positive `int` tracepoint ID.
+The valid range is 1 through 2147483647.
+The ID identifies the source, not an individual event occurrence.
+Message edits and line changes do not change the ID.
+The initial IDs start at 10000, with each file's sites together in source order.
+The allocation script suggests IDs after the highest active or retired value.
+CI rejects duplicate IDs in the source tree under test.
+Open-PR reservations depend on the coordination rules, not on independent CI runs.
+Activity start and stop events share the ID from `StartActivity` or the root `JsonTracer` constructor.
+`Stop` and `WriteStartEvent` use that captured ID.
+
+To add an instrumentation callsite:
+
+1. Build the managed projects. Then run `scripts\Export-Tracepoints.ps1`.
+2. Inspect IDs on both `master` and `vnext`, including retired IDs.
+3. Coordinate a disjoint range with open PRs, as described in [AGENTS.md](AGENTS.md#tracepoint-coordination).
+4. Run `scripts\New-Tracepoint.ps1 -Count 3 -MinimumId 11000` for the agreed range.
+5. Pass the suggested literals as the first arguments to the tracing APIs.
+
+The script reads the generated catalog and the retired-ID ledger. It does not reserve IDs or edit source files.
+Use `-CatalogPath` for a different build configuration or architecture.
+Local suggestions do not include IDs on another branch or in open PRs.
+Use one suggested range for the change. Repeated calls against the same catalog can return the same IDs.
+
+Never reuse a retired ID.
+Do not renumber existing IDs.
+When you remove an instrumentation site, append its ID to `RetiredTracepointIds.txt`.
+The ledger contains only retired IDs, one per line. Active IDs need no separate checked-in entry.
+Source file moves require no inventory update.
+For a wrapper, require a `[TracepointId] int` parameter.
+Forward that parameter unchanged.
+For deferred events, capture it in a read-only `[TracepointId]` class member.
+Assign each capture directly from a marked constructor parameter on every normal constructor path.
+Do not pass a marked value by reference or declare a marked lambda parameter.
+Use explicit call arguments for marked parameters.
+Do not mark extension receivers, operators, conversions, or attribute/interpolated-string-handler parameters.
+Do not use marked parameters in `Add` or `Slice` methods.
+Overrides and implementations must preserve the marker on every base or interface dispatch parameter.
+
+The Roslyn compiler checker resolves constants, overloads, and marked parameters.
+It rejects retired IDs, duplicate callsites, mutable forwarders, and tracing method groups.
+CI merges the generated manifests to detect duplicate IDs across projects.
+Repeated builds of linked source do not define new callsites.
+Generated source receives the same checks.
+Source generators must forward IDs from compiler input so that each callsite also has a manifest entry.
+Compiler checks use the Roslyn assemblies from the pinned .NET SDK.
+
+After all managed producers compile, `scripts\Export-Tracepoints.ps1` checks their compiled manifests for duplicate IDs.
+CI exports the manifest as a separate artifact.
+CI also compares manifests across architectures.
+Each manifest entry contains the ID, repository-relative path, line, column, and symbol.
+The manifest contains no build-user paths.
+Generated module initializers register each assembly's source IDs before its code runs.
+The runtime accepts only IDs from those generated registrations.
+
+The pipe envelope carries a numeric Int32 `tracepointId`.
+Samples and summaries retain `TelemetrySchemaVersion = 3`.
+Only summaries add numeric `OriginalTracepointId` to their JSON payload.
+Samples carry the source ID in the envelope, not in an additional payload field.
+Each summary retains the original source ID, not a generic summary-emitter ID.
+Detailed summaries also add numeric `OriginalEventLevel` and `OriginalEventOpcode`.
+Detailed counters separate source IDs, event names, severity, opcode, and aggregation dimensions.
+After 64 detailed counters, overflow retains one counter per registered ID.
+This bound depends on the finite compiled inventory, not on event frequency or dimension cardinality.
+Overflow summaries have `SampleCount = 0` and `ObservedCount = SuppressedCount = OverflowCount`.
+Overflow summaries set `Operation`, `FailureCategory`, and `AggregationResult` to `Overflow`.
+Every overflow summary retains the legacy `OriginalEventName = Overflow` marker.
+Overflow summaries omit `OriginalEventLevel` or `OriginalEventOpcode` when that dimension has mixed values.
+Counts remain exact per source. Overflow rows do not identify individual aggregation dimensions.
+Several summary rows can share the same legacy dimensions.
+Decoded observation weights, rather than summary-row counts, determine totals.
+These additive fields preserve the schema-3 sample, summary, and overflow contracts.
+
+### Event content and severity
 
 - *The "Error" logging level is reserved for non-retryable errors that result in I/O failures or the VFS4G process shutting down*
 
@@ -202,6 +280,11 @@ The design review process is as follows:
 
   Starting with a verb in the name improves readability and helps ensure consistency with the rest of the VFS4G codebase.
 
+- *Use `System.Threading.Lock` for dedicated synchronization gates*
+
+  Declare private gates as `private readonly Lock gate = new Lock();`, with `using System.Threading;`.
+  Keep the gate typed as `Lock`. Do not cast it to `object` or use `Monitor` operations on it.
+
 - *Aim to write self-commenting code.  When necessary, comments should give background needed to understand the code.*
 
   Helpful (good) comment:
@@ -279,9 +362,22 @@ The design review process is as follows:
 
   Comprehensive tests are essential for maintaining the health and quality of the product.  For more details on writing tests see [Authoring Tests](https://github.com/Microsoft/VFSForGit/blob/master/AuthoringTests.md).
 
-- *Functional tests are black-box tests and should not build against any VFS4G product code*
+- *Keep end-to-end functional tests black-box*
 
   Keeping the code separate helps ensure that bugs in the product code do not compromise the integrity of the functional tests.
+
+  Local component tests in `GVFS.FunctionalTests.Tests.LocalComponents` can call product APIs to verify real Git, process, HTTP, and named-pipe behavior.
+  These tests run with the other functional tests through the standard discovery and CI slices.
+  They use the existing functional runner and service lifecycle, but do not require a mounted enlistment or a remote repository.
+  The `LocalComponents` folder groups the fixtures by their dependencies. It does not define a separate test suite or CI step.
+  Keep their dependencies local and isolate temporary files, configuration, and environment changes.
+  Configure child Git processes through per-process environment overrides, not changes to the functional runner's environment.
+  Run scenarios that require process-global environment or native-library state in isolated child test processes.
+
+  Unit tests must not start external programs or use real network or named-pipe connections.
+  Native hook executable tests are an exception.
+  Unit tests can use isolated temporary files and the repository-built libgit2 library.
+  Keep pure policy, parsing, and controlled-stream tests in the unit suite.
 
 ### C# Unit Tests
 
@@ -298,4 +394,56 @@ The design review process is as follows:
 
 - *Use a `mock` prefix for absolute file system paths and URLs*
 
-  The unit tests should not touch the real file system nor should they reach out to any real URLs.  Using  `mock:\\` and `mock://` ensures that any product code that was not properly mocked will not interact with the real file system or attempt to contact a real URL.
+  Use `mock:\\` and `mock://` when a test does not require real files.
+  This convention prevents unexpected file access or network requests when product code is not fully mocked.
+  Filesystem-only tests must use an isolated temporary directory and remove their files after each test.
+
+### Reviewing coverage
+
+PR validation collects managed-source coverage during the existing unit, functional, and upgrade tests.
+Push and manual builds run the tests without instrumentation or coverage reports.
+The release pipeline also leaves instrumentation off.
+
+1. Open the PR's **Managed Code Coverage** check.
+2. Open the workflow run's **Summary** page.
+3. Read **Combined changed-line coverage** before the whole-project measurements.
+4. Verify the tested revision and run attempt beside the download link.
+5. Download the artifact through that link.
+6. Extract the archive.
+
+The download link identifies the artifact from that run attempt.
+Earlier attempts can retain incomplete artifacts with the same `ManagedCoverage` name.
+An expired artifact requires another validation run.
+
+| Report | Purpose |
+| --- | --- |
+| `ChangedLines.md` | Per-file totals and per-line evidence, with links to the tested source. |
+| `Summary.md` | Worker completeness, test counts, and whole-project measurements. |
+| `unit-x64\index.html`, `unit-arm64\index.html` | Full unit reports by architecture. |
+| `functional-x64\index.html`, `functional-arm64\index.html` | Full functional reports by architecture. |
+| `component-x64\index.html`, `component-arm64\index.html` | Product source execution inside functional-test processes, including local component tests. |
+| `upgrade-x64\index.html` | Full upgrade report. |
+| `changed-lines.json`, `summary.json` | Detailed measurements and source, module, and worker attribution. |
+
+Open an `index.html` file in a browser to explore a full report.
+The HTML totals retain assembly attribution.
+The combined summary counts each source line once, so its totals can differ from assembly-based totals.
+
+| Changed-line evidence | Meaning |
+| --- | --- |
+| `product-and-tests` | Product processes and unit or component test processes execute the line. |
+| `product-only` | Product tests execute the line. |
+| `test-only` | Unit or component test processes execute the line, without recorded execution in the deployed product. |
+| `uncovered` | The report measures the line but records no execution. |
+| `no-entry/unmeasured-or-non-executable` | The line has no coverage entry. It can be unmeasured or non-executable. |
+
+Percentages include measured changed lines only.
+The separate UNIT and COMPONENT measurements distinguish unit-test execution from execution inside the functional-test process.
+The same functional run supplies both product and component reports, without additional workers or test runs.
+A missing entry does not establish coverage.
+N/A means that no changed lines have coverage entries, not that coverage is 100%.
+PowerShell, YAML, and native C++ changes do not produce managed C# coverage measurements.
+
+A successful coverage job reports valid collection from all 32 workers.
+It does not prove assertion quality or complete branch coverage.
+There is no coverage percentage threshold.

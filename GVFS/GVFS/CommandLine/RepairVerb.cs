@@ -92,9 +92,10 @@ To actually execute any necessary repair(s), run 'gvfs repair --confirm'
             }
 
             string error;
-            if (!DiskLayoutUpgrade.TryCheckDiskLayoutVersion(tracer: null, enlistmentRoot: enlistment.PrimaryEnlistmentRoot, error: out error))
+            ReturnCode returnCode;
+            if (!DiskLayoutUpgrade.TryCheckDiskLayoutVersion(tracer: null, enlistmentRoot: enlistment.PrimaryEnlistmentRoot, error: out error, returnCode: out returnCode))
             {
-                this.ReportErrorAndExit(error);
+                this.ReportErrorAndExit(tracer: null, exitCode: returnCode, error: error);
             }
 
             if (!ConsoleHelper.ShowStatusWhileRunning(
@@ -122,7 +123,7 @@ To actually execute any necessary repair(s), run 'gvfs repair --confirm'
 
             this.Output.WriteLine();
 
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "RepairVerb", enlistment.GetEnlistmentId(), mountId: null))
+            using (JsonTracer tracer = new JsonTracer(10795, GVFSConstants.GVFSEtwProviderName, "RepairVerb", enlistment.GetEnlistmentId(), mountId: null))
             {
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Repair),
@@ -232,7 +233,7 @@ To actually execute any necessary repair(s), run 'gvfs repair --confirm'
 
         private void WriteMessage(ITracer tracer, string message)
         {
-            tracer.RelatedEvent(EventLevel.Informational, "RepairInfo", new EventMetadata { { TracingConstants.MessageKey.InfoMessage, message } });
+            tracer.RelatedEvent(10796, EventLevel.Informational, "RepairInfo", new EventMetadata { { TracingConstants.MessageKey.InfoMessage, message } });
             this.Output.WriteLine(message);
         }
 

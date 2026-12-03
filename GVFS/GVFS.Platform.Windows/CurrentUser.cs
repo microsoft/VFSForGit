@@ -188,7 +188,7 @@ namespace GVFS.Platform.Windows
                             CloseHandle(procInfo.ThreadHandle);
                             processId = procInfo.ProcessId;
                             processHandle = new SafeProcessHandle(procInfo.ProcessHandle, ownsHandle: true);
-                            this.tracer.RelatedInfo("Started process '{0}' with Id {1}", commandLine, processId);
+                            this.tracer.RelatedInfo(10424, "Started process '{0}' with Id {1}", commandLine, processId);
                             return true;
                         }
                         else
@@ -298,7 +298,7 @@ namespace GVFS.Platform.Windows
         private static void TraceWin32Error(ITracer tracer, string preface)
         {
             Win32Exception e = new Win32Exception(Marshal.GetLastWin32Error());
-            tracer.RelatedError(preface + " Exception: " + e.Message);
+            tracer.RelatedError(10425, preface + " Exception: " + e.Message);
         }
 
         private static IntPtr GetCurrentUserToken(ITracer tracer, int sessionId)
@@ -313,7 +313,7 @@ namespace GVFS.Platform.Windows
                 // Warning, not error: sessions without a logged-in user
                 // (e.g. the console session on a Cloud PC) are expected.
                 Win32Exception e = new Win32Exception(Marshal.GetLastWin32Error());
-                tracer.RelatedWarning("Unable to query user token from session '{0}'. Exception: {1}", sessionId, e.Message);
+                tracer.RelatedWarning(10426, "Unable to query user token from session '{0}'. Exception: {1}", sessionId, e.Message);
             }
 
             return IntPtr.Zero;
@@ -350,7 +350,7 @@ namespace GVFS.Platform.Windows
             catch (Exception exception)
             {
                 output.Clear();
-                tracer.RelatedError(exception.ToString());
+                tracer.RelatedError(10427, exception.ToString());
             }
             finally
             {

@@ -12,6 +12,7 @@ using GVFS.UnitTests.Mock.Virtualization.Projection;
 using GVFS.UnitTests.Virtual;
 using GVFS.Virtualization;
 using GVFS.Virtualization.Background;
+using GVFS.Virtualization.BlobSize;
 using Moq;
 using NUnit.Framework;
 using System;
@@ -44,6 +45,57 @@ namespace GVFS.UnitTests.Virtualization
                 callbacks.TryStart(out string error).ShouldBeFalse();
                 error.ShouldContain(GVFSConstants.GitConfig.BlockedProcesses);
                 ((MockTracer)this.Repo.Context.Tracer).RelatedErrorEvents.Count.ShouldEqual(1);
+            }
+        }
+
+        [TestCase]
+        public void VirtualizerShutdownBeforeInitializeDoesNotRequireWorkerThreads()
+        {
+            using (MockFileSystemVirtualizer virtualizer = new MockFileSystemVirtualizer(this.Repo.Context, this.Repo.GitObjects))
+            {
+                Assert.DoesNotThrow(virtualizer.PrepareToStop);
+            }
+        }
+
+        [TestCase]
+        public void BlobSizeShutdownBeforeInitializeDoesNotRequireAFlushThread()
+        {
+            using (BlobSizes sizes = new BlobSizes(@"mock:\blob-sizes", this.Repo.Context.FileSystem, this.Repo.Context.Tracer))
+            {
+                Assert.DoesNotThrow(sizes.Shutdown);
+            }
+        }
+
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void ShutdownStopsNativeVirtualizationOnlyAfterSuccessfulStartup(bool attemptStart, bool startSucceeds)
+        {
+            Mock<IPlaceholderCollection> placeholders = new Mock<IPlaceholderCollection>();
+            Mock<ISparseCollection> sparse = new Mock<ISparseCollection>();
+            Mock<MockFileSystemVirtualizer> virtualizer = new Mock<MockFileSystemVirtualizer>(this.Repo.Context, this.Repo.GitObjects) { CallBase = true };
+            string startError = string.Empty;
+            virtualizer.Setup(instance => instance.TryStart(out startError)).Returns(startSucceeds);
+            using (MockBackgroundFileSystemTaskRunner runner = new MockBackgroundFileSystemTaskRunner())
+            using (MockGitIndexProjection projection = new MockGitIndexProjection(new[] { "test.txt" }))
+            using (FileSystemCallbacks callbacks = new FileSystemCallbacks(
+                this.Repo.Context,
+                this.Repo.GitObjects,
+                RepoMetadata.Instance,
+                new MockBlobSizes(),
+                projection,
+                runner,
+                virtualizer.Object,
+                placeholders.Object,
+                sparse.Object))
+            {
+                if (attemptStart)
+                {
+                    Assert.That(callbacks.TryStart(out _), Is.EqualTo(startSucceeds));
+                }
+
+                callbacks.Stop();
+                virtualizer.Verify(instance => instance.Stop(), attemptStart && startSucceeds ? Times.Once() : Times.Never());
             }
         }
 
@@ -142,6 +194,7 @@ namespace GVFS.UnitTests.Virtualization
                 // "ModifiedPathsCount" should be 1 because ".gitattributes" is always present
                 metadata.ShouldContain("ModifiedPathsCount", 1);
                 metadata.ShouldContain("FilePlaceholderCount", 0);
+                metadata.ShouldContain("FilePlaceholderCreationBlockedForGit", 0L);
                 metadata.ShouldContain(nameof(RepoMetadata.Instance.EnlistmentId), RepoMetadata.Instance.EnlistmentId);
                 metadata.ShouldContain("IsSendingAnonymousRequests", true);
             }
@@ -184,7 +237,7 @@ namespace GVFS.UnitTests.Virtualization
                 eventLevel.ShouldEqual(EventLevel.Informational);
 
                 // "ModifiedPathsCount" should be 1 because ".gitattributes" is always present
-                metadata.Count.ShouldEqual(9);
+                metadata.Count.ShouldEqual(10);
                 metadata.ContainsKey("FilePlaceholderCreation").ShouldBeTrue();
                 metadata.TryGetValue("FilePlaceholderCreation", out object fileNestedMetadata);
                 GVFSJsonOptions.Serialize(fileNestedMetadata).ShouldContain("\"ProcessName1\":\"GVFS.UnitTests.exe\"");
@@ -192,6 +245,7 @@ namespace GVFS.UnitTests.Virtualization
                 metadata.ShouldContain("ModifiedPathsCount", 1);
                 metadata.ShouldContain("FilePlaceholderCount", 1);
                 metadata.ShouldContain("FolderPlaceholderCount", 0);
+                metadata.ShouldContain("FilePlaceholderCreationBlockedForGit", 0L);
                 metadata.ShouldContain(nameof(RepoMetadata.Instance.EnlistmentId), RepoMetadata.Instance.EnlistmentId);
                 metadata.ContainsKey("PhysicalDiskInfo").ShouldBeTrue();
                 metadata.ShouldContain("IsSendingAnonymousRequests", true);
@@ -208,7 +262,7 @@ namespace GVFS.UnitTests.Virtualization
                 eventLevel = writeToLogFile2 ? EventLevel.Informational : EventLevel.Verbose;
                 eventLevel.ShouldEqual(EventLevel.Informational);
 
-                metadata.Count.ShouldEqual(9);
+                metadata.Count.ShouldEqual(10);
 
                 // Only processes that have created placeholders since the last heartbeat should be named
                 metadata.ContainsKey("FilePlaceholderCreation").ShouldBeTrue();
@@ -226,6 +280,7 @@ namespace GVFS.UnitTests.Virtualization
                 metadata.ShouldContain("ModifiedPathsCount", 1);
                 metadata.ShouldContain("FilePlaceholderCount", 3);
                 metadata.ShouldContain("FolderPlaceholderCount", 1);
+                metadata.ShouldContain("FilePlaceholderCreationBlockedForGit", 0L);
                 metadata.ShouldContain(nameof(RepoMetadata.Instance.EnlistmentId), RepoMetadata.Instance.EnlistmentId);
                 metadata.ContainsKey("PhysicalDiskInfo").ShouldBeTrue();
                 metadata.ShouldContain("IsSendingAnonymousRequests", true);

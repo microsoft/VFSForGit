@@ -21,12 +21,226 @@ namespace GVFS.UnitTests.Common
             parsedCommand: "git command",
             gitCommandSessionId: "123");
 
+        [TestCase("MountNotReady", true, false, "not finished initializing")]
+        [TestCase("MountNotReady", false, false, "not finished initializing")]
+        [TestCase("UnmountInProgress", true, false, "unmounting")]
+        [TestCase("UnmountInProgress", false, false, "unmounting")]
+        [TestCase("LockAcquired", false, true, null)]
+        [TestCase("LockAvailable", true, true, null)]
+        [TestCase("LockAcquired", true, false, "Unexpected response")]
+        [TestCase("LockAvailable", false, false, "Unexpected response")]
+        public void InitialLockResponsePreservesMountErrorsAndAcceptanceChecks(string response, bool checkAvailabilityOnly, bool expectedSuccess, string expectedError)
+        {
+            using (MockNamedPipeClient pipe = new MockNamedPipeClient
+            {
+                Response = new NamedPipeMessages.Message(response, null),
+            })
+            {
+                GVFSLock.TryAcquireGVFSLockForProcess(
+                    unattended: true, pipe, "git status", 123, false, true,
+                    checkAvailabilityOnly, gvfsEnlistmentRoot: null, gitCommandSessionId: string.Empty,
+                    out string error).ShouldEqual(expectedSuccess);
+
+                if (expectedError == null)
+                {
+                    error.ShouldBeNull();
+                }
+                else
+                {
+                    error.ShouldContain(expectedError);
+                }
+            }
+        }
+
+        [TestCase("LockDeniedGVFS", "MountNotReady", "not finished initializing", true)]
+        [TestCase("LockDeniedGit", "MountNotReady", "not finished initializing", true)]
+        [TestCase("LockDeniedGVFS", "UnmountInProgress", "unmounting", true)]
+        [TestCase("LockDeniedGit", "UnmountInProgress", "unmounting", true)]
+        [TestCase("LockDeniedGVFS", "MountNotReady", "not finished initializing", false)]
+        [TestCase("LockDeniedGit", "MountNotReady", "not finished initializing", false)]
+        [TestCase("LockDeniedGVFS", "UnmountInProgress", "unmounting", false)]
+        [TestCase("LockDeniedGit", "UnmountInProgress", "unmounting", false)]
+        public void MountStateChangeStopsLockRetriesAndReportsError(string denial, string mountState, string expectedError, bool unattended)
+        {
+            int responsesRead = 0;
+            NamedPipeMessages.Message[] responses =
+            {
+                CreateLockDenialResponse(denial),
+                new NamedPipeMessages.Message(mountState, null),
+            };
+
+            using (MockNamedPipeClient pipe = new MockNamedPipeClient
+            {
+                ReadResponseCallback = () =>
+                {
+                    Assert.That(responsesRead, Is.LessThan(responses.Length), "The hook retried after the mount state changed.");
+                    return responses[responsesRead++];
+                },
+            })
+            {
+                GVFSLock.TryAcquireGVFSLockForProcess(
+                    unattended, pipe, "git status --serialize=mock:\\status", 123, false, true,
+                    checkAvailabilityOnly: true, gvfsEnlistmentRoot: null, gitCommandSessionId: string.Empty,
+                    out string error).ShouldBeFalse();
+
+                error.ShouldContain(expectedError);
+                responsesRead.ShouldEqual(2);
+            }
+        }
+
+        [TestCase("LockDeniedGVFS", true)]
+        [TestCase("LockDeniedGit", true)]
+        [TestCase("LockDeniedGVFS", false)]
+        [TestCase("LockDeniedGit", false)]
+        public void LockAcquisitionWaitsThroughTemporaryRemount(string denial, bool unattended)
+        {
+            int responsesRead = 0;
+            NamedPipeMessages.Message[] responses =
+            {
+                CreateLockDenialResponse(denial),
+                new NamedPipeMessages.Message("MountNotReady", null),
+                new NamedPipeMessages.Message("LockAcquired", null),
+            };
+
+            using (MockNamedPipeClient pipe = new MockNamedPipeClient
+            {
+                ReadResponseCallback = () =>
+                {
+                    Assert.That(responsesRead, Is.LessThan(responses.Length));
+                    return responses[responsesRead++];
+                },
+            })
+            {
+                GVFSLock.TryAcquireGVFSLockForProcess(
+                    unattended, pipe, "git checkout branch", 123, false, true,
+                    checkAvailabilityOnly: false, gvfsEnlistmentRoot: null, gitCommandSessionId: string.Empty,
+                    out string error).ShouldBeTrue();
+
+                error.ShouldBeNull();
+                responsesRead.ShouldEqual(3);
+            }
+        }
+
+        [TestCase("LockAcquired", false, true, null)]
+        [TestCase("LockAvailable", true, true, null)]
+        [TestCase("LockAcquired", true, false, "Unexpected response")]
+        [TestCase("LockAvailable", false, false, "Unexpected response")]
+        public void LockRetryPreservesAcceptanceChecksAndErrors(string response, bool checkAvailabilityOnly, bool expectedSuccess, string expectedError)
+        {
+            int responsesRead = 0;
+            using (MockNamedPipeClient pipe = new MockNamedPipeClient
+            {
+                ReadResponseCallback = () => ++responsesRead == 1
+                    ? new NamedPipeMessages.AcquireLock.Response("LockDeniedGVFS", denyGVFSMessage: "Waiting for GVFS").CreateMessage()
+                    : new NamedPipeMessages.Message(response, null),
+            })
+            {
+                GVFSLock.TryAcquireGVFSLockForProcess(
+                    unattended: true, pipe, "git status", 123, false, true,
+                    checkAvailabilityOnly, gvfsEnlistmentRoot: null, gitCommandSessionId: string.Empty,
+                    out string error).ShouldEqual(expectedSuccess);
+
+                responsesRead.ShouldEqual(2);
+                if (expectedError == null)
+                {
+                    error.ShouldBeNull();
+                }
+                else
+                {
+                    error.ShouldContain(expectedError);
+                }
+            }
+        }
+
+        [TestCase("LockDeniedGVFS", "LockDeniedGit")]
+        [TestCase("LockDeniedGit", "LockDeniedGVFS")]
+        public void LockRetriesContinueWhileAnotherOwnerHoldsTheLock(string firstDenial, string secondDenial)
+        {
+            int responsesRead = 0;
+            NamedPipeMessages.Message[] responses =
+            {
+                CreateLockDenialResponse(firstDenial),
+                CreateLockDenialResponse(secondDenial),
+                new NamedPipeMessages.Message("LockAvailable", null),
+            };
+
+            using (MockNamedPipeClient pipe = new MockNamedPipeClient
+            {
+                ReadResponseCallback = () =>
+                {
+                    Assert.That(responsesRead, Is.LessThan(responses.Length));
+                    return responses[responsesRead++];
+                },
+            })
+            {
+                GVFSLock.TryAcquireGVFSLockForProcess(
+                    unattended: true, pipe, "git status", 123, false, true,
+                    checkAvailabilityOnly: true, gvfsEnlistmentRoot: null, gitCommandSessionId: string.Empty,
+                    out string error).ShouldBeTrue();
+
+                error.ShouldBeNull();
+                responsesRead.ShouldEqual(3);
+            }
+        }
+
+        [TestCase]
+        public void PlaceholderCreationLeasesBlockNewOwnersUntilEveryLeaseEnds()
+        {
+            GVFSLock gvfsLock = new GVFSLock(new MockTracer());
+            gvfsLock.TryAcquirePlaceholderCreation(_ => true, out IDisposable first, out _).ShouldBeTrue();
+            gvfsLock.TryAcquirePlaceholderCreation(_ => true, out IDisposable second, out _).ShouldBeTrue();
+            try
+            {
+                gvfsLock.TryAcquireLockForExternalRequestor(DefaultLockData, out _).ShouldBeFalse();
+                gvfsLock.TryAcquireLockForGVFS().ShouldBeFalse();
+                gvfsLock.IsLockAvailableForExternalRequestor(out _).ShouldBeFalse();
+                gvfsLock.GetStatus().ShouldEqual("Held by placeholder creation.");
+                first.Dispose();
+                first.Dispose();
+                gvfsLock.TryAcquireLockForGVFS().ShouldBeFalse();
+            }
+            finally
+            {
+                first.Dispose();
+                second.Dispose();
+            }
+
+            gvfsLock.TryAcquireLockForGVFS().ShouldBeTrue();
+            gvfsLock.TryAcquirePlaceholderCreation(_ => true, out IDisposable duringBackgroundWork, out _).ShouldBeTrue();
+            gvfsLock.TryAcquireLockForGVFS().ShouldBeTrue();
+            duringBackgroundWork.Dispose();
+            gvfsLock.ReleaseLockHeldByGVFS();
+            gvfsLock.TryAcquirePlaceholderCreation(_ => false, out _, out _).ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void PlaceholderLeaseKeepsTheExistingAllowedCommandAsTheReportedOwner()
+        {
+            ((MockPlatform)GVFSPlatform.Instance).ActiveProcesses.Add(1234);
+            GVFSLock gvfsLock = new GVFSLock(new MockTracer());
+            NamedPipeMessages.LockData owner = new NamedPipeMessages.LockData(1234, false, false, "git status", string.Empty);
+            gvfsLock.TryAcquireLockForExternalRequestor(owner, out _).ShouldBeTrue();
+            gvfsLock.TryAcquirePlaceholderCreation(command => command == "git status", out IDisposable lease, out _).ShouldBeTrue();
+            using (lease)
+            {
+                gvfsLock.IsLockAvailableForExternalRequestor(out NamedPipeMessages.LockData reported).ShouldBeFalse();
+                reported.PID.ShouldEqual(1234);
+                gvfsLock.TryAcquireLockForExternalRequestor(DefaultLockData, out reported).ShouldBeFalse();
+                reported.PID.ShouldEqual(1234);
+                gvfsLock.GetStatus().ShouldEqual("Held by git status (PID:1234)");
+                gvfsLock.ReleaseLockHeldByExternalProcess(1234).ShouldBeTrue();
+                gvfsLock.GetStatus().ShouldEqual("Held by placeholder creation.");
+            }
+
+            gvfsLock.GetStatus().ShouldEqual("Free");
+        }
+
         [TestCase]
         public void TryAcquireAndReleaseLockForExternalRequestor()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -40,7 +254,7 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByExternalProcess_WhenNoLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             GVFSLock gvfsLock = new GVFSLock(mockTracer.Object);
             this.ValidateLockIsFree(gvfsLock);
             gvfsLock.ReleaseLockHeldByExternalProcess(DefaultLockData.PID).ShouldBeFalse();
@@ -52,8 +266,8 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByExternalProcess_DifferentPID()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
             gvfsLock.ReleaseLockHeldByExternalProcess(4321).ShouldBeFalse();
@@ -65,8 +279,8 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByExternalProcess_WhenGVFSHasLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ReleaseLockHeldByExternalProcess", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             GVFSLock gvfsLock = this.AcquireGVFSLock(mockTracer.Object);
 
             gvfsLock.ReleaseLockHeldByExternalProcess(DefaultLockData.PID).ShouldBeFalse();
@@ -90,7 +304,7 @@ namespace GVFS.UnitTests.Common
         public void ReleaseLockHeldByGVFS_WhenExternalHasLockShouldThrow()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -102,8 +316,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForGVFS()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "ReleaseLockHeldByGVFS", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "ReleaseLockHeldByGVFS", It.IsAny<EventMetadata>()));
             GVFSLock gvfsLock = this.AcquireGVFSLock(mockTracer.Object);
 
             // Should be able to call again when GVFS has the lock
@@ -119,8 +333,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForGVFS_WhenExternalLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -133,8 +347,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenGVFSLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockInternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             GVFSLock gvfsLock = this.AcquireGVFSLock(mockTracer.Object);
 
             NamedPipeMessages.LockData existingExternalHolder;
@@ -148,8 +362,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenExternalLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
 
@@ -166,8 +380,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenExternalHolderTerminated()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
             GVFSLock gvfsLock = this.AcquireDefaultLock(mockPlatform, mockTracer.Object);
@@ -192,8 +406,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderPidRecycled()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
@@ -234,8 +448,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderStartTimeMatches()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
             mockPlatform.ActiveProcesses.Add(DefaultLockData.PID);
@@ -268,8 +482,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderProcessNotFound()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
@@ -308,8 +522,8 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderInaccessible()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "ExternalLockHolderExited", It.IsAny<EventMetadata>(), Keywords.Telemetry));
             mockTracer.Setup(x => x.SetGitCommandSessionId(string.Empty));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
@@ -348,9 +562,9 @@ namespace GVFS.UnitTests.Common
         public void TryAcquireLockForExternalRequestor_WhenHolderIndeterminateKeepsLock()
         {
             Mock<ITracer> mockTracer = new Mock<ITracer>(MockBehavior.Strict);
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
-            mockTracer.Setup(x => x.RelatedEvent(EventLevel.Verbose, "ExternalHolderLivenessIndeterminate", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Informational, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "TryAcquireLockExternal", It.IsAny<EventMetadata>()));
+            mockTracer.Setup(x => x.RelatedEvent(It.IsAny<int>(), EventLevel.Verbose, "ExternalHolderLivenessIndeterminate", It.IsAny<EventMetadata>()));
             MockPlatform mockPlatform = (MockPlatform)GVFSPlatform.Instance;
 
             mockPlatform.ActiveProcesses.Add(DefaultLockData.PID);
@@ -377,6 +591,14 @@ namespace GVFS.UnitTests.Common
             mockPlatform.ProcessStartTimes.Remove(newLockData.PID);
             mockPlatform.ProcessStartTimeResults.Remove(DefaultLockData.PID);
             mockTracer.VerifyAll();
+        }
+
+        private static NamedPipeMessages.Message CreateLockDenialResponse(string denial)
+        {
+            return new NamedPipeMessages.AcquireLock.Response(
+                denial,
+                responseData: denial == NamedPipeMessages.AcquireLock.DenyGitResult ? DefaultLockData : null,
+                denyGVFSMessage: "Waiting for GVFS").CreateMessage();
         }
 
         private GVFSLock AcquireDefaultLock(MockPlatform mockPlatform, ITracer mockTracer)

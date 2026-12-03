@@ -38,7 +38,7 @@ namespace GVFS.Common.Prefetch.Pipeline
             // Keywords.Telemetry on the Stop event is required so the FailureSignatureCounts
             // summary (added below) actually reaches the telemetry pipe — without it, the
             // activity's Stop event is filtered out before it gets there.
-            using (ITracer activity = this.tracer.StartActivity("ReadFiles", EventLevel.Informational, Keywords.Telemetry, null))
+            using (ITracer activity = this.tracer.StartActivity(10315, "ReadFiles", EventLevel.Informational, Keywords.Telemetry, null))
             {
                 int readFilesCurrentThread = 0;
                 int failedFilesCurrentThread = 0;
@@ -63,7 +63,7 @@ namespace GVFS.Common.Prefetch.Pipeline
                         else
                         {
                             EventMetadata metadata = HydrationFailureDiagnostics.BuildMetadata(modeAndPath.Path, failure);
-                            activity.RelatedError(metadata, "Failed to read " + modeAndPath.Path);
+                            activity.RelatedError(10316, metadata, "Failed to read " + modeAndPath.Path);
 
                             failedFilesCurrentThread++;
                             this.HasFailures = true;

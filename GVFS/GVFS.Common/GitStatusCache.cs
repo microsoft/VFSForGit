@@ -2,6 +2,7 @@
 using GVFS.Common.NamedPipes;
 using GVFS.Common.Tracing;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 
 using System.IO;
@@ -50,9 +51,14 @@ namespace GVFS.Common
         private CancellationTokenSource shutdownTokenSource;
         private Task activeHydrationTask;
 
-        private volatile EnlistmentHydrationSummary cachedHydrationSummary;
+        private volatile HydrationCacheSnapshot hydrationCache = new HydrationCacheSnapshot(null, NamedPipeMessages.HydrationStatus.CacheState.NotComputed, 0);
+        private int hydrationInvalidationVersion;
+        private long hydrationRequestCount;
+        private long hydrationUnavailableCount;
+        private readonly Lock hydrationStatisticsLock = new Lock();
 
         private Func<int> projectedFolderCountProvider;
+        private Func<IEnumerable<string>> modifiedPathsProvider;
 
         private volatile CacheState cacheState = CacheState.Dirty;
 
@@ -93,6 +99,12 @@ namespace GVFS.Common
             this.projectedFolderCountProvider = provider;
         }
 
+        public void SetModifiedPathsProvider(Func<IEnumerable<string>> provider)
+        {
+            ArgumentNullException.ThrowIfNull(provider);
+            this.modifiedPathsProvider = provider;
+        }
+
         public virtual void Initialize()
         {
             this.isInitialized = true;
@@ -119,6 +131,7 @@ namespace GVFS.Common
         /// </summary>
         public virtual void Invalidate()
         {
+            Interlocked.Increment(ref this.hydrationInvalidationVersion);
             this.lastInvalidationTime = DateTime.UtcNow;
             this.cacheState = CacheState.Dirty;
         }
@@ -142,9 +155,29 @@ namespace GVFS.Common
         /// Returns the cached hydration summary if one has been computed,
         /// or null if no valid summary is available yet.
         /// </summary>
-        public EnlistmentHydrationSummary GetCachedHydrationSummary()
+        public EnlistmentHydrationSummary GetCachedHydrationSummary(out NamedPipeMessages.HydrationStatus.CacheInfo info)
         {
-            return this.cachedHydrationSummary;
+            HydrationCacheSnapshot snapshot = this.hydrationCache;
+            EnlistmentHydrationSummary summary = snapshot.Summary;
+            bool available = summary != null && summary.IsValid;
+            lock (this.hydrationStatisticsLock)
+            {
+                this.hydrationRequestCount++;
+                if (!available)
+                {
+                    this.hydrationUnavailableCount++;
+                }
+            }
+
+            info = new NamedPipeMessages.HydrationStatus.CacheInfo
+            {
+                State = snapshot.State,
+                CalculationId = summary?.Diagnostics?.CalculationId,
+                AgeMs = summary == null ? -1 : Math.Max(0, (long)(DateTime.UtcNow - snapshot.CompletedUtc).TotalMilliseconds),
+                Invalidated = snapshot.InvalidationVersion != Volatile.Read(ref this.hydrationInvalidationVersion),
+                CountsComplete = summary?.Diagnostics?.CountsComplete ?? false,
+            };
+            return available ? summary : null;
         }
 
         /// <summary>
@@ -201,7 +234,7 @@ namespace GVFS.Common
             if (!shouldAllowExternalRequest)
             {
                 this.statistics.RecordBlockedRequest();
-                this.context.Tracer.RelatedWarning("GitStatusCache.IsReadyForExternalAcquireLockRequests: request blocked");
+                this.context.Tracer.RelatedWarning(10150, "GitStatusCache.IsReadyForExternalAcquireLockRequests: request blocked");
             }
 
             return shouldAllowExternalRequest;
@@ -253,6 +286,22 @@ namespace GVFS.Common
             }
 
             StatusStatistics statusStatistics = Interlocked.Exchange(ref this.statistics, new StatusStatistics());
+            long hydrationRequests;
+            long hydrationUnavailable;
+            lock (this.hydrationStatisticsLock)
+            {
+                hydrationRequests = this.hydrationRequestCount;
+                hydrationUnavailable = this.hydrationUnavailableCount;
+                this.hydrationRequestCount = 0;
+                this.hydrationUnavailableCount = 0;
+            }
+            if (hydrationRequests > 0)
+            {
+                metadata["HydrationStatus.RequestCount"] = hydrationRequests;
+                metadata["HydrationStatus.UnavailableCount"] = hydrationUnavailable;
+                metadata["HydrationStatus.CurrentCacheState"] = this.hydrationCache.State;
+                wroteTelemetry = true;
+            }
 
             if (statusStatistics.BackgroundStatusScanCount > 0)
             {
@@ -315,7 +364,7 @@ namespace GVFS.Common
                         metadata.Add("Exception", ex.ToString());
                     }
 
-                    this.context.Tracer.RelatedError(metadata, "Unhandled exception encountered on GitStatusCache background thread.");
+                    this.context.Tracer.RelatedError(10151, metadata, "Unhandled exception encountered on GitStatusCache background thread.");
                     Environment.Exit(1);
                 }
             }
@@ -333,7 +382,7 @@ namespace GVFS.Common
 
                 if (cacheState == CacheState.Clean)
                 {
-                    this.context.Tracer.RelatedInfo("GitStatusCache.RebuildStatusCacheIfNeeded: Status Cache up-to-date.");
+                    this.context.Tracer.RelatedInfo(10152, "GitStatusCache.RebuildStatusCacheIfNeeded: Status Cache up-to-date.");
                 }
                 else if (!this.TryDeleteStatusCacheFile())
                 {
@@ -390,7 +439,7 @@ namespace GVFS.Common
                     EventMetadata errorMetadata = new EventMetadata();
                     errorMetadata.Add("Area", EtwArea);
                     errorMetadata.Add("Exception", ex.InnerException?.ToString());
-                    this.context.Tracer.RelatedError(
+                    this.context.Tracer.RelatedError(10153,
                         errorMetadata,
                         $"{nameof(GitStatusCache)}.{nameof(RebuildStatusCacheIfNeeded)}: Unhandled exception in hydration summary task.");
                 }
@@ -407,32 +456,30 @@ namespace GVFS.Common
                     message += string.Format(" Status scan was delayed for: {0:0.##}s.", delayedTime.TotalSeconds);
                 }
 
-                this.context.Tracer.RelatedInfo(message);
+                this.context.Tracer.RelatedInfo(10154, message);
 
                 this.initialDelayTime = DateTime.MinValue;
             }
         }
 
-        private void UpdateHydrationSummary()
+        internal void UpdateHydrationSummary()
         {
             if (this.projectedFolderCountProvider == null)
             {
+                this.RecordHydrationSkip(NamedPipeMessages.HydrationStatus.CacheState.ProviderUnavailable);
                 return;
             }
 
-            bool enabled = TEST_EnableHydrationSummaryOverride
-                ?? this.context.Repository.LibGit2RepoInvoker.GetConfigBoolOrDefault(GVFSConstants.GitConfig.ShowHydrationStatus, GVFSConstants.GitConfig.ShowHydrationStatusDefault);
-            if (!enabled)
+            if (!this.GetHydrationSummaryEnabled())
             {
+                this.RecordHydrationSkip(NamedPipeMessages.HydrationStatus.CacheState.FeatureDisabled);
                 return;
             }
 
-            HydrationStatusCircuitBreaker circuitBreaker = new HydrationStatusCircuitBreaker(
-                this.context.Enlistment.DotGVFSRoot,
-                this.context.Tracer);
-
+            HydrationStatusCircuitBreaker circuitBreaker = this.CreateHydrationCircuitBreaker();
             if (circuitBreaker.IsDisabled())
             {
+                this.RecordHydrationSkip(NamedPipeMessages.HydrationStatus.CacheState.CircuitBreakerDisabled);
                 return;
             }
 
@@ -443,20 +490,32 @@ namespace GVFS.Common
                  * Accessing it here ensures that the value is cached for when a user invokes "git status",
                  * and this is also a convenient place to log telemetry for it.
                  */
+                int invalidationVersion = Volatile.Read(ref this.hydrationInvalidationVersion);
+                HydrationSummaryDiagnostics diagnostics = new HydrationSummaryDiagnostics
+                {
+                    Caller = HydrationSummaryCaller.BackgroundCache,
+                    FolderCountSource = HydrationFolderCountSource.Projection,
+                };
                 EnlistmentHydrationSummary hydrationSummary =
-                    EnlistmentHydrationSummary.CreateSummary(this.context.Enlistment, this.context.FileSystem, this.context.Tracer, this.projectedFolderCountProvider, this.shutdownTokenSource.Token);
+                    this.CreateHydrationSummary(diagnostics);
+                NamedPipeMessages.HydrationStatus.CacheState state = hydrationSummary.IsValid
+                    ? NamedPipeMessages.HydrationStatus.CacheState.Available
+                    : diagnostics.Outcome == HydrationSummaryOutcome.Cancelled ? NamedPipeMessages.HydrationStatus.CacheState.Cancelled
+                    : diagnostics.Outcome == HydrationSummaryOutcome.Failed ? NamedPipeMessages.HydrationStatus.CacheState.Failed
+                    : diagnostics.Outcome == HydrationSummaryOutcome.IncompleteData ? NamedPipeMessages.HydrationStatus.CacheState.IncompleteData
+                    : NamedPipeMessages.HydrationStatus.CacheState.InvalidCounts;
+                this.hydrationCache = new HydrationCacheSnapshot(hydrationSummary, state, invalidationVersion);
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Area", EtwArea);
                 if (hydrationSummary.IsValid)
                 {
-                    this.cachedHydrationSummary = hydrationSummary;
-
+                    metadata["CalculationId"] = diagnostics.CalculationId.ToString("N");
                     metadata[nameof(hydrationSummary.TotalFolderCount)] = hydrationSummary.TotalFolderCount;
                     metadata[nameof(hydrationSummary.TotalFileCount)] = hydrationSummary.TotalFileCount;
                     metadata[nameof(hydrationSummary.HydratedFolderCount)] = hydrationSummary.HydratedFolderCount;
                     metadata[nameof(hydrationSummary.HydratedFileCount)] = hydrationSummary.HydratedFileCount;
 
-                    this.context.Tracer.RelatedEvent(
+                    this.context.Tracer.RelatedEvent(10155,
                         EventLevel.Informational,
                         nameof(EnlistmentHydrationSummary),
                         metadata,
@@ -464,34 +523,72 @@ namespace GVFS.Common
                 }
                 else if (hydrationSummary.Error != null)
                 {
-                    this.cachedHydrationSummary = null;
                     circuitBreaker.RecordFailure();
                     metadata["Exception"] = hydrationSummary.Error.ToString();
-                    this.context.Tracer.RelatedWarning(
+                    this.context.Tracer.RelatedWarning(10156,
                         metadata,
                         $"{nameof(GitStatusCache)}{nameof(RebuildStatusCacheIfNeeded)}: hydration summary could not be calculated.",
-                        Keywords.Telemetry);
+                        Keywords.None);
                 }
                 else
                 {
-                    // Invalid summary with no error — likely cancelled during shutdown
-                    this.cachedHydrationSummary = null;
-                    this.context.Tracer.RelatedInfo(
-                        $"{nameof(GitStatusCache)}{nameof(RebuildStatusCacheIfNeeded)}: hydration summary was cancelled.");
+                    this.context.Tracer.RelatedInfo(10157,
+                        $"{nameof(GitStatusCache)}{nameof(RebuildStatusCacheIfNeeded)}: hydration summary outcome: {diagnostics.Outcome}.");
                 }
             }
             catch (Exception ex)
             {
-                this.cachedHydrationSummary = null;
+                this.hydrationCache = new HydrationCacheSnapshot(null, NamedPipeMessages.HydrationStatus.CacheState.Failed, Volatile.Read(ref this.hydrationInvalidationVersion));
                 circuitBreaker.RecordFailure();
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Area", EtwArea);
-                metadata.Add("Exception", ex.ToString());
-                this.context.Tracer.RelatedError(
+                metadata.Add("ExceptionType", ex.GetType().FullName);
+                metadata.Add("ExceptionHResult", ex.HResult);
+                this.context.Tracer.RelatedWarning(10158, new EventMetadata { ["Exception"] = ex.ToString() }, "Hydration cache update failed.", Keywords.None);
+                this.context.Tracer.RelatedWarning(10159,
                     metadata,
                     $"{nameof(GitStatusCache)}{nameof(RebuildStatusCacheIfNeeded)}: Exception trying to update hydration summary cache.",
                     Keywords.Telemetry);
             }
+        }
+
+        internal virtual bool GetHydrationSummaryEnabled()
+        {
+            return TEST_EnableHydrationSummaryOverride
+                ?? this.context.Repository.LibGit2RepoInvoker.GetConfigBoolOrDefault(GVFSConstants.GitConfig.ShowHydrationStatus, GVFSConstants.GitConfig.ShowHydrationStatusDefault);
+        }
+
+        internal virtual HydrationStatusCircuitBreaker CreateHydrationCircuitBreaker()
+        {
+            return new HydrationStatusCircuitBreaker(this.context.Enlistment.DotGVFSRoot, this.context.Tracer);
+        }
+
+        internal virtual EnlistmentHydrationSummary CreateHydrationSummary(HydrationSummaryDiagnostics diagnostics)
+        {
+            return EnlistmentHydrationSummary.CreateSummary(this.context.Enlistment, this.context.FileSystem, this.context.Tracer,
+                this.projectedFolderCountProvider, new EnlistmentPathData(this.modifiedPathsProvider), this.shutdownTokenSource.Token, diagnostics);
+        }
+
+        private void RecordHydrationSkip(NamedPipeMessages.HydrationStatus.CacheState state)
+        {
+            HydrationCacheSnapshot previous = this.hydrationCache;
+            this.hydrationCache = new HydrationCacheSnapshot(previous.Summary, state, previous.InvalidationVersion, previous.CompletedUtc);
+        }
+
+        private sealed class HydrationCacheSnapshot
+        {
+            public HydrationCacheSnapshot(EnlistmentHydrationSummary summary, NamedPipeMessages.HydrationStatus.CacheState state, int invalidationVersion, DateTime? completedUtc = null)
+            {
+                this.Summary = summary;
+                this.State = state;
+                this.InvalidationVersion = invalidationVersion;
+                this.CompletedUtc = completedUtc ?? DateTime.UtcNow;
+            }
+
+            public EnlistmentHydrationSummary Summary { get; }
+            public NamedPipeMessages.HydrationStatus.CacheState State { get; }
+            public int InvalidationVersion { get; }
+            public DateTime CompletedUtc { get; }
         }
 
         /// <summary>
@@ -511,7 +608,7 @@ namespace GVFS.Common
                 metadata.Add("Area", EtwArea);
                 metadata.Add("Exception", ex.ToString());
 
-                this.context.Tracer.RelatedWarning(
+                this.context.Tracer.RelatedWarning(10160,
                     metadata,
                     string.Format("GitStatusCache is unable to create git status cache folder at {0}.", this.context.Enlistment.GitStatusCacheFolder));
                 return false;
@@ -580,7 +677,7 @@ namespace GVFS.Common
                         metadata.Add("Area", EtwArea);
                         metadata.Add("Exception", ex.ToString());
 
-                        this.context.Tracer.RelatedError(
+                        this.context.Tracer.RelatedError(10161,
                             metadata,
                             string.Format("GitStatusCache is unable to delete temporary status cache file at {0}.", tmpStatusFilePath));
                     }
@@ -589,7 +686,7 @@ namespace GVFS.Common
             else
             {
                 this.statistics.RecordBackgroundStatusScanError();
-                this.context.Tracer.RelatedInfo("GitStatusCache.TryRebuildStatusCache: Error generating status: {0}", statusResult.Errors);
+                this.context.Tracer.RelatedInfo(10162, "GitStatusCache.TryRebuildStatusCache: Error generating status: {0}", statusResult.Errors);
             }
 
             return rebuildSucceeded;
@@ -620,7 +717,7 @@ namespace GVFS.Common
                 metadata.Add("Area", EtwArea);
                 metadata.Add("Exception", ex.ToString());
 
-                this.context.Tracer.RelatedWarning(
+                this.context.Tracer.RelatedWarning(10163,
                     metadata,
                     string.Format("GitStatusCache encountered exception attempting to delete cache file at {0}.", this.serializedGitStatusFilePath),
                     Keywords.Telemetry);
@@ -654,7 +751,7 @@ namespace GVFS.Common
                 metadata.Add("Area", EtwArea);
                 metadata.Add("Exception", ex.ToString());
 
-                this.context.Tracer.RelatedError(
+                this.context.Tracer.RelatedError(10164,
                     metadata,
                     string.Format("GitStatusCache encountered exception attempting to update status cache file at {0} with {1}.", this.serializedGitStatusFilePath, tmpStatusFilePath));
             }

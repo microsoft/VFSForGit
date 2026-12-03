@@ -24,11 +24,11 @@ namespace GVFS.Common.Maintenance
         {
             if (this.packIndexes == null || this.packIndexes.Count == 0)
             {
-                this.Context.Tracer.RelatedInfo(this.Area + ": Skipping commit-graph write due to no new packfiles");
+                this.Context.Tracer.RelatedInfo(10253, this.Area + ": Skipping commit-graph write due to no new packfiles");
                 return;
             }
 
-            using (ITracer activity = this.Context.Tracer.StartActivity("TryWriteGitCommitGraph", EventLevel.Informational))
+            using (ITracer activity = this.Context.Tracer.StartActivity(10254, "TryWriteGitCommitGraph", EventLevel.Informational))
             {
                 string commitGraphLockPath = Path.Combine(this.Context.Enlistment.GitObjectsRoot, "info", "commit-graphs", CommitGraphChainLock);
                 this.Context.FileSystem.TryDeleteFile(commitGraphLockPath);
@@ -47,7 +47,7 @@ namespace GVFS.Common.Maintenance
                     }
                 }
 
-                activity.RelatedInfo($"commit-graph list after write: {sb}");
+                activity.RelatedInfo(10255, $"commit-graph list after write: {sb}");
 
                 if (writeResult.ExitCodeIsFailure)
                 {

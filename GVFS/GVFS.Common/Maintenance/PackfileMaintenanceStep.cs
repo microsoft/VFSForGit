@@ -99,21 +99,21 @@ namespace GVFS.Common.Maintenance
 
         protected override void PerformMaintenance()
         {
-            using (ITracer activity = this.Context.Tracer.StartActivity(this.Area, EventLevel.Informational, Keywords.Telemetry, metadata: null))
+            using (ITracer activity = this.Context.Tracer.StartActivity(10243, this.Area, EventLevel.Informational, Keywords.Telemetry, metadata: null))
             {
                 // forceRun is only currently true for functional tests
                 if (!this.forceRun)
                 {
                     if (!this.EnoughTimeBetweenRuns())
                     {
-                        activity.RelatedWarning($"Skipping {nameof(PackfileMaintenanceStep)} due to not enough time between runs");
+                        activity.RelatedWarning(10244, $"Skipping {nameof(PackfileMaintenanceStep)} due to not enough time between runs");
                         return;
                     }
 
                     IEnumerable<int> processIds = this.GitProcessChecker.GetRunningGitProcessIds();
                     if (processIds.Any())
                     {
-                        activity.RelatedWarning($"Skipping {nameof(PackfileMaintenanceStep)} due to git pids {string.Join(",", processIds)}", Keywords.Telemetry);
+                        activity.RelatedWarning(10245, $"Skipping {nameof(PackfileMaintenanceStep)} due to git pids {string.Join(",", processIds)}", Keywords.Telemetry);
                         return;
                     }
                 }
@@ -122,7 +122,7 @@ namespace GVFS.Common.Maintenance
 
                 if (!hasKeep)
                 {
-                    activity.RelatedWarning(this.CreateEventMetadata(), "Skipping pack maintenance due to no .keep file.");
+                    activity.RelatedWarning(10246, this.CreateEventMetadata(), "Skipping pack maintenance due to no .keep file.");
                     return;
                 }
 
@@ -189,7 +189,7 @@ namespace GVFS.Common.Maintenance
                 metadata.Add("VerifyAfterRepackExitCode", verifyAfterRepack.ExitCode);
                 metadata.Add("NumStaleIdxFiles", staleIdxFiles.Count);
                 metadata.Add("NumIdxDeletionsBlocked", numDeletionBlocked);
-                activity.RelatedEvent(EventLevel.Informational, $"{this.Area}_{nameof(this.PerformMaintenance)}", metadata, Keywords.Telemetry);
+                activity.RelatedEvent(10247, EventLevel.Informational, $"{this.Area}_{nameof(this.PerformMaintenance)}", metadata, Keywords.Telemetry);
 
                 this.SaveLastRunTimeToFile();
             }
@@ -350,7 +350,7 @@ namespace GVFS.Common.Maintenance
                 EventMetadata skippedMetadata = this.CreateEventMetadata();
                 skippedMetadata["Operation"] = "CorruptPackRecoverySkipped";
                 skippedMetadata["CorruptPackCount"] = corruptIdxPaths.Count;
-                activity.RelatedWarning(
+                activity.RelatedWarning(10248,
                     skippedMetadata,
                     $"Found {corruptIdxPaths.Count} corrupt packfile(s) but {GVFSConstants.GitConfig.EnablePackfileRecovery} is disabled; leaving packs in place.",
                     Keywords.Telemetry);
@@ -523,7 +523,7 @@ namespace GVFS.Common.Maintenance
                 foundMetadata["Pack"] = info.Name;
                 foundMetadata["IsPrefetchPack"] = isPrefetchPack;
                 foundMetadata["RecoveryEnabled"] = recoveryEnabled;
-                activity.RelatedWarning(foundMetadata, $"Found corrupt packfile {info.Name} during pack maintenance.", Keywords.Telemetry);
+                activity.RelatedWarning(10249, foundMetadata, $"Found corrupt packfile {info.Name} during pack maintenance.", Keywords.Telemetry);
 
                 if (isPrefetchPack)
                 {
@@ -558,7 +558,7 @@ namespace GVFS.Common.Maintenance
             metadata["DeleteIdxResult"] = this.Context.FileSystem.TryDeleteFile(idxPath);
             metadata["DeleteKeepResult"] = this.Context.FileSystem.TryDeleteFile(Path.ChangeExtension(idxPath, ".keep"));
             metadata["DeleteRevResult"] = this.Context.FileSystem.TryDeleteFile(Path.ChangeExtension(idxPath, ".rev"));
-            activity.RelatedWarning(metadata, message, Keywords.Telemetry);
+            activity.RelatedWarning(10250, metadata, message, Keywords.Telemetry);
 
             return packDeleted;
         }
@@ -571,14 +571,14 @@ namespace GVFS.Common.Maintenance
                 // objects will be re-fetched on demand through normal virtualization.
                 EventMetadata metadata = this.CreateEventMetadata();
                 metadata["Operation"] = "PrefetchRestoreUnavailable";
-                activity.RelatedWarning(
+                activity.RelatedWarning(10251,
                     metadata,
                     "Removed prefetch pack(s) but no prefetch restore is available. Missing objects will be re-fetched on demand.",
                     Keywords.Telemetry);
                 return;
             }
 
-            activity.RelatedInfo("Requesting a prefetch to restore removed prefetch packs and rebuild the commit-graph.");
+            activity.RelatedInfo(10252, "Requesting a prefetch to restore removed prefetch packs and rebuild the commit-graph.");
             this.requestPrefetch();
         }
     }

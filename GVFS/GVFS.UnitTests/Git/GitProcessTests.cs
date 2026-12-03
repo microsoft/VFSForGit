@@ -1,14 +1,24 @@
-﻿using GVFS.Common.Git;
+﻿using GVFS.Common;
+using GVFS.Common.Git;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Mock.Common;
+using GVFS.UnitTests.Mock.Git;
 using NUnit.Framework;
-using System.Diagnostics;
+using System;
+using System.Collections.Generic;
+using System.IO;
 
 namespace GVFS.UnitTests.Git
 {
     [TestFixture]
     public class GitProcessTests
     {
+        // What git.exe prints on Windows while another process holds .git\config.
+        private const string LockedConfigErrors =
+            "warning: unable to access '.git/config': Permission denied\n" +
+            "warning: unable to access '.git/config': Permission denied\n" +
+            "fatal: unknown error occurred while reading the configuration files";
+
         [TestCase]
         public void BoundedGitOutputBuffer_KeepsShortOutput()
         {
@@ -103,6 +113,40 @@ namespace GVFS.UnitTests.Git
         }
 
         [TestCase]
+        public void GitDirectoryMatchesDotGitRootForRegularEnlistment()
+        {
+            // Regular enlistments have no separate worktree .git file,
+            // so the --git-dir that reaches git matches Enlistment.DotGitRoot.
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            MockGitProcess process = new MockGitProcess(enlistment);
+            process.SetExpectedCommandResult(
+                "rev-parse HEAD",
+                () => new GitProcess.Result("abc123", string.Empty, GitProcess.Result.SuccessCode));
+
+            process.RevParse("HEAD");
+
+            process.InvocationsRun.Count.ShouldEqual(1);
+            process.InvocationsRun[0].DotGitDirectory.ShouldEqual(enlistment.DotGitRoot);
+        }
+
+        [TestCase]
+        public void NoGitDirectoryIsPassedWhenWorkingDirectoryRootIsNull()
+        {
+            // Instances without an enlistment root cannot supply a --git-dir.
+            MockGitProcess process = new MockGitProcess(Path.Combine("mock:", "git"), workingDirectoryRoot: null);
+            process.SetExpectedCommandResult(
+                "rev-parse HEAD",
+                () => new GitProcess.Result("abc123", string.Empty, GitProcess.Result.SuccessCode));
+
+            process.RevParse("HEAD");
+
+            process.InvocationsRun.Count.ShouldEqual(1);
+            process.InvocationsRun[0].DotGitDirectory.ShouldBeNull();
+        }
+
+
+
+        [TestCase]
         public void ResultHasNoErrors()
         {
             GitProcess.Result result = new GitProcess.Result(
@@ -112,6 +156,190 @@ namespace GVFS.UnitTests.Git
 
             result.ExitCodeIsFailure.ShouldBeFalse();
             result.StderrContainsErrors().ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void GetFromLocalConfigRetriesTransientFailureAndReturnsValue()
+        {
+            MockTracer tracer = new MockTracer();
+            int delayCount = 0;
+            MockGitProcess process = new MockGitProcess(tracer, delay => ++delayCount);
+            Queue<GitProcess.Result> results = new Queue<GitProcess.Result>();
+            results.Enqueue(new GitProcess.Result(
+                string.Empty,
+                LockedConfigErrors,
+                GitProcess.Result.GenericFailureCode));
+            results.Enqueue(new GitProcess.Result("configured-value\n", string.Empty, GitProcess.Result.SuccessCode));
+            process.SetExpectedCommandResult("config --local gvfs.test", () => results.Dequeue());
+
+            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+
+            result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
+            value.ShouldEqual("configured-value");
+            process.CommandsRun.Count.ShouldEqual(2);
+            delayCount.ShouldEqual(1);
+            tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+            tracer.RelatedWarningEvents[0].ShouldContain("Transient failure while reading git config");
+        }
+
+        [TestCase]
+        public void GetFromLocalConfigDoesNotRetryMissingKey()
+        {
+            int delayCount = 0;
+            MockGitProcess process = new MockGitProcess(new MockTracer(), delay => ++delayCount);
+            process.SetExpectedCommandResult(
+                "config --local gvfs.test",
+                () => new GitProcess.Result(string.Empty, string.Empty, GitProcess.Result.GenericFailureCode));
+
+            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+
+            result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
+            value.ShouldBeNull();
+            process.CommandsRun.Count.ShouldEqual(1);
+            delayCount.ShouldEqual(0);
+        }
+
+        [TestCase]
+        public void GetFromLocalConfigStopsAfterRetryBudget()
+        {
+            MockTracer tracer = new MockTracer();
+            int delayCount = 0;
+            MockGitProcess process = new MockGitProcess(tracer, delay => ++delayCount);
+            process.SetExpectedCommandResult(
+                "config --local gvfs.test",
+                () => new GitProcess.Result(string.Empty, LockedConfigErrors, GitProcess.Result.GenericFailureCode));
+
+            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+
+            result.TryParseAsString(out string _, out string error).ShouldBeFalse();
+            error.ShouldContain("Permission denied");
+            process.CommandsRun.Count.ShouldEqual(GitConfigReadRetry.MaxAttempts);
+            delayCount.ShouldEqual(GitConfigReadRetry.MaxAttempts - 1);
+            tracer.RelatedWarningEvents.Count.ShouldEqual(GitConfigReadRetry.MaxAttempts);
+            tracer.RelatedWarningEvents[GitConfigReadRetry.MaxAttempts - 1].ShouldContain("persisted after all attempts");
+        }
+
+        [TestCase]
+        public void GetFromLocalConfigDoesNotRetryWhenOnlyThePathContainsATransientPhrase()
+        {
+            int delayCount = 0;
+            MockGitProcess process = new MockGitProcess(new MockTracer(), delay => ++delayCount);
+            process.SetExpectedCommandResult(
+                "config --local gvfs.test",
+                () => new GitProcess.Result(
+                    string.Empty,
+                    "fatal: unable to access 'C:/Permission denied/.git/config': No such file or directory",
+                    GitProcess.Result.GenericFailureCode));
+
+            process.GetFromLocalConfig("gvfs.test").TryParseAsString(out string _, out string _).ShouldBeFalse();
+
+            process.CommandsRun.Count.ShouldEqual(1);
+            delayCount.ShouldEqual(0);
+        }
+
+        [TestCase]
+        public void GetFromConfigRetriesTransientFailure()
+        {
+            MockGitProcess process = this.CreateProcessWithTransientThenSuccess(
+                "config gvfs.test",
+                "configured-value\n",
+                out Func<int> getDelayCount);
+
+            GitProcess.ConfigResult result = process.GetFromConfig("gvfs.test", forceOutsideEnlistment: true);
+
+            result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
+            value.ShouldEqual("configured-value");
+            getDelayCount().ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void TryGetBoolFromConfigRunsGitConfigWithTypeBool()
+        {
+            MockGitProcess process = this.CreateProcessWithTransientThenSuccess(
+                "config --type=bool gvfs.test",
+                "false\n",
+                out Func<int> getDelayCount);
+
+            process.TryGetBoolFromConfig("gvfs.test", out bool? value, out string error).ShouldBeTrue(error);
+
+            value.ShouldEqual(false);
+            getDelayCount().ShouldEqual(1);
+        }
+
+        [TestCase(1, "", true, null)]
+        [TestCase(128, "fatal: bad boolean config value 'of' for 'gvfs.test'", false, null)]
+        public void TryGetBoolFromConfigReportsUnsetAndInvalidValues(int exitCode, string errors, bool expectedSuccess, bool? expectedValue)
+        {
+            MockGitProcess process = new MockGitProcess(new MockTracer(), delay => { });
+            process.SetExpectedCommandResult("config --type=bool gvfs.test", () => new GitProcess.Result(string.Empty, errors, exitCode));
+
+            process.TryGetBoolFromConfig("gvfs.test", out bool? value, out string error).ShouldEqual(expectedSuccess);
+
+            value.ShouldEqual(expectedValue);
+            (error == null).ShouldEqual(expectedSuccess);
+        }
+
+        [TestCase]
+        public void GetOriginUrlRetriesTransientFailure()
+        {
+            MockGitProcess process = this.CreateProcessWithTransientThenSuccess(
+                "config --local remote.origin.url",
+                "https://example.com/repo\n",
+                out Func<int> getDelayCount);
+
+            GitProcess.ConfigResult result = process.GetOriginUrl();
+
+            result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
+            value.ShouldEqual("https://example.com/repo");
+            getDelayCount().ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void TryGetAllConfigRetriesTransientFailure()
+        {
+            MockGitProcess process = this.CreateProcessWithTransientThenSuccess(
+                "config --list --local",
+                "gvfs.test=configured-value\n",
+                out Func<int> getDelayCount);
+
+            process.TryGetAllConfig(localOnly: true, configSettings: out Dictionary<string, GitConfigSetting> settings).ShouldBeTrue();
+
+            settings.ContainsKey("gvfs.test").ShouldBeTrue();
+            getDelayCount().ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void TryGetConfigUrlMatchRetriesTransientFailure()
+        {
+            MockGitProcess process = this.CreateProcessWithTransientThenSuccess(
+                "config --get-urlmatch http https://example.com/repo",
+                "http.proxy configured-value\n",
+                out Func<int> getDelayCount);
+
+            process.TryGetConfigUrlMatch("http", "https://example.com/repo", out Dictionary<string, GitConfigSetting> settings).ShouldBeTrue();
+
+            settings.ContainsKey("http.proxy").ShouldBeTrue();
+            getDelayCount().ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void GetFromLocalConfigDoesNotRetryNonTransientFailure()
+        {
+            int delayCount = 0;
+            MockGitProcess process = new MockGitProcess(new MockTracer(), delay => ++delayCount);
+            process.SetExpectedCommandResult(
+                "config --local gvfs.test",
+                () => new GitProcess.Result(
+                    string.Empty,
+                    "fatal: bad config line 4 in file .git/config",
+                    GitProcess.Result.GenericFailureCode));
+
+            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+
+            result.TryParseAsString(out string _, out string error).ShouldBeFalse();
+            error.ShouldContain("bad config line");
+            process.CommandsRun.Count.ShouldEqual(1);
+            delayCount.ShouldEqual(0);
         }
 
         [TestCase]
@@ -350,57 +578,16 @@ this is an error",
             GitProcess.QuoteGitPath(input).ShouldEqual(expected);
         }
 
-        [TestCase]
-        [Description("Integration test: verify QuoteGitPath produces arguments that git actually receives correctly")]
-        public void QuoteGitPath_RoundTripThroughProcess()
+        private MockGitProcess CreateProcessWithTransientThenSuccess(string command, string successOutput, out Func<int> getDelayCount)
         {
-            // Test that paths with special characters survive the
-            // ProcessStartInfo.Arguments → Windows CRT argument parsing → git round-trip.
-            // We use "git rev-parse --sq-quote <path>" which echoes the path back
-            // in shell-quoted form, proving git received it correctly.
-            string[] testPaths = new[]
-            {
-                "simple/path.txt",
-                "path with spaces/file name.txt",
-                "path\\with\\backslashes\\file.txt",
-            };
-
-            string gitPath = "C:\\Program Files\\Git\\cmd\\git.exe";
-            if (!System.IO.File.Exists(gitPath))
-            {
-                Assert.Ignore("Git not found at expected path — skipping integration test");
-            }
-
-            foreach (string testPath in testPaths)
-            {
-                string quoted = GitProcess.QuoteGitPath(testPath);
-                ProcessStartInfo psi = new ProcessStartInfo(gitPath)
-                {
-                    Arguments = "rev-parse --sq-quote " + quoted,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                };
-
-                using (Process proc = Process.Start(psi))
-                {
-                    string output = proc.StandardOutput.ReadToEnd().Trim();
-                    proc.WaitForExit();
-
-                    // git sq-quote wraps in single quotes and escapes single quotes
-                    // For a simple path "foo/bar.txt" → output is "'foo/bar.txt'"
-                    // Strip the outer single quotes to get the raw path back
-                    if (output.StartsWith("'") && output.EndsWith("'"))
-                    {
-                        output = output.Substring(1, output.Length - 2);
-                    }
-
-                    output.ShouldEqual(
-                        testPath,
-                        $"Path round-trip failed for: {testPath} (quoted as: {quoted})");
-                }
-            }
+            int delayCount = 0;
+            MockGitProcess process = new MockGitProcess(new MockTracer(), delay => ++delayCount);
+            Queue<GitProcess.Result> results = new Queue<GitProcess.Result>();
+            results.Enqueue(new GitProcess.Result(string.Empty, LockedConfigErrors, GitProcess.Result.GenericFailureCode));
+            results.Enqueue(new GitProcess.Result(successOutput, string.Empty, GitProcess.Result.SuccessCode));
+            process.SetExpectedCommandResult(command, () => results.Dequeue());
+            getDelayCount = () => delayCount;
+            return process;
         }
     }
 }

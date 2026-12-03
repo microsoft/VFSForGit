@@ -165,7 +165,7 @@ namespace GVFS.CommandLine
 
             this.CheckOptions();
 
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, SparseVerbName))
+            using (JsonTracer tracer = new JsonTracer(10797, GVFSConstants.GVFSEtwProviderName, SparseVerbName))
             {
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Sparse),
@@ -179,7 +179,7 @@ namespace GVFS.CommandLine
                 metadata.Add(nameof(this.Remove), this.Remove);
                 metadata.Add(nameof(this.Prune), this.Prune);
                 metadata.Add(nameof(this.Disable), this.Disable);
-                tracer.RelatedInfo(metadata, $"Running sparse");
+                tracer.RelatedInfo(10798, metadata, $"Running sparse");
 
                 HashSet<string> directories;
                 bool needToChangeProjection = false;
@@ -289,7 +289,7 @@ namespace GVFS.CommandLine
                     {
                         // Force a projection update to get the current inclusion set
                         this.ForceProjectionChange(tracer, enlistment);
-                        tracer.RelatedInfo("Projection updated after adding or removing folders.");
+                        tracer.RelatedInfo(10799, "Projection updated after adding or removing folders.");
                     }
                     else
                     {
@@ -365,7 +365,7 @@ namespace GVFS.CommandLine
             metadata.Add(nameof(foldersNotFound), foldersNotFound);
             metadata.Add(nameof(updateTime.ElapsedMilliseconds), updateTime.ElapsedMilliseconds);
             metadata.Add(TracingConstants.MessageKey.InfoMessage, "Updated folder last write times");
-            tracer.RelatedEvent(EventLevel.Informational, $"{nameof(UpdateParentFolderLastWriteTimes)}_Summary", metadata);
+            tracer.RelatedEvent(10800, EventLevel.Informational, $"{nameof(UpdateParentFolderLastWriteTimes)}_Summary", metadata);
         }
 
         private static void AddNonRootParentPathsToSet(HashSet<string> set, IEnumerable<string> folderPaths)
@@ -424,7 +424,7 @@ namespace GVFS.CommandLine
                 metadata.Add("Exception", e.ToString());
                 metadata.Add(nameof(folderPath), folderPath);
                 metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(SetFolderLastWriteTime)}: Failed to update folder write time");
-                tracer.RelatedEvent(EventLevel.Informational, $"{nameof(SetFolderLastWriteTime)}_FailedWriteTimeUpdate", metadata);
+                tracer.RelatedEvent(10801, EventLevel.Informational, $"{nameof(SetFolderLastWriteTime)}_FailedWriteTimeUpdate", metadata);
             }
 
             return SetDirectoryTimeResult.Failure;
@@ -507,13 +507,13 @@ namespace GVFS.CommandLine
                 {
                     foreach (string directoryPath in foldersToRemove)
                     {
-                        tracer.RelatedInfo($"Removing '{directoryPath}' from sparse folders.");
+                        tracer.RelatedInfo(10802, $"Removing '{directoryPath}' from sparse folders.");
                         sparseTable.Remove(directoryPath);
                     }
 
                     foreach (string directoryPath in foldersToAdd)
                     {
-                        tracer.RelatedInfo($"Adding '{directoryPath}' to sparse folders.");
+                        tracer.RelatedInfo(10803, $"Adding '{directoryPath}' to sparse folders.");
                         sparseTable.Add(directoryPath);
                     }
 
@@ -644,7 +644,7 @@ namespace GVFS.CommandLine
                         // git status output exceeded the capture buffer. A partial status could omit
                         // dirty paths and let sparse proceed over uncommitted changes (data loss), so
                         // treat truncation as "cannot verify clean" and abort.
-                        tracer.RelatedError(
+                        tracer.RelatedError(10804,
                             new EventMetadata(),
                             "git status output was truncated; aborting sparse to avoid acting on an incomplete status");
                         return false;
@@ -717,7 +717,7 @@ namespace GVFS.CommandLine
         private void WriteMessage(ITracer tracer, string message)
         {
             this.Output.WriteLine(message);
-            tracer.RelatedEvent(
+            tracer.RelatedEvent(10805,
                 EventLevel.Informational,
                 SparseVerbName,
                 new EventMetadata

@@ -25,7 +25,7 @@ namespace GVFS.Service
             }
             else
             {
-                using (JsonTracer tracer = new JsonTracer(GVFSConstants.Service.ServiceName, GVFSConstants.Service.ServiceName))
+                using (JsonTracer tracer = new JsonTracer(10587, GVFSConstants.Service.ServiceName, GVFSConstants.Service.ServiceName))
                 {
                     using (GVFSService service = new GVFSService(tracer))
                     {
@@ -39,7 +39,7 @@ namespace GVFS.Service
 
         private static void RunAsConsoleApp(string[] args)
         {
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.Service.ServiceName, GVFSConstants.Service.ServiceName))
+            using (JsonTracer tracer = new JsonTracer(10588, GVFSConstants.Service.ServiceName, GVFSConstants.Service.ServiceName))
             {
                 using (GVFSService service = new GVFSService(tracer))
                 {

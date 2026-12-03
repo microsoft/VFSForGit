@@ -16,22 +16,24 @@ namespace GVFS.DiskLayoutUpgrades
         protected abstract int SourceMinorVersion { get; }
         protected abstract bool IsMajorUpgrade { get; }
 
-        public static bool TryRunAllUpgrades(string enlistmentRoot)
+        public static bool TryRunAllUpgrades(string enlistmentRoot, out string error, out ReturnCode returnCode)
         {
             majorVersionUpgrades = new Dictionary<int, MajorUpgrade>();
             minorVersionUpgrades = new Dictionary<int, Dictionary<int, MinorUpgrade>>();
+            error = null;
+            returnCode = ReturnCode.Success;
 
             foreach (DiskLayoutUpgrade upgrade in GVFSPlatform.Instance.DiskLayoutUpgrade.Upgrades)
             {
                 RegisterUpgrade(upgrade);
             }
 
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "DiskLayoutUpgrade"))
+            using (JsonTracer tracer = new JsonTracer(10039, GVFSConstants.GVFSEtwProviderName, "DiskLayoutUpgrade"))
             {
                 try
                 {
                     DiskLayoutUpgrade upgrade = null;
-                    while (TryFindUpgrade(tracer, enlistmentRoot, out upgrade))
+                    while (TryFindUpgrade(tracer, enlistmentRoot, out upgrade, out error, out returnCode))
                     {
                         if (upgrade == null)
                         {
@@ -40,11 +42,13 @@ namespace GVFS.DiskLayoutUpgrades
 
                         if (!upgrade.TryUpgrade(tracer, enlistmentRoot))
                         {
+                            returnCode = ReturnCode.GenericError;
                             return false;
                         }
 
                         if (!CheckLayoutVersionWasIncremented(tracer, enlistmentRoot, upgrade))
                         {
+                            returnCode = ReturnCode.GenericError;
                             return false;
                         }
                     }
@@ -54,7 +58,9 @@ namespace GVFS.DiskLayoutUpgrades
                 catch (Exception e)
                 {
                     StartLogFile(enlistmentRoot, tracer);
-                    tracer.RelatedError(e.ToString());
+                    tracer.RelatedError(10040, e.ToString());
+                    error = e.Message;
+                    returnCode = ReturnCode.GenericError;
                     return false;
                 }
                 finally
@@ -64,17 +70,19 @@ namespace GVFS.DiskLayoutUpgrades
             }
         }
 
-        public static bool TryCheckDiskLayoutVersion(ITracer tracer, string enlistmentRoot, out string error)
+        public static bool TryCheckDiskLayoutVersion(ITracer tracer, string enlistmentRoot, out string error, out ReturnCode returnCode)
         {
             error = string.Empty;
+            returnCode = ReturnCode.Success;
             int majorVersion;
             int minorVersion;
             try
             {
-                if (TryGetDiskLayoutVersion(tracer, enlistmentRoot, out majorVersion, out minorVersion, out error))
+                if (TryGetDiskLayoutVersion(tracer, enlistmentRoot, out majorVersion, out minorVersion, out error, out returnCode))
                 {
                     if (majorVersion < GVFSPlatform.Instance.DiskLayoutUpgrade.Version.MinimumSupportedMajorVersion)
                     {
+                        returnCode = ReturnCode.GenericError;
                         error = string.Format(
                             "Breaking change to GVFS disk layout has been made since cloning. \r\nEnlistment disk layout version: {0} \r\nGVFS disk layout version: {1} \r\nMinimum supported version: {2}",
                             majorVersion,
@@ -85,6 +93,7 @@ namespace GVFS.DiskLayoutUpgrades
                     }
                     else if (majorVersion > GVFSPlatform.Instance.DiskLayoutUpgrade.Version.CurrentMajorVersion)
                     {
+                        returnCode = ReturnCode.GenericError;
                         error = string.Format(
                             "Changes to GVFS disk layout do not allow mounting after downgrade. Try mounting again using a more recent version of GVFS. \r\nEnlistment disk layout version: {0} \r\nGVFS disk layout version: {1}",
                             majorVersion,
@@ -94,6 +103,7 @@ namespace GVFS.DiskLayoutUpgrades
                     }
                     else if (majorVersion != GVFSPlatform.Instance.DiskLayoutUpgrade.Version.CurrentMajorVersion)
                     {
+                        returnCode = ReturnCode.GenericError;
                         error = string.Format(
                             "GVFS disk layout version doesn't match current version. Try running 'gvfs mount' to upgrade. \r\nEnlistment disk layout version: {0}.{1} \r\nGVFS disk layout version: {2}.{3}",
                             majorVersion,
@@ -112,7 +122,12 @@ namespace GVFS.DiskLayoutUpgrades
                 RepoMetadata.Shutdown();
             }
 
-            error = "Failed to read disk layout version. " + ConsoleHelper.GetGVFSLogMessage(enlistmentRoot);
+            if (returnCode != ReturnCode.MissingDiskLayoutVersion)
+            {
+                returnCode = ReturnCode.GenericError;
+                error = "Failed to read disk layout version. " + ConsoleHelper.GetGVFSLogMessage(enlistmentRoot);
+            }
+
             return false;
         }
 
@@ -127,7 +142,7 @@ namespace GVFS.DiskLayoutUpgrades
             }
             catch (Exception e)
             {
-                tracer.RelatedError("Failed to delete folder {0}: {1}", folderName, e.ToString());
+                tracer.RelatedError(10041, "Failed to delete folder {0}: {1}", folderName, e.ToString());
                 return true;
             }
 
@@ -142,7 +157,7 @@ namespace GVFS.DiskLayoutUpgrades
             }
             catch (Exception e)
             {
-                tracer.RelatedError("Failed to delete file {0}: {1}", fileName, e.ToString());
+                tracer.RelatedError(10042, "Failed to delete file {0}: {1}", fileName, e.ToString());
                 return true;
             }
 
@@ -153,7 +168,7 @@ namespace GVFS.DiskLayoutUpgrades
         {
             backupFolder = folderName + ".deleteme";
 
-            tracer.RelatedInfo("Moving " + folderName + " to " + backupFolder);
+            tracer.RelatedInfo(10043, "Moving " + folderName + " to " + backupFolder);
 
             try
             {
@@ -161,7 +176,7 @@ namespace GVFS.DiskLayoutUpgrades
             }
             catch (Exception e)
             {
-                tracer.RelatedError("Failed to move {0} to {1}: {2}", folderName, backupFolder, e.ToString());
+                tracer.RelatedError(10044, "Failed to move {0} to {1}: {2}", folderName, backupFolder, e.ToString());
                 return false;
             }
 
@@ -184,7 +199,7 @@ namespace GVFS.DiskLayoutUpgrades
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Exception", e.ToString());
                 metadata.Add(nameof(enlistmentRoot), enlistmentRoot);
-                tracer.RelatedError(metadata, $"{nameof(this.TrySetGitConfig)}: Failed to create GVFSEnlistment from directory");
+                tracer.RelatedError(10045, metadata, $"{nameof(this.TrySetGitConfig)}: Failed to create GVFSEnlistment from directory");
                 return false;
             }
 
@@ -195,7 +210,7 @@ namespace GVFS.DiskLayoutUpgrades
                 GitProcess.Result result = git.SetInLocalConfig(key, configSettings[key]);
                 if (result.ExitCodeIsFailure)
                 {
-                    tracer.RelatedError("Could not set git config setting {0}. Error: {1}", key, result.Errors);
+                    tracer.RelatedError(10046, "Could not set git config setting {0}. Error: {1}", key, result.Errors);
                     return false;
                 }
             }
@@ -229,7 +244,7 @@ namespace GVFS.DiskLayoutUpgrades
             int actualMinorVersion;
             if (!TryGetDiskLayoutVersion(tracer, enlistmentRoot, out actualMajorVersion, out actualMinorVersion, out error))
             {
-                tracer.RelatedError(error);
+                tracer.RelatedError(10047, error);
                 return false;
             }
 
@@ -256,16 +271,15 @@ namespace GVFS.DiskLayoutUpgrades
             return true;
         }
 
-        private static bool TryFindUpgrade(JsonTracer tracer, string enlistmentRoot, out DiskLayoutUpgrade upgrade)
+        private static bool TryFindUpgrade(JsonTracer tracer, string enlistmentRoot, out DiskLayoutUpgrade upgrade, out string error, out ReturnCode returnCode)
         {
             int majorVersion;
             int minorVersion;
 
-            string error;
-            if (!TryGetDiskLayoutVersion(tracer, enlistmentRoot, out majorVersion, out minorVersion, out error))
+            if (!TryGetDiskLayoutVersion(tracer, enlistmentRoot, out majorVersion, out minorVersion, out error, out returnCode))
             {
                 StartLogFile(enlistmentRoot, tracer);
-                tracer.RelatedError(error);
+                tracer.RelatedError(10048, error);
                 upgrade = null;
                 return false;
             }
@@ -277,7 +291,7 @@ namespace GVFS.DiskLayoutUpgrades
                 if (minorVersionUpgradesForCurrentMajorVersion.TryGetValue(minorVersion, out minorUpgrade))
                 {
                     StartLogFile(enlistmentRoot, tracer);
-                    tracer.RelatedInfo(
+                    tracer.RelatedInfo(10049,
                         "Upgrading from disk layout {0}.{1} to {0}.{2}",
                         majorVersion,
                         minorVersion,
@@ -292,7 +306,7 @@ namespace GVFS.DiskLayoutUpgrades
             if (majorVersionUpgrades.TryGetValue(majorVersion, out majorUpgrade))
             {
                 StartLogFile(enlistmentRoot, tracer);
-                tracer.RelatedInfo("Upgrading from disk layout {0} to {1}", majorVersion, majorVersion + 1);
+                tracer.RelatedInfo(10050, "Upgrading from disk layout {0} to {1}", majorVersion, majorVersion + 1);
 
                 upgrade = majorUpgrade;
                 return true;
@@ -300,6 +314,8 @@ namespace GVFS.DiskLayoutUpgrades
 
             // return true to indicate that we succeeded, and no upgrader was found
             upgrade = null;
+            error = null;
+            returnCode = ReturnCode.Success;
             return true;
         }
 
@@ -310,8 +326,21 @@ namespace GVFS.DiskLayoutUpgrades
             out int minorVersion,
             out string error)
         {
+            ReturnCode returnCode;
+            return TryGetDiskLayoutVersion(tracer, enlistmentRoot, out majorVersion, out minorVersion, out error, out returnCode);
+        }
+
+        private static bool TryGetDiskLayoutVersion(
+            ITracer tracer,
+            string enlistmentRoot,
+            out int majorVersion,
+            out int minorVersion,
+            out string error,
+            out ReturnCode returnCode)
+        {
             majorVersion = 0;
             minorVersion = 0;
+            returnCode = ReturnCode.GenericError;
 
             string dotGVFSPath = Path.Combine(enlistmentRoot, GVFSPlatform.Instance.Constants.DotGVFSRoot);
 
@@ -323,13 +352,19 @@ namespace GVFS.DiskLayoutUpgrades
                     return false;
                 }
 
-                if (!RepoMetadata.Instance.TryGetOnDiskLayoutVersion(out majorVersion, out minorVersion, out error))
+                if (!RepoMetadata.Instance.TryGetOnDiskLayoutVersion(out majorVersion, out minorVersion, out error, out returnCode))
                 {
+                    if (returnCode == ReturnCode.MissingDiskLayoutVersion)
+                    {
+                        error += " " + ConsoleHelper.GetGVFSLogMessage(enlistmentRoot);
+                    }
+
                     return false;
                 }
             }
 
             error = null;
+            returnCode = ReturnCode.Success;
             return true;
         }
 
@@ -367,14 +402,14 @@ namespace GVFS.DiskLayoutUpgrades
                 string error;
                 if (!RepoMetadata.TryInitialize(tracer, dotGVFSPath, out error))
                 {
-                    tracer.RelatedError("Could not initialize repo metadata: " + error);
+                    tracer.RelatedError(10051, "Could not initialize repo metadata: " + error);
                     return false;
                 }
 
                 RepoMetadata.Instance.SetEntry(RepoMetadata.Keys.DiskLayoutMajorVersion, newMajorVersion);
                 RepoMetadata.Instance.SetEntry(RepoMetadata.Keys.DiskLayoutMinorVersion, "0");
 
-                tracer.RelatedInfo("Disk layout version is now: " + newMajorVersion);
+                tracer.RelatedInfo(10052, "Disk layout version is now: " + newMajorVersion);
                 return true;
             }
         }
@@ -393,13 +428,13 @@ namespace GVFS.DiskLayoutUpgrades
                 string error;
                 if (!RepoMetadata.TryInitialize(tracer, dotGVFSPath, out error))
                 {
-                    tracer.RelatedError("Could not initialize repo metadata: " + error);
+                    tracer.RelatedError(10053, "Could not initialize repo metadata: " + error);
                     return false;
                 }
 
                 RepoMetadata.Instance.SetEntry(RepoMetadata.Keys.DiskLayoutMinorVersion, newMinorVersion);
 
-                tracer.RelatedInfo("Disk layout version is now: {0}.{1}", this.SourceMajorVersion, newMinorVersion);
+                tracer.RelatedInfo(10054, "Disk layout version is now: {0}.{1}", this.SourceMajorVersion, newMinorVersion);
                 return true;
             }
         }

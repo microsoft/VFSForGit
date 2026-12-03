@@ -4,6 +4,8 @@ using GVFS.Common.NamedPipes;
 using GVFS.Common.Tracing;
 using System;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 
@@ -12,6 +14,12 @@ namespace GVFS.Common
     public partial class GVFSEnlistment : Enlistment
     {
         public const string BlobSizesCacheName = "blobSizes";
+
+        /// <summary>
+        /// How often <see cref="WaitUntilMounted(ITracer, string, string, bool, Func{MountProcessSnapshot}, out string, Action{string})"/>
+        /// polls the mount process for its status.
+        /// </summary>
+        internal const int MountStatusPollIntervalMs = 100;
 
         private const string GitObjectCacheName = "gitObjects";
 
@@ -83,6 +91,16 @@ namespace GVFS.Common
         public WorktreeInfo Worktree { get; }
 
         public bool IsWorktree => this.Worktree != null;
+
+        public string PrimaryDotGVFSRoot => Path.Combine(this.PrimaryEnlistmentRoot, GVFSPlatform.Instance.Constants.DotGVFSRoot);
+
+        /// <summary>
+        /// Path to the config.worktree file of this enlistment. Git reads it only when
+        /// extensions.worktreeConfig is enabled, and then it overrides the shared config.
+        /// </summary>
+        public string WorktreeConfigPath => Path.Combine(
+            this.IsWorktree ? this.Worktree.WorktreeGitDir : this.DotGitRoot,
+            GVFSConstants.DotGit.WorktreeConfigName);
 
         /// <summary>
         /// Path to the git index file. For worktrees this is in the
@@ -244,8 +262,8 @@ namespace GVFS.Common
             out string errorMessage,
             Action<string> onProgress = null)
         {
-            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Creating NamedPipeClient for pipe '{pipeName}'");
-            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Connecting to '{pipeName}'");
+            tracer.RelatedInfo(10167, $"{nameof(WaitUntilMounted)}: Creating NamedPipeClient for pipe '{pipeName}'");
+            tracer.RelatedInfo(10168, $"{nameof(WaitUntilMounted)}: Connecting to '{pipeName}'");
 
             errorMessage = null;
             int totalTimeoutMs = unattended ? 300000 : 60000;
@@ -262,7 +280,7 @@ namespace GVFS.Common
 
             using (pipeClient)
             {
-                tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Connected to '{pipeName}'");
+                tracer.RelatedInfo(10169, $"{nameof(WaitUntilMounted)}: Connected to '{pipeName}'");
 
                 while (true)
                 {
@@ -276,13 +294,15 @@ namespace GVFS.Common
 
                         if (getStatusResponse.MountStatus == NamedPipeMessages.GetStatus.Ready)
                         {
-                            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Mount process ready");
+                            tracer.RelatedInfo(10170, $"{nameof(WaitUntilMounted)}: Mount process ready");
                             return true;
                         }
                         else if (getStatusResponse.MountStatus == NamedPipeMessages.GetStatus.MountFailed)
                         {
-                            errorMessage = string.Format("Failed to mount at {0}", enlistmentRoot);
-                            tracer.RelatedError($"{nameof(WaitUntilMounted)}: Mount failed: {errorMessage}");
+                            errorMessage = !string.IsNullOrWhiteSpace(getStatusResponse.MountError)
+                                ? getStatusResponse.MountError
+                                : string.Format("Failed to mount at {0}", enlistmentRoot);
+                            tracer.RelatedError(10171, $"{nameof(WaitUntilMounted)}: Mount failed: {errorMessage}");
                             return false;
                         }
                         else
@@ -292,20 +312,20 @@ namespace GVFS.Common
                                 onProgress(getStatusResponse.MountProgress);
                             }
 
-                            tracer.RelatedInfo($"{nameof(WaitUntilMounted)}: Waiting 500ms for mount process to be ready");
-                            Thread.Sleep(100);
+                            tracer.RelatedInfo(10172, $"{nameof(WaitUntilMounted)}: Waiting {MountStatusPollIntervalMs}ms for mount process to be ready");
+                            Thread.Sleep(MountStatusPollIntervalMs);
                         }
                     }
                     catch (BrokenPipeException e)
                     {
                         errorMessage = string.Format("Could not connect to GVFS.Mount: {0}", e);
-                        tracer.RelatedError($"{nameof(WaitUntilMounted)}: {errorMessage}");
+                        tracer.RelatedError(10173, $"{nameof(WaitUntilMounted)}: {errorMessage}");
                         return false;
                     }
                     catch (JsonException e)
                     {
                         errorMessage = string.Format("Failed to parse response from GVFS.Mount.\n {0}", e);
-                        tracer.RelatedError($"{nameof(WaitUntilMounted)}: {errorMessage}");
+                        tracer.RelatedError(10174, $"{nameof(WaitUntilMounted)}: {errorMessage}");
                         return false;
                     }
                 }
@@ -333,7 +353,7 @@ namespace GVFS.Common
                 }
 
                 pipeClient.Dispose();
-                tracer.RelatedError($"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms");
+                tracer.RelatedError(10175, $"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms");
                 errorMessage = "Unable to mount because the GVFS.Mount process is not responding.";
                 return null;
             }
@@ -351,7 +371,7 @@ namespace GVFS.Common
                         "GVFS.Mount process (Id {0}) exited with code {1} before the named pipe was ready.",
                         snapshot.ProcessId,
                         snapshot.ExitCode);
-                    tracer.RelatedError($"{nameof(WaitUntilMounted)}: {errorMessage}");
+                    tracer.RelatedError(10176, $"{nameof(WaitUntilMounted)}: {errorMessage}");
                     return null;
                 }
 
@@ -365,7 +385,7 @@ namespace GVFS.Common
 
                 if (DateTime.UtcNow >= deadline)
                 {
-                    tracer.RelatedError($"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms (mount process Id {snapshot.ProcessId} still running)");
+                    tracer.RelatedError(10177, $"{nameof(WaitUntilMounted)}: Failed to connect to '{pipeName}' after {totalTimeoutMs} ms (mount process Id {snapshot.ProcessId} still running)");
                     errorMessage = "Unable to mount because the GVFS.Mount process is not responding.";
                     return null;
                 }
@@ -438,14 +458,61 @@ namespace GVFS.Common
             return true;
         }
 
-        public string GetMountId()
-        {
-            return this.GetId(GVFSConstants.GitConfig.MountId);
-        }
-
+        /// <summary>
+        /// Returns the enlistment id. The repo metadata of the primary is the source of
+        /// truth, and the shared git config keeps a copy of it. A linked worktree derives
+        /// its id from the primary id and the worktree name, because it must not write to
+        /// the shared config (see <see cref="RequiredGitConfig.TrySetRequiredSettings(GVFSEnlistment, out string)"/>).
+        /// </summary>
         public string GetEnlistmentId()
         {
+            if (this.IsWorktree)
+            {
+                this.TryGetPrimaryEnlistmentId(out string primaryEnlistmentId, out _);
+                return this.GetWorktreeEnlistmentId(primaryEnlistmentId);
+            }
+
+            if (RepoMetadata.TryReadEnlistmentId(this.DotGVFSRoot, out string enlistmentId, out _) &&
+                !string.IsNullOrWhiteSpace(enlistmentId))
+            {
+                return enlistmentId;
+            }
+
             return this.GetId(GVFSConstants.GitConfig.EnlistmentId);
+        }
+
+        /// <summary>
+        /// Reads the enlistment id from the repo metadata of the primary enlistment.
+        /// </summary>
+        public bool TryGetPrimaryEnlistmentId(out string primaryEnlistmentId, out string error)
+        {
+            return RepoMetadata.TryReadEnlistmentId(this.PrimaryDotGVFSRoot, out primaryEnlistmentId, out error);
+        }
+
+        /// <summary>
+        /// Returns the id that is derived from <paramref name="primaryEnlistmentId"/>, or
+        /// the id stored in the worktree's repo metadata when the primary id is empty.
+        /// </summary>
+        public string GetWorktreeEnlistmentId(string primaryEnlistmentId)
+        {
+            if (!string.IsNullOrWhiteSpace(primaryEnlistmentId))
+            {
+                return CreateWorktreeEnlistmentId(primaryEnlistmentId, this.Worktree.Name);
+            }
+
+            RepoMetadata.TryReadEnlistmentId(this.DotGVFSRoot, out string storedEnlistmentId, out _);
+            return storedEnlistmentId;
+        }
+
+        /// <summary>
+        /// Derives a stable enlistment id for a linked worktree, in the same format as
+        /// other enlistment ids. Git keeps a worktree name when the worktree moves, and
+        /// reuses it when a worktree with the same name is added again.
+        /// </summary>
+        public static string CreateWorktreeEnlistmentId(string primaryEnlistmentId, string worktreeName)
+        {
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(primaryEnlistmentId + ":" + worktreeName.ToLowerInvariant()));
+            return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
         }
 
         private void SetOnce<T>(T value, ref T valueToSet)

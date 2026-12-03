@@ -4,6 +4,7 @@ using Microsoft.Windows.ProjFS;
 using System;
 using System.IO;
 using System.Threading;
+using System.Collections.Concurrent;
 
 namespace GVFS.UnitTests.Windows.Mock
 {
@@ -30,6 +31,7 @@ namespace GVFS.UnitTests.Windows.Mock
         }
 
         public ConcurrentHashSet<string> CreatedPlaceholders { get; private set; }
+        public ConcurrentQueue<(int CommandId, HResult Result)> CommandCompletions { get; } = new ConcurrentQueue<(int, HResult)>();
 
         public Guid VirtualizationInstanceId { get; set; }
 
@@ -158,7 +160,7 @@ namespace GVFS.UnitTests.Windows.Mock
             return HResult.Ok;
         }
 
-        public HResult WaitForCompletionStatus(int millisecondsTimeout = Timeout.Infinite)
+        public HResult WaitForCompletionStatus(int millisecondsTimeout = 10000)
         {
             if (!this.commandCompleted.WaitOne(millisecondsTimeout))
             {
@@ -211,6 +213,7 @@ namespace GVFS.UnitTests.Windows.Mock
             }
 
             this.completionResult = completionResult;
+            this.CommandCompletions.Enqueue((commandId, completionResult));
             this.commandCompleted.Set();
             return HResult.Ok;
         }

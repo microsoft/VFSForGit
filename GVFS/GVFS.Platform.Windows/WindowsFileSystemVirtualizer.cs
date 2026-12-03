@@ -1,6 +1,7 @@
 ﻿using GVFS.Common;
 using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
+using GVFS.Common.NamedPipes;
 using GVFS.Common.Tracing;
 using GVFS.Virtualization;
 using GVFS.Virtualization.BlobSize;
@@ -11,13 +12,14 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace GVFS.Platform.Windows
 {
-    public class WindowsFileSystemVirtualizer : FileSystemVirtualizer, IRequiredCallbacks
+    public partial class WindowsFileSystemVirtualizer : FileSystemVirtualizer, IRequiredCallbacks
     {
         /// <summary>
         /// GVFS uses the first byte of the providerId field of placeholders to version
@@ -32,6 +34,12 @@ namespace GVFS.Platform.Windows
         private IVirtualizationInstance virtualizationInstance;
         private ConcurrentDictionary<Guid, ActiveEnumeration> activeEnumerations;
         private ConcurrentDictionary<int, CancellationTokenSource> activeCommands;
+        private readonly int placeholderLockWaitMs;
+        private PlaceholderCreationWaitQueue placeholderWaitQueue;
+        private long placeholderWaitStarted;
+        private long placeholderWaitTimedOut;
+        private long placeholderWaitQueueFull;
+        private long placeholderWaitSucceeded;
 
         // ProjFS does not always deliver EndDirectoryEnumeration for a StartDirectoryEnumeration
         // (for example when an enumeration is cancelled), which leaks the corresponding
@@ -75,7 +83,8 @@ namespace GVFS.Platform.Windows
                   gitObjects,
                   virtualizationInstance: null,
                   numWorkerThreads: FileSystemVirtualizer.DefaultNumWorkerThreads,
-                  maxActiveEnumerations: ReadMaxActiveEnumerationsFromConfig(context))
+                  maxActiveEnumerations: ReadMaxActiveEnumerationsFromConfig(context),
+                  placeholderLockWaitMs: ReadPlaceholderLockWaitMs(context.Tracer, context.Enlistment.WorkingDirectoryRoot))
         {
         }
 
@@ -84,9 +93,15 @@ namespace GVFS.Platform.Windows
             GVFSGitObjects gitObjects,
             IVirtualizationInstance virtualizationInstance,
             int numWorkerThreads,
-            int maxActiveEnumerations = 0)
+            int maxActiveEnumerations = 0,
+            int placeholderLockWaitMs = GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault)
             : base(context, gitObjects, numWorkerThreads)
         {
+            if (placeholderLockWaitMs < 0 || placeholderLockWaitMs > GVFSConstants.GitConfig.PlaceholderLockWaitMsMaximum)
+            {
+                throw new ArgumentOutOfRangeException(nameof(placeholderLockWaitMs), placeholderLockWaitMs, "Placeholder lock wait must be between 0 and 60000 milliseconds.");
+            }
+
             List<NotificationMapping> notificationMappings = new List<NotificationMapping>()
             {
                 new NotificationMapping(Notifications.FilesInWorkingFolder | Notifications.FoldersInWorkingFolder, string.Empty),
@@ -112,6 +127,7 @@ namespace GVFS.Platform.Windows
             this.activeCommands = new ConcurrentDictionary<int, CancellationTokenSource>();
 
             this.maxActiveEnumerations = maxActiveEnumerations;
+            this.placeholderLockWaitMs = placeholderLockWaitMs;
         }
 
         protected override string EtwArea => ClassName;
@@ -123,6 +139,71 @@ namespace GVFS.Platform.Windows
             // can be observed in the field before enabling eviction anywhere.
             metadata.Add("ActiveEnumerationCount", this.activeEnumerations.Count);
             metadata.Add("ActiveCommandCount", this.activeCommands.Count);
+            metadata.Add("PlaceholderLockWaitMs", this.placeholderLockWaitMs);
+            if (this.placeholderLockWaitMs > 0)
+            {
+                metadata.Add("PlaceholderLockWaitEnabled", true);
+                metadata.Add("PlaceholderLockWaitStarted", Interlocked.Exchange(ref this.placeholderWaitStarted, 0));
+                metadata.Add("PlaceholderLockWaitTimedOut", Interlocked.Exchange(ref this.placeholderWaitTimedOut, 0));
+                metadata.Add("PlaceholderLockWaitQueueFull", Interlocked.Exchange(ref this.placeholderWaitQueueFull, 0));
+                metadata.Add("PlaceholderLockWaitSucceeded", Interlocked.Exchange(ref this.placeholderWaitSucceeded, 0));
+            }
+        }
+
+        internal Func<uint, NamedPipeMessages.LockData, long?, bool?> IsRequestDescendant { private get; set; }
+
+        internal static int ReadPlaceholderLockWaitMs(ITracer tracer, string repoPath)
+        {
+            return ReadPlaceholderLockWaitMs(tracer, () =>
+            {
+                using (LibGit2Repo repo = new LibGit2Repo(tracer, repoPath))
+                {
+                    string value = repo.GetConfigString(GVFSConstants.GitConfig.PlaceholderLockWaitMs);
+                    // String lookup cannot distinguish an unset key from a valueless key.
+                    return value ?? (repo.GetConfigBool(GVFSConstants.GitConfig.PlaceholderLockWaitMs).HasValue ? string.Empty : null);
+                }
+            });
+        }
+
+        internal static int ReadPlaceholderLockWaitMs(ITracer tracer, Func<string> readConfig)
+        {
+            string rawValue;
+            try
+            {
+                rawValue = readConfig();
+            }
+            catch (Exception e) when (e is InvalidDataException || e is LibGit2Exception)
+            {
+                tracer.RelatedWarning(10464,
+                    new EventMetadata
+                    {
+                        { "Area", ClassName },
+                        { "ConfigName", GVFSConstants.GitConfig.PlaceholderLockWaitMs },
+                        { "Exception", e.ToString() },
+                    },
+                    "Cannot read the placeholder lock wait config. Placeholder lock waits remain disabled.");
+                return GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault;
+            }
+
+            if (rawValue == null)
+            {
+                return GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault;
+            }
+
+            if (int.TryParse(rawValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) &&
+                value >= 0 && value <= GVFSConstants.GitConfig.PlaceholderLockWaitMsMaximum)
+            {
+                return value;
+            }
+
+            tracer.RelatedWarning(10465,
+                new EventMetadata
+                {
+                    { "Area", ClassName },
+                    { "ConfigName", GVFSConstants.GitConfig.PlaceholderLockWaitMs },
+                },
+                "Invalid placeholder lock wait config. Use an integer from 0 to 60000 milliseconds. Placeholder lock waits remain disabled.");
+            return GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault;
         }
 
         /// <summary>
@@ -153,7 +234,7 @@ namespace GVFS.Platform.Windows
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("Area", ClassName);
                         metadata.Add("configValue", rawValue);
-                        context.Tracer.RelatedWarning(metadata, nameof(ReadMaxActiveEnumerationsFromConfig) + ": could not parse " + GVFSConstants.GitConfig.MaxActiveEnumerationsConfig + " as a positive int, leaving enumeration eviction disabled");
+                        context.Tracer.RelatedWarning(10466, metadata, nameof(ReadMaxActiveEnumerationsFromConfig) + ": could not parse " + GVFSConstants.GitConfig.MaxActiveEnumerationsConfig + " as a positive int, leaving enumeration eviction disabled");
                     }
                 }
             }
@@ -164,7 +245,7 @@ namespace GVFS.Platform.Windows
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("Area", ClassName);
                     metadata.Add("Exception", e.ToString());
-                    context.Tracer.RelatedWarning(metadata, nameof(ReadMaxActiveEnumerationsFromConfig) + ": exception reading git config, leaving enumeration eviction disabled");
+                    context.Tracer.RelatedWarning(10467, metadata, nameof(ReadMaxActiveEnumerationsFromConfig) + ": exception reading git config, leaving enumeration eviction disabled");
                 }
             }
 
@@ -238,7 +319,7 @@ namespace GVFS.Platform.Windows
                 metadata.Add(
                     TracingConstants.MessageKey.WarningMessage,
                     nameof(this.EvictStaleEnumerations) + ": evicted stale directory enumerations that ProjFS never ended, to bound memory usage");
-                this.Context.Tracer.RelatedEvent(EventLevel.Warning, nameof(this.EvictStaleEnumerations), metadata, Keywords.Telemetry);
+                this.Context.Tracer.RelatedEvent(10468, EventLevel.Warning, nameof(this.EvictStaleEnumerations), metadata, Keywords.Telemetry);
             }
         }
 
@@ -315,6 +396,18 @@ namespace GVFS.Platform.Windows
         public override void Stop()
         {
             this.virtualizationInstance.StopVirtualizing();
+        }
+
+        public override void PrepareToStop()
+        {
+            this.placeholderWaitQueue?.Stop();
+            base.PrepareToStop();
+        }
+
+        public override void Dispose()
+        {
+            this.placeholderWaitQueue?.Dispose();
+            base.Dispose();
         }
 
         public override FileSystemResult ClearNegativePathCache(out uint totalEntryCount)
@@ -440,7 +533,7 @@ namespace GVFS.Platform.Windows
                     ActiveEnumeration activeEnumeration = new ActiveEnumeration(projectedItems);
                     if (!this.activeEnumerations.TryAdd(enumerationId, activeEnumeration))
                     {
-                        this.Context.Tracer.RelatedError(
+                        this.Context.Tracer.RelatedError(10469,
                             this.CreateEventMetadata(enumerationId, virtualPath),
                             nameof(this.StartDirectoryEnumerationCallback) + ": Failed to add enumeration ID to active collection");
 
@@ -455,7 +548,7 @@ namespace GVFS.Platform.Windows
                 {
                     EventMetadata metadata = this.CreateEventMetadata(enumerationId, virtualPath);
                     metadata.Add("commandId", commandId);
-                    this.Context.Tracer.RelatedWarning(metadata, nameof(this.StartDirectoryEnumerationCallback) + ": Failed to register command");
+                    this.Context.Tracer.RelatedWarning(10470, metadata, nameof(this.StartDirectoryEnumerationCallback) + ": Failed to register command");
                 }
 
                 FileOrNetworkRequest startDirectoryEnumerationHandler = new FileOrNetworkRequest(
@@ -473,7 +566,7 @@ namespace GVFS.Platform.Windows
                     EventMetadata metadata = this.CreateEventMetadata(virtualPath, e);
                     metadata.Add("commandId", commandId);
                     metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.StartDirectoryEnumerationCallback) + ": Failed to schedule async handler");
-                    this.Context.Tracer.RelatedEvent(EventLevel.Warning, nameof(this.StartDirectoryEnumerationCallback) + "_FailedToScheduleAsyncHandler", metadata);
+                    this.Context.Tracer.RelatedEvent(10471, EventLevel.Warning, nameof(this.StartDirectoryEnumerationCallback) + "_FailedToScheduleAsyncHandler", metadata);
 
                     cancellationSource.Dispose();
 
@@ -519,7 +612,7 @@ namespace GVFS.Platform.Windows
                         metadata.Add("filterFileName", filterFileName);
                         metadata.Add("restartScan", restartScan);
                         metadata.Add(nameof(EnumerationFailureReason), enumerationFailureReason.ToString());
-                        this.Context.Tracer.RelatedError(metadata, nameof(this.GetDirectoryEnumerationCallback) + ": Failed to find active enumeration ID");
+                        this.Context.Tracer.RelatedError(10472, metadata, nameof(this.GetDirectoryEnumerationCallback) + ": Failed to find active enumeration ID");
                     }
 
                     return HResult.InternalError;
@@ -573,7 +666,7 @@ namespace GVFS.Platform.Windows
             }
             catch (Win32Exception e)
             {
-                this.Context.Tracer.RelatedWarning(
+                this.Context.Tracer.RelatedWarning(10473,
                     this.CreateEventMetadata(enumerationId, relativePath: null, exception: e),
                     nameof(this.GetDirectoryEnumerationCallback) + " caught Win32Exception");
 
@@ -616,7 +709,7 @@ namespace GVFS.Platform.Windows
                         this.enumerationFailureTracker.UndoEnded(enumerationId);
                     }
 
-                    this.Context.Tracer.RelatedWarning(
+                    this.Context.Tracer.RelatedWarning(10474,
                         this.CreateEventMetadata(enumerationId),
                         nameof(this.EndDirectoryEnumerationCallback) + ": Failed to remove enumeration ID from active collection",
                         Keywords.Telemetry);
@@ -647,6 +740,11 @@ namespace GVFS.Platform.Windows
                     return HResult.AccessDenied;
                 }
 
+                if (this.placeholderLockWaitMs > 0)
+                {
+                    return this.DeferPlaceholderCreation(commandId, virtualPath, triggeringProcessId, triggeringProcessImageFileName);
+                }
+
                 bool isFolder;
                 string fileName;
                 if (!this.FileSystemCallbacks.GitIndexProjection.IsPathProjected(virtualPath, out fileName, out isFolder))
@@ -663,7 +761,7 @@ namespace GVFS.Platform.Windows
                     metadata.Add("triggeringProcessId", triggeringProcessId);
                     metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
                     metadata.Add(TracingConstants.MessageKey.VerboseMessage, $"{nameof(this.GetPlaceholderInfoCallback)}: Not allowed to create placeholder");
-                    this.Context.Tracer.RelatedEvent(EventLevel.Verbose, nameof(this.GetPlaceholderInfoCallback), metadata);
+                    this.Context.Tracer.RelatedEvent(10475, EventLevel.Verbose, nameof(this.GetPlaceholderInfoCallback), metadata);
 
                     this.FileSystemCallbacks.OnPlaceholderCreateBlockedForGit();
 
@@ -679,7 +777,7 @@ namespace GVFS.Platform.Windows
                     metadata.Add("commandId", commandId);
                     metadata.Add("triggeringProcessId", triggeringProcessId);
                     metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
-                    this.Context.Tracer.RelatedWarning(metadata, nameof(this.GetPlaceholderInfoCallback) + ": Failed to register command");
+                    this.Context.Tracer.RelatedWarning(10476, metadata, nameof(this.GetPlaceholderInfoCallback) + ": Failed to register command");
                 }
 
                 FileOrNetworkRequest getPlaceholderInformationHandler = new FileOrNetworkRequest(
@@ -700,7 +798,7 @@ namespace GVFS.Platform.Windows
                     metadata.Add("triggeringProcessId", triggeringProcessId);
                     metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
                     metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.GetPlaceholderInfoCallback) + ": Failed to schedule async handler");
-                    this.Context.Tracer.RelatedEvent(EventLevel.Warning, nameof(this.GetPlaceholderInfoCallback) + "_FailedToScheduleAsyncHandler", metadata);
+                    this.Context.Tracer.RelatedEvent(10477, EventLevel.Warning, nameof(this.GetPlaceholderInfoCallback) + "_FailedToScheduleAsyncHandler", metadata);
 
                     cancellationSource.Dispose();
 
@@ -739,13 +837,13 @@ namespace GVFS.Platform.Windows
 
                 if (contentId == null)
                 {
-                    this.Context.Tracer.RelatedError($"{nameof(this.GetFileDataCallback)} called with null contentId, path: " + virtualPath);
+                    this.Context.Tracer.RelatedError(10478, $"{nameof(this.GetFileDataCallback)} called with null contentId, path: " + virtualPath);
                     return HResult.InternalError;
                 }
 
                 if (providerId == null)
                 {
-                    this.Context.Tracer.RelatedError($"{nameof(this.GetFileDataCallback)} called with null epochId, path: " + virtualPath);
+                    this.Context.Tracer.RelatedError(10479, $"{nameof(this.GetFileDataCallback)} called with null epochId, path: " + virtualPath);
                     return HResult.InternalError;
                 }
 
@@ -765,13 +863,13 @@ namespace GVFS.Platform.Windows
 
                 if (byteOffset != 0)
                 {
-                    this.Context.Tracer.RelatedError(metadata, "Invalid Parameter: byteOffset must be 0");
+                    this.Context.Tracer.RelatedError(10480, metadata, "Invalid Parameter: byteOffset must be 0");
                     return HResult.InternalError;
                 }
 
                 if (placeholderVersion != FileSystemVirtualizer.PlaceholderVersion)
                 {
-                    this.Context.Tracer.RelatedError(metadata, nameof(this.GetFileDataCallback) + ": Unexpected placeholder version");
+                    this.Context.Tracer.RelatedError(10481, metadata, nameof(this.GetFileDataCallback) + ": Unexpected placeholder version");
                     return HResult.InternalError;
                 }
 
@@ -779,7 +877,7 @@ namespace GVFS.Platform.Windows
                 if (!this.TryRegisterCommand(commandId, out cancellationSource))
                 {
                     metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.GetFileDataCallback) + ": Failed to register command");
-                    this.Context.Tracer.RelatedEvent(EventLevel.Warning, nameof(this.GetFileDataCallback) + "_FailedToRegisterCommand", metadata);
+                    this.Context.Tracer.RelatedEvent(10482, EventLevel.Warning, nameof(this.GetFileDataCallback) + "_FailedToRegisterCommand", metadata);
                 }
 
                 FileOrNetworkRequest getFileStreamHandler = new FileOrNetworkRequest(
@@ -801,7 +899,7 @@ namespace GVFS.Platform.Windows
                 {
                     metadata.Add("Exception", e?.ToString());
                     metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.GetFileDataCallback) + ": Failed to schedule async handler");
-                    this.Context.Tracer.RelatedEvent(EventLevel.Warning, nameof(this.GetFileDataCallback) + "_FailedToScheduleAsyncHandler", metadata);
+                    this.Context.Tracer.RelatedEvent(10483, EventLevel.Warning, nameof(this.GetFileDataCallback) + "_FailedToScheduleAsyncHandler", metadata);
 
                     cancellationSource.Dispose();
 
@@ -828,6 +926,12 @@ namespace GVFS.Platform.Windows
         {
             error = string.Empty;
 
+            if (this.placeholderLockWaitMs > 0)
+            {
+                this.IsRequestDescendant ??= new PlaceholderRequestProcessTree(this.Context.Tracer).IsDescendant;
+                this.placeholderWaitQueue = new PlaceholderCreationWaitQueue(this);
+            }
+
             this.InitializeEnumerationPatternMatcher();
 
             this.virtualizationInstance.OnNotifyFileOverwritten = this.NotifyFileOverwrittenHandler;
@@ -849,8 +953,14 @@ namespace GVFS.Platform.Windows
 
             if (result != HResult.Ok)
             {
-                this.Context.Tracer.RelatedError($"{nameof(this.virtualizationInstance.StartVirtualizing)} failed: " + result.ToString("X") + "(" + result.ToString("G") + ")");
+                this.Context.Tracer.RelatedError(10484, $"{nameof(this.virtualizationInstance.StartVirtualizing)} failed: " + result.ToString("X") + "(" + result.ToString("G") + ")");
                 error = "Failed to start virtualization instance (" + result.ToString() + ")";
+
+                if ((int)result == HResultExtensions.CantAttachToDevVolume)
+                {
+                    error += ". " + BuildProjFsAttachRemedy(this.Context.Enlistment.WorkingDirectoryRoot);
+                }
+
                 return false;
             }
 
@@ -860,6 +970,47 @@ namespace GVFS.Platform.Windows
         protected override void OnPossibleTombstoneFolderCreated(string relativePath)
         {
             this.FileSystemCallbacks.OnPossibleTombstoneFolderCreated(relativePath);
+        }
+
+        /// <summary>
+        /// Builds the user-facing remedy for ERROR_CANT_ATTACH_TO_DEV_VOLUME, which a Dev
+        /// Drive returns when PrjFlt is not on its allowed-filter list.
+        /// </summary>
+        /// <remarks>
+        /// "fsutil devdrv setFiltersAllowed" REPLACES the allowed list, and without
+        /// /volume it replaces the list for every developer volume on the machine. So the
+        /// message must tell the user to read the current list first and include it, or
+        /// following this advice would drop filters the machine already requires (an
+        /// anti-malware filter, for example).
+        /// </remarks>
+        internal static string BuildProjFsAttachRemedy(string enlistmentRoot)
+        {
+            string volume;
+            try
+            {
+                volume = Path.GetPathRoot(enlistmentRoot)?.TrimEnd(Path.DirectorySeparatorChar);
+            }
+            catch (ArgumentException)
+            {
+                volume = null;
+            }
+
+            if (string.IsNullOrEmpty(volume))
+            {
+                volume = "<volume>";
+            }
+
+            return "The ProjFS filter (PrjFlt) cannot attach to this volume. "
+                + $"If {volume} is a Dev Drive, PrjFlt must be on its allowed-filter list. "
+                + "From an elevated command prompt, list the filters that are already allowed:"
+                + Environment.NewLine
+                + $"    fsutil devdrv query {volume}"
+                + Environment.NewLine
+                + "then set the list again with PrjFlt added to it:"
+                + Environment.NewLine
+                + $"    fsutil devdrv setFiltersAllowed /f /volume {volume} \"<filters listed above>,PrjFlt\""
+                + Environment.NewLine
+                + "setFiltersAllowed replaces the list, so keep the existing entries";
         }
 
         private static void StreamCopyBlockTo(Stream input, Stream destination, long numBytes, byte[] buffer)
@@ -904,7 +1055,7 @@ namespace GVFS.Platform.Windows
                 ActiveEnumeration.SetWildcardPatternMatcher(InternalFileNameMatchesFilter);
             }
 
-            this.Context.Tracer.RelatedEvent(
+            this.Context.Tracer.RelatedEvent(10485,
                 EventLevel.Informational,
                 nameof(this.InitializeEnumerationPatternMatcher),
                 new EventMetadata() { { nameof(projFSPatternMatchingWorks), projFSPatternMatchingWorks } },
@@ -1014,7 +1165,7 @@ namespace GVFS.Platform.Windows
             metadata.Add(
                 TracingConstants.MessageKey.ErrorMessage,
                 operationName + ": native ProjFS call threw under suspected memory pressure");
-            this.Context.Tracer.RelatedError(metadata, operationName + "_NativeFailure", Keywords.Telemetry);
+            this.Context.Tracer.RelatedError(10486, metadata, operationName + "_NativeFailure", Keywords.Telemetry);
         }
 
         private void StartDirectoryEnumerationAsyncHandler(
@@ -1036,7 +1187,7 @@ namespace GVFS.Platform.Windows
 
                 if (!this.activeEnumerations.TryAdd(enumerationId, activeEnumeration))
                 {
-                    this.Context.Tracer.RelatedError(
+                    this.Context.Tracer.RelatedError(10487,
                         this.CreateEventMetadata(enumerationId, virtualPath),
                         nameof(this.StartDirectoryEnumerationAsyncHandler) + ": Failed to add enumeration ID to active collection");
 
@@ -1051,7 +1202,7 @@ namespace GVFS.Platform.Windows
             {
                 EventMetadata metadata = this.CreateEventMetadata(virtualPath);
                 metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.StartDirectoryEnumerationAsyncHandler) + ": Operation cancelled");
-                this.Context.Tracer.RelatedEvent(
+                this.Context.Tracer.RelatedEvent(10488,
                     EventLevel.Informational,
                     nameof(this.StartDirectoryEnumerationAsyncHandler) + "_Cancelled",
                     metadata);
@@ -1065,7 +1216,8 @@ namespace GVFS.Platform.Windows
                 EventMetadata metadata = this.CreateEventMetadata(enumerationId, virtualPath, e);
                 metadata.Add("commandId", commandId);
                 metadata.Add(nameof(result), result.ToString("X") + "(" + result.ToString("G") + ")");
-                this.Context.Tracer.RelatedError(metadata, nameof(this.StartDirectoryEnumerationAsyncHandler) + ": caught SizesUnavailableException");
+                metadata.SetTelemetryAggregation(nameof(this.StartDirectoryEnumerationAsyncHandler), TelemetryFailureCategory.SizesUnavailable, "Failed");
+                this.Context.Tracer.RelatedError(10489, metadata, nameof(this.StartDirectoryEnumerationAsyncHandler) + ": caught SizesUnavailableException");
             }
             catch (Exception e)
             {
@@ -1091,7 +1243,7 @@ namespace GVFS.Platform.Windows
                 ActiveEnumeration activeEnumeration;
                 bool activeEnumerationsUpdated = this.activeEnumerations.TryRemove(enumerationId, out activeEnumeration);
                 metadata.Add("activeEnumerationsUpdated", activeEnumerationsUpdated);
-                this.Context.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.StartDirectoryEnumerationAsyncHandler)}_CommandNotCompleted", metadata);
+                this.Context.Tracer.RelatedEvent(10490, EventLevel.Informational, $"{nameof(this.StartDirectoryEnumerationAsyncHandler)}_CommandNotCompleted", metadata);
             }
         }
 
@@ -1124,23 +1276,25 @@ namespace GVFS.Platform.Windows
             return HResult.Ok;
         }
 
-        private void GetPlaceholderInformationAsyncHandler(
+        private bool GetPlaceholderInformationAsyncHandler(
             CancellationToken cancellationToken,
             BlobSizes.BlobSizesConnection blobSizesConnection,
             int commandId,
             string virtualPath,
             uint triggeringProcessId,
-            string triggeringProcessImageFileName)
+            string triggeringProcessImageFileName,
+            PlaceholderCreationWaitQueue.Request deferredRequest = null)
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                return;
+                return true;
             }
 
             HResult result = HResult.Ok;
 
             try
             {
+                long generation = deferredRequest == null ? 0 : this.FileSystemCallbacks.GitIndexProjection.ProjectionGeneration;
                 ProjectedFileInfo fileInfo;
                 string parentFolderPath;
                 try
@@ -1148,19 +1302,43 @@ namespace GVFS.Platform.Windows
                     fileInfo = this.FileSystemCallbacks.GitIndexProjection.GetProjectedFileInfo(cancellationToken, blobSizesConnection, virtualPath, out parentFolderPath);
                     if (fileInfo == null)
                     {
+                        if (deferredRequest != null && cancellationToken.IsCancellationRequested)
+                        {
+                            return true;
+                        }
+
+                        if (deferredRequest != null &&
+                            (!this.FileSystemCallbacks.GitIndexProjection.IsProjectionParseComplete() ||
+                             generation != this.FileSystemCallbacks.GitIndexProjection.ProjectionGeneration))
+                        {
+                            deferredRequest.BlockingReason = "ProjectionChangedOrUnavailable";
+                            return false;
+                        }
+
+                        if (deferredRequest != null)
+                        {
+                            deferredRequest.Result = HResult.FileNotFound;
+                        }
+
                         this.TryCompleteCommand(commandId, HResult.FileNotFound);
-                        return;
+                        return true;
                     }
                 }
                 catch (OperationCanceledException)
                 {
                     EventMetadata metadata = this.CreateEventMetadata(virtualPath);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, nameof(this.GetPlaceholderInformationAsyncHandler) + ": Operation cancelled");
-                    this.Context.Tracer.RelatedEvent(
+                    this.Context.Tracer.RelatedEvent(10491,
                         EventLevel.Informational,
                         $"{nameof(this.GetPlaceholderInformationAsyncHandler)}_{nameof(this.FileSystemCallbacks.GitIndexProjection.GetProjectedFileInfo)}_Cancelled",
                         metadata);
-                    return;
+                    if (deferredRequest != null && !cancellationToken.IsCancellationRequested)
+                    {
+                        deferredRequest.Result = (HResult)HResultExtensions.HResultFromNtStatus.FileNotAvailable;
+                        this.TryCompleteCommand(commandId, deferredRequest.Result.Value);
+                    }
+
+                    return true;
                 }
 
                 // The file name case in the virtualPath parameter might be different than the file name case in the repo.
@@ -1168,41 +1346,61 @@ namespace GVFS.Platform.Windows
                 // with proper case.
                 string gitCaseVirtualPath = Path.Combine(parentFolderPath, fileInfo.Name);
 
-                string sha;
-                FileSystemResult fileSystemResult;
-                if (fileInfo.IsFolder)
+                string sha = fileInfo.IsFolder ? string.Empty : fileInfo.Sha.ToString();
+                Action create = () =>
                 {
-                    sha = string.Empty;
-                    fileSystemResult = this.WritePlaceholderDirectory(gitCaseVirtualPath);
-                }
-                else
-                {
-                    sha = fileInfo.Sha.ToString();
-                    fileSystemResult = this.WritePlaceholderFile(gitCaseVirtualPath, fileInfo.Size, sha);
-                }
+                    if (deferredRequest != null && cancellationToken.IsCancellationRequested)
+                    {
+                        return;
+                    }
 
-                result = (HResult)fileSystemResult.RawResult;
-                if (result != HResult.Ok)
-                {
-                    EventMetadata metadata = this.CreateEventMetadata(virtualPath);
-                    metadata.Add("gitCaseVirtualPath", gitCaseVirtualPath);
-                    metadata.Add("triggeringProcessId", triggeringProcessId);
-                    metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
-                    metadata.Add("FileName", fileInfo.Name);
-                    metadata.Add("IsFolder", fileInfo.IsFolder);
-                    metadata.Add(nameof(sha), sha);
-                    metadata.Add(nameof(result), result.ToString("X") + "(" + result.ToString("G") + ")");
-                    this.Context.Tracer.RelatedError(metadata, $"{nameof(this.GetPlaceholderInformationAsyncHandler)}: {nameof(this.virtualizationInstance.WritePlaceholderInfo)} failed");
-                }
-                else
-                {
-                    if (fileInfo.IsFolder)
+                    FileSystemResult fileSystemResult = fileInfo.IsFolder
+                        ? this.WritePlaceholderDirectory(gitCaseVirtualPath)
+                        : this.WritePlaceholderFile(gitCaseVirtualPath, fileInfo.Size, sha);
+                    result = (HResult)fileSystemResult.RawResult;
+                    if (result != HResult.Ok)
+                    {
+                        EventMetadata metadata = this.CreateEventMetadata(virtualPath);
+                        metadata.Add("gitCaseVirtualPath", gitCaseVirtualPath);
+                        metadata.Add("triggeringProcessId", triggeringProcessId);
+                        metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
+                        metadata.Add("FileName", fileInfo.Name);
+                        metadata.Add("IsFolder", fileInfo.IsFolder);
+                        metadata.Add(nameof(sha), sha);
+                        metadata.Add(nameof(result), result.ToString("X") + "(" + result.ToString("G") + ")");
+                        this.Context.Tracer.RelatedError(10492, metadata, $"{nameof(this.GetPlaceholderInformationAsyncHandler)}: {nameof(this.virtualizationInstance.WritePlaceholderInfo)} failed");
+                    }
+                    else if (fileInfo.IsFolder)
                     {
                         this.FileSystemCallbacks.OnPlaceholderFolderCreated(gitCaseVirtualPath, triggeringProcessImageFileName);
                     }
                     else
                     {
                         this.FileSystemCallbacks.OnPlaceholderFileCreated(gitCaseVirtualPath, sha, triggeringProcessImageFileName);
+                    }
+                };
+
+                if (deferredRequest == null)
+                {
+                    create();
+                }
+                else
+                {
+                    if (!this.Context.Repository.GVFSLock.TryAcquirePlaceholderCreation(
+                        CanCreatePlaceholderForCommand, out IDisposable lease, out string blockingCommand))
+                    {
+                        deferredRequest.BlockingReason = "GitCommand";
+                        deferredRequest.BlockingCommand = blockingCommand;
+                        return false;
+                    }
+
+                    using (lease)
+                    {
+                        if (!this.FileSystemCallbacks.GitIndexProjection.TryCreatePlaceholder(generation, create))
+                        {
+                            deferredRequest.BlockingReason = "ProjectionChangedOrUnavailable";
+                            return false;
+                        }
                     }
                 }
             }
@@ -1215,7 +1413,8 @@ namespace GVFS.Platform.Windows
                 metadata.Add("triggeringProcessId", triggeringProcessId);
                 metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
                 metadata.Add(nameof(result), result.ToString("X") + "(" + result.ToString("G") + ")");
-                this.Context.Tracer.RelatedError(metadata, nameof(this.GetPlaceholderInformationAsyncHandler) + ": caught SizesUnavailableException");
+                metadata.SetTelemetryAggregation(nameof(this.GetPlaceholderInformationAsyncHandler), TelemetryFailureCategory.SizesUnavailable, "Failed");
+                this.Context.Tracer.RelatedError(10493, metadata, nameof(this.GetPlaceholderInformationAsyncHandler) + ": caught SizesUnavailableException");
             }
             catch (Win32Exception e)
             {
@@ -1227,7 +1426,7 @@ namespace GVFS.Platform.Windows
                 metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
                 metadata.Add(nameof(result), result.ToString("X") + "(" + result.ToString("G") + ")");
                 metadata.Add("NativeErrorCode", e.NativeErrorCode.ToString("X") + "(" + e.NativeErrorCode.ToString("G") + ")");
-                this.Context.Tracer.RelatedWarning(metadata, nameof(this.GetPlaceholderInformationAsyncHandler) + ": caught Win32Exception");
+                this.Context.Tracer.RelatedWarning(10494, metadata, nameof(this.GetPlaceholderInformationAsyncHandler) + ": caught Win32Exception");
             }
             catch (Exception e)
             {
@@ -1238,7 +1437,18 @@ namespace GVFS.Platform.Windows
                 this.LogUnhandledExceptionAndExit(nameof(this.GetPlaceholderInformationAsyncHandler), metadata);
             }
 
+            if (deferredRequest != null)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return true;
+                }
+
+                deferredRequest.Result = result;
+            }
+
             this.TryCompleteCommand(commandId, result);
+            return true;
         }
 
         private void GetFileStreamHandlerAsyncHandler(
@@ -1267,7 +1477,7 @@ namespace GVFS.Platform.Windows
                         {
                             requestMetadata.Add("blobLength", blobLength);
                             requestMetadata.Add(nameof(GVFSGitObjects.BlobHydrationFailureCategory), GVFSGitObjects.BlobHydrationFailureCategory.SizeMismatch.ToString());
-                            this.Context.Tracer.RelatedError(requestMetadata, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: Actual file length (blobLength) does not match requested length");
+                            this.Context.Tracer.RelatedError(10495, requestMetadata, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: Actual file length (blobLength) does not match requested length");
 
                             throw new GetFileStreamException(HResult.InternalError);
                         }
@@ -1292,7 +1502,7 @@ namespace GVFS.Platform.Windows
                                 {
                                     requestMetadata.Add("Exception", e.ToString());
                                     requestMetadata.Add(nameof(GVFSGitObjects.BlobHydrationFailureCategory), GVFSGitObjects.BlobHydrationFailureCategory.LocalIO.ToString());
-                                    this.Context.Tracer.RelatedError(requestMetadata, "IOException while copying to unmanaged buffer.");
+                                    this.Context.Tracer.RelatedError(10496, requestMetadata, "IOException while copying to unmanaged buffer.");
 
                                     throw new GetFileStreamException("IOException while copying to unmanaged buffer: " + e.Message, (HResult)HResultExtensions.HResultFromNtStatus.FileNotAvailable);
                                 }
@@ -1314,7 +1524,7 @@ namespace GVFS.Platform.Windows
                                         default:
                                             {
                                                 requestMetadata.Add(nameof(GVFSGitObjects.BlobHydrationFailureCategory), GVFSGitObjects.BlobHydrationFailureCategory.ProjFSWriteFailed.ToString());
-                                                this.Context.Tracer.RelatedError(requestMetadata, $"{nameof(this.virtualizationInstance.WriteFileData)} failed, error: " + writeResult.ToString("X") + "(" + writeResult.ToString("G") + ")");
+                                                this.Context.Tracer.RelatedError(10497, requestMetadata, $"{nameof(this.virtualizationInstance.WriteFileData)} failed, error: " + writeResult.ToString("X") + "(" + writeResult.ToString("G") + ")");
                                             }
 
                                             break;
@@ -1325,10 +1535,16 @@ namespace GVFS.Platform.Windows
                             }
                         }
                     },
-                    out GVFSGitObjects.BlobHydrationFailureCategory failureCategory))
+                    out GVFSGitObjects.BlobHydrationFailureCategory failureCategory,
+                    failureMetadata: requestMetadata))
                 {
                     requestMetadata.Add(nameof(GVFSGitObjects.BlobHydrationFailureCategory), failureCategory.ToString());
-                    this.Context.Tracer.RelatedError(requestMetadata, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: TryCopyBlobContentStream failed");
+                    if (requestMetadata.TelemetryAggregation != null)
+                    {
+                        requestMetadata.SetTelemetryAggregation(nameof(this.GetFileStreamHandlerAsyncHandler), requestMetadata.TelemetryAggregation.FailureCategory, "Failed");
+                    }
+
+                    this.Context.Tracer.RelatedError(10498, requestMetadata, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: TryCopyBlobContentStream failed");
 
                     this.TryCompleteCommand(commandId, (HResult)HResultExtensions.HResultFromNtStatus.FileNotAvailable);
                     return;
@@ -1337,7 +1553,7 @@ namespace GVFS.Platform.Windows
             catch (OperationCanceledException)
             {
                 requestMetadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: Operation cancelled");
-                this.Context.Tracer.RelatedEvent(
+                this.Context.Tracer.RelatedEvent(10499,
                     EventLevel.Informational,
                     nameof(this.GetFileStreamHandlerAsyncHandler) + "_OperationCancelled",
                     requestMetadata);
@@ -1347,7 +1563,7 @@ namespace GVFS.Platform.Windows
             catch (GetFileStreamException e)
             {
                 requestMetadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: GetFileStreamException HResult 0x{e.HResult:X8}");
-                this.Context.Tracer.RelatedWarning(requestMetadata, nameof(this.GetFileStreamHandlerAsyncHandler) + "_GetFileStreamException");
+                this.Context.Tracer.RelatedWarning(10500, requestMetadata, nameof(this.GetFileStreamHandlerAsyncHandler) + "_GetFileStreamException");
 
                 this.TryCompleteCommand(commandId, (HResult)e.HResult);
                 return;
@@ -1356,7 +1572,7 @@ namespace GVFS.Platform.Windows
             {
                 requestMetadata.Add("Exception", e.ToString());
                 requestMetadata.Add(nameof(GVFSGitObjects.BlobHydrationFailureCategory), GVFSGitObjects.BlobHydrationFailureCategory.Unexpected.ToString());
-                this.Context.Tracer.RelatedError(requestMetadata, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: TryCopyBlobContentStream failed");
+                this.Context.Tracer.RelatedError(10501, requestMetadata, $"{nameof(this.GetFileStreamHandlerAsyncHandler)}: TryCopyBlobContentStream failed");
 
                 this.TryCompleteCommand(commandId, (HResult)HResultExtensions.HResultFromNtStatus.FileNotAvailable);
                 return;
@@ -1455,7 +1671,7 @@ namespace GVFS.Platform.Windows
                 metadata.Add("triggeringProcessId", triggeringProcessId);
                 metadata.Add("triggeringProcessImageFileName", triggeringProcessImageFileName);
                 metadata.Add("HResult", hr.ToString());
-                this.Context.Tracer.RelatedError(metadata, nameof(this.MarkDirectoryAsPlaceholder) + " error");
+                this.Context.Tracer.RelatedError(10502, metadata, nameof(this.MarkDirectoryAsPlaceholder) + " error");
             }
         }
 
@@ -1496,7 +1712,7 @@ namespace GVFS.Platform.Windows
                     {
                         EventMetadata metadata = this.CreateEventMetadata(relativePath);
                         metadata.Add(TracingConstants.MessageKey.WarningMessage, "Blocked index rename outside the lock");
-                        this.Context.Tracer.RelatedEvent(EventLevel.Warning, $"{nameof(this.NotifyPreRenameHandler)}_BlockedIndexRename", metadata);
+                        this.Context.Tracer.RelatedEvent(10503, EventLevel.Warning, $"{nameof(this.NotifyPreRenameHandler)}_BlockedIndexRename", metadata);
 
                         return false;
                     }
@@ -1617,7 +1833,7 @@ namespace GVFS.Platform.Windows
                             {
                                 EventMetadata metadata = this.CreateEventMetadata(relativePath: null, exception: innerException);
                                 metadata.Add("commandId", commandId);
-                                this.Context.Tracer.RelatedError(metadata, $"{nameof(this.CancelCommandHandler)}: AggregateException while requesting cancellation");
+                                this.Context.Tracer.RelatedError(10504, metadata, $"{nameof(this.CancelCommandHandler)}: AggregateException while requesting cancellation");
                             }
                         }
                     }
