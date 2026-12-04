@@ -37,7 +37,7 @@ namespace GVFS.Common.Git
         internal GitConfigOptionsProvider(ITracer tracer, Enlistment enlistment, TimeSpan refreshInterval)
             : this(
                   tracer,
-                  new GitConfigOptionsRegistration[] { RetryConfig.CreateOptionsRegistration(tracer) },
+                  CreateRegistrations(tracer),
                   reportFailure => CreateGitReader(tracer, enlistment, reportFailure),
                   refreshInterval,
                   TimeSpan.FromSeconds(5),
@@ -164,6 +164,18 @@ namespace GVFS.Common.Git
         internal string? LastFailure => Volatile.Read(ref this._lastFailure);
 
         public IOptionsMonitor<RetryConfig> GetRetryOptions() => this.GetOptions<RetryConfig>();
+
+        public IOptionsMonitor<GitStatusCacheConfig> GetStatusCacheOptions() => this.GetOptions<GitStatusCacheConfig>();
+
+        public IOptionsMonitor<ActiveEnumerationConfig> GetActiveEnumerationOptions() => this.GetOptions<ActiveEnumerationConfig>();
+
+        internal static GitConfigOptionsRegistration[] CreateRegistrations(ITracer tracer) =>
+            new GitConfigOptionsRegistration[]
+            {
+                RetryConfig.CreateOptionsRegistration(tracer),
+                GitStatusCacheConfig.CreateOptionsRegistration(tracer),
+                ActiveEnumerationConfig.CreateOptionsRegistration(),
+            };
 
         internal IOptionsMonitor<TOptions> GetOptions<
             [System.Diagnostics.CodeAnalysis.DynamicallyAccessedMembers(

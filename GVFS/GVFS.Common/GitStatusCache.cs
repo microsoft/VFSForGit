@@ -1,6 +1,7 @@
 ﻿using GVFS.Common.Git;
 using GVFS.Common.NamedPipes;
 using GVFS.Common.Tracing;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -23,6 +24,7 @@ namespace GVFS.Common
         private const int DelayBeforeRunningLoopAgainMs = 1000;
 
         private readonly TimeSpan backoffTime;
+        private readonly IOptionsMonitor<GitStatusCacheConfig> options;
 
         // arbitrary value used when deciding whether to print
         // a message about a delayed status scan.
@@ -66,11 +68,6 @@ namespace GVFS.Common
 
         internal static bool? TEST_EnableHydrationSummaryOverride = null;
 
-        public GitStatusCache(GVFSContext context, GitStatusCacheConfig config)
-            : this(context, config.BackoffTime)
-        {
-        }
-
         public GitStatusCache(GVFSContext context, TimeSpan backoffTime)
         {
             this.context = context;
@@ -80,6 +77,13 @@ namespace GVFS.Common
             this.shutdownTokenSource = new CancellationTokenSource();
 
             this.wakeUpThread = new AutoResetEvent(false);
+        }
+
+        public GitStatusCache(GVFSContext context, IOptionsMonitor<GitStatusCacheConfig> options)
+            : this(context, TimeSpan.Zero)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            this.options = options;
         }
 
         /// <summary>
@@ -370,13 +374,15 @@ namespace GVFS.Common
             }
         }
 
-        private void RebuildStatusCacheIfNeeded(bool ignoreBackoff)
+        internal void RebuildStatusCacheIfNeeded(bool ignoreBackoff)
         {
             bool needToRebuild = false;
             DateTime startTime;
+            TimeSpan backoffTime;
 
             lock (this.cacheFileLock)
             {
+                backoffTime = this.options?.CurrentValue.BackoffTime ?? this.backoffTime;
                 CacheState cacheState = this.cacheState;
                 startTime = DateTime.UtcNow;
 
@@ -392,7 +398,7 @@ namespace GVFS.Common
                     // if a status command is run.
                 }
                 else if (!ignoreBackoff &&
-                    (startTime - this.lastInvalidationTime) < this.backoffTime)
+                    (startTime - this.lastInvalidationTime) < backoffTime)
                 {
                     // The approriate backoff time has not elapsed yet,
                     // If this is the 1st time we are delaying the background
@@ -451,7 +457,7 @@ namespace GVFS.Common
                     "GitStatusCache.RebuildStatusCacheIfNeeded: Done generating status. Cache state: {0}. Status scan time: {1:0.##}s.",
                     this.cacheState,
                     statusRunTime.TotalSeconds);
-                if (delayedTime > this.backoffTime + this.delayThreshold)
+                if (delayedTime > backoffTime + this.delayThreshold)
                 {
                     message += string.Format(" Status scan was delayed for: {0:0.##}s.", delayedTime.TotalSeconds);
                 }

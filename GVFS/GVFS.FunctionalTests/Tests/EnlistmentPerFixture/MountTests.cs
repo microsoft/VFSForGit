@@ -472,6 +472,99 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
+        public async Task RuntimePoliciesChangeWithoutRemount()
+        {
+            string configPath = this.Enlistment.GetDotGitPath("config");
+            byte[] originalConfig = File.ReadAllBytes(configPath);
+            string probePath = Path.Combine(this.Enlistment.RepoRoot, "runtime-policy-" + Guid.NewGuid().ToString("N") + ".txt");
+            string cachePath = Path.Combine(this.Enlistment.DotGVFSRoot, "gitStatusCache", "GitStatusCache.dat");
+            this.Enlistment.UnmountGVFS();
+            try
+            {
+                SetConfig("gvfs.status-cache-backoff-seconds", "86400");
+                SetConfig("gvfs.max-active-enumerations", "0");
+                this.Enlistment.MountGVFS();
+                string mountId = GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim();
+                string mountLog = Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "*mount_process*.log")
+                    .OrderByDescending(File.GetLastWriteTimeUtc).First();
+                GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).ShouldContain("Git status cache enabled.");
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "status --porcelain").ExitCode.ShouldEqual(0);
+                await AssertCacheRemainsAbsent();
+
+                await ChangePolicies("0", "1");
+                await WaitFor(() => File.Exists(cachePath), "The live zero backoff did not release the pending status scan.");
+                await ChangePolicies("86400", "0");
+                File.WriteAllText(probePath, "Invalidate the status cache.");
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "status --porcelain").ExitCode.ShouldEqual(0);
+                await AssertCacheRemainsAbsent();
+                await ChangePolicies("0", "1");
+                await WaitFor(() => File.Exists(cachePath), "The pending status scan did not resume after the next live change.");
+                GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
+
+                async Task ChangePolicies(string backoff, string maximum)
+                {
+                    int offset = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Length;
+                    SetConfig("gvfs.status-cache-backoff-seconds", backoff);
+                    SetConfig("gvfs.max-active-enumerations", maximum);
+                    await WaitFor(() =>
+                    {
+                        string log = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog);
+                        string[] changes = log.Substring(Math.Min(offset, log.Length)).Split('\n')
+                            .Where(line => line.Contains("GitConfigOptionsReloaded")).ToArray();
+                        return changes.Any(line => line.Contains("\"OptionsType\":\"GitStatusCacheConfig\"")) &&
+                            changes.Any(line => line.Contains("\"OptionsType\":\"ActiveEnumerationConfig\""));
+                    }, "The mount did not accept both live runtime policies.");
+                    GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(probePath);
+                }
+                finally
+                {
+                    this.Enlistment.UnmountGVFS();
+                    File.WriteAllBytes(configPath, originalConfig);
+                    this.Enlistment.MountGVFS();
+                }
+            }
+
+            void SetConfig(string name, string value)
+            {
+                GitProcess.InvokeProcess(this.Enlistment.RepoBackingRoot, "config --local " + name + " " + value)
+                    .ExitCode.ShouldEqual(0);
+            }
+
+            async Task AssertCacheRemainsAbsent()
+            {
+                Stopwatch observation = Stopwatch.StartNew();
+                while (observation.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    File.Exists(cachePath).ShouldBeFalse("The live backoff did not delay the next status scan.");
+                    await Task.Delay(100);
+                }
+            }
+
+            async Task WaitFor(Func<bool> ready, string error)
+            {
+                Stopwatch wait = Stopwatch.StartNew();
+                while (wait.Elapsed < TimeSpan.FromSeconds(30))
+                {
+                    if (ready())
+                    {
+                        return;
+                    }
+
+                    await Task.Delay(100);
+                }
+
+                throw new AssertionException(error);
+            }
+        }
+
+        [TestCase]
         public async Task RetryConfigurationChangesAffectTheMountedRequestorWithoutRemount()
         {
             string objectId = Guid.NewGuid().ToString("N") + "01234567";

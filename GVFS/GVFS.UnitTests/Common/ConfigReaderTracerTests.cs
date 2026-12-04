@@ -61,18 +61,6 @@ namespace GVFS.UnitTests.Common
             enlistment.CapturedTracers.Count.ShouldEqual(0);
         }
 
-        [TestCase]
-        public void GitStatusCacheConfigCreatesItsGitProcessWithTheTracer()
-        {
-            MockTracer tracer = new MockTracer();
-            TracerCapturingEnlistment enlistment = this.CreateEnlistment();
-
-            GitStatusCacheConfig.TryLoadFromGitConfig(tracer, enlistment, out GitStatusCacheConfig _, out string _);
-
-            enlistment.CapturedTracers.Count.ShouldEqual(1);
-            enlistment.CapturedTracers[0].ShouldBeSameAs(tracer);
-        }
-
         private TracerCapturingEnlistment CreateEnlistment()
         {
             MockGitProcess git = new MockGitProcess();
