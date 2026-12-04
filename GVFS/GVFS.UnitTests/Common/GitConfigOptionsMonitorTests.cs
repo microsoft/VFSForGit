@@ -193,6 +193,9 @@ namespace GVFS.UnitTests.Common
                 TimeSpan.FromMilliseconds(20));
 
             reading.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+            monitor.RequestStop();
+            canceled.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+            completed.IsSet.ShouldBeFalse();
             Task stopping = Task.Run(() =>
             {
                 monitor.Dispose();
