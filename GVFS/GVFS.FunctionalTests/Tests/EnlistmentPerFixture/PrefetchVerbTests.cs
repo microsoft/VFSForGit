@@ -43,6 +43,36 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             this.fileSystem = new SystemIORunner();
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ExplicitCommitPrefetchUsesTheSelectedExecutionPath(bool offload)
+        {
+            Dictionary<string, string> previous = this.ReadLocalConfig(new[] { "gvfs.prefetch-offload" });
+            try
+            {
+                this.SetLocalConfig("gvfs.prefetch-offload", offload.ToString().ToLowerInvariant());
+                string commit = GitProcess.Invoke(this.Enlistment.RepoRoot, "-c core.hooksPath=NUL rev-parse HEAD").Trim();
+                string mountLog = Directory.GetFiles(Path.Combine(this.Enlistment.DotGVFSRoot, "logs"), "gvfs_mount_process_*.log")
+                    .OrderByDescending(File.GetLastWriteTimeUtc).First();
+                int requestsBefore = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog)
+                    .Split("Received object prefetch request.", StringSplitOptions.None).Length;
+                ProcessResult result = ProcessHelper.Run(
+                    GVFSTestConfig.PathToGVFS, "prefetch --objects " + commit + " --commit-depth 1",
+                    this.Enlistment.RepoRoot, timeoutMs: 30000);
+                result.ExitCode.ShouldEqual(0, result.Output + result.Errors);
+                result.Output.ShouldContain("Requested objects: 1");
+                result.Output.ShouldContain("Requested roots downloaded: 1");
+                int requestsAfter = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog)
+                    .Split("Received object prefetch request.", StringSplitOptions.None).Length;
+                requestsAfter.ShouldEqual(requestsBefore + (offload ? 1 : 0));
+                this.Enlistment.IsMounted().ShouldEqual(true);
+            }
+            finally
+            {
+                this.RestoreLocalConfig(previous);
+            }
+        }
+
         [TestCase]
         public async Task StalledPrefetchHonorsConfiguredReadDeadline()
         {

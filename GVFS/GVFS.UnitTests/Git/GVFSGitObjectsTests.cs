@@ -1140,7 +1140,9 @@ namespace GVFS.UnitTests.Git
                 IEnumerable<string> objectIds,
                 Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
                 Action<RetryWrapper<GitObjectTaskResult>.ErrorEventArgs> onFailure,
-                bool preferBatchedLooseObjects)
+                bool preferBatchedLooseObjects,
+                int commitDepth = 1,
+                bool requestPackfile = false)
             {
                 this.TryDownloadObjectsCallCount++;
 
@@ -1295,7 +1297,9 @@ namespace GVFS.UnitTests.Git
                 IEnumerable<string> objectIds,
                 Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
                 Action<RetryWrapper<GitObjectTaskResult>.ErrorEventArgs> onFailure,
-                bool preferBatchedLooseObjects)
+                bool preferBatchedLooseObjects,
+                int commitDepth = 1,
+                bool requestPackfile = false)
             {
                 throw new NotImplementedException();
             }

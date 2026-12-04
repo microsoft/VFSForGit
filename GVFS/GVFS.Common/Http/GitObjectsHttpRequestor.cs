@@ -2,6 +2,7 @@ using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text.Json.Serialization;
 using System.Linq;
@@ -16,6 +17,9 @@ namespace GVFS.Common.Http
     {
         private static readonly MediaTypeWithQualityHeaderValue CustomLooseObjectsHeader
             = new MediaTypeWithQualityHeaderValue(GVFSConstants.MediaTypes.CustomLooseObjectsMediaType);
+
+        private static readonly MediaTypeWithQualityHeaderValue PackFileHeader
+            = new MediaTypeWithQualityHeaderValue(GVFSConstants.MediaTypes.PackFileMediaType);
 
         private Enlistment enlistment;
 
@@ -220,8 +224,12 @@ namespace GVFS.Common.Http
             Func<IEnumerable<string>> objectIdGenerator,
             Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
             Action<RetryWrapper<GitObjectTaskResult>.ErrorEventArgs> onFailure,
-            bool preferBatchedLooseObjects)
+            bool preferBatchedLooseObjects,
+            int commitDepth = 1,
+            bool requestPackfile = false)
         {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commitDepth);
+
             // We pass the query generator in as a function because we don't want the consumer to know about JSON or network retry logic,
             // but we still want the consumer to be able to change the query on each retry if we fail during their onSuccess handler.
             long requestId = HttpRequestor.GetNewRequestId();
@@ -231,9 +239,9 @@ namespace GVFS.Common.Http
                 onFailure,
                 HttpMethod.Post,
                 () => new Uri(this.CacheServer.ObjectsPostEndpointUrl),
-                requestBodyGenerator: () => this.ObjectIdsJsonGenerator(requestId, objectIdGenerator),
+                requestBodyGenerator: () => this.ObjectIdsJsonGenerator(requestId, objectIdGenerator, commitDepth),
                 cancellationToken: CancellationToken.None,
-                acceptType: preferBatchedLooseObjects ? CustomLooseObjectsHeader : null,
+                acceptType: requestPackfile ? PackFileHeader : (preferBatchedLooseObjects ? CustomLooseObjectsHeader : null),
                 fallbackEndPointGenerator: () => new Uri(this.CacheServer.ObjectsEndpointUrl));
         }
 
@@ -241,11 +249,14 @@ namespace GVFS.Common.Http
             IEnumerable<string> objectIds,
             Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
             Action<RetryWrapper<GitObjectTaskResult>.ErrorEventArgs> onFailure,
-            bool preferBatchedLooseObjects)
+            bool preferBatchedLooseObjects,
+            int commitDepth = 1,
+            bool requestPackfile = false)
         {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commitDepth);
             long requestId = HttpRequestor.GetNewRequestId();
 
-            string objectIdsJson = CreateObjectIdJson(objectIds);
+            string objectIdsJson = CreateObjectIdJson(objectIds, commitDepth);
             int objectCount = objectIds.Count();
             EventMetadata metadata = new EventMetadata();
             metadata.Add("RequestId", requestId);
@@ -269,7 +280,7 @@ namespace GVFS.Common.Http
                 new Uri(this.CacheServer.ObjectsEndpointUrl),
                 CancellationToken.None,
                 objectIdsJson,
-                preferBatchedLooseObjects ? CustomLooseObjectsHeader : null);
+                requestPackfile ? PackFileHeader : (preferBatchedLooseObjects ? CustomLooseObjectsHeader : null));
         }
 
         public virtual RetryWrapper<GitObjectTaskResult>.InvocationResult TrySendProtocolRequest(
@@ -554,9 +565,9 @@ namespace GVFS.Common.Http
             return "[\"" + string.Join("\",\"", strings) + "\"]";
         }
 
-        private static string CreateObjectIdJson(IEnumerable<string> strings)
+        private static string CreateObjectIdJson(IEnumerable<string> strings, int commitDepth)
         {
-            return "{\"commitDepth\": 1, \"objectIds\":" + ToJsonList(strings) + "}";
+            return "{\"commitDepth\": " + commitDepth.ToString(CultureInfo.InvariantCulture) + ", \"objectIds\":" + ToJsonList(strings) + "}";
         }
 
         private void HandleDownloadAndSaveObjectError(bool retryOnFailure, long requestId, RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.ErrorEventArgs errorArgs)
@@ -574,10 +585,10 @@ namespace GVFS.Common.Http
             RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.StandardErrorHandler(this.Tracer, requestId, nameof(this.TryDownloadLooseObject), forceLogAsWarning)(errorArgs);
         }
 
-        private string ObjectIdsJsonGenerator(long requestId, Func<IEnumerable<string>> objectIdGenerator)
+        private string ObjectIdsJsonGenerator(long requestId, Func<IEnumerable<string>> objectIdGenerator, int commitDepth)
         {
             IEnumerable<string> objectIds = objectIdGenerator();
-            string objectIdsJson = CreateObjectIdJson(objectIds);
+            string objectIdsJson = CreateObjectIdJson(objectIds, commitDepth);
             int objectCount = objectIds.Count();
             EventMetadata metadata = new EventMetadata();
             metadata.Add("RequestId", requestId);

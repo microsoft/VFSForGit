@@ -23,6 +23,9 @@ namespace GVFS.Common.Prefetch.Pipeline
         private static readonly TimeSpan HeartBeatPeriod = TimeSpan.FromSeconds(20);
 
         private readonly DownloadRequestAggregator downloadRequests;
+        private readonly int commitDepth;
+        private readonly bool requireLooseObjects;
+        private readonly bool requestPackfile;
 
         private int activeDownloadCount;
 
@@ -42,12 +45,26 @@ namespace GVFS.Common.Prefetch.Pipeline
             ITracer tracer,
             Enlistment enlistment,
             GitObjectsHttpRequestor objectRequestor,
-            GitObjects gitObjects)
+            GitObjects gitObjects,
+            int commitDepth = 1,
+            bool requireLooseObjects = false,
+            bool requestPackfile = false)
             : base(maxParallel)
         {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxParallel);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chunkSize);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(commitDepth);
+            if (requireLooseObjects && requestPackfile)
+            {
+                throw new ArgumentException("Loose-object mode cannot request a packfile.", nameof(requestPackfile));
+            }
+
             this.tracer = tracer.StartActivity(10311, AreaPath, EventLevel.Informational, Keywords.Telemetry, metadata: null);
 
             this.downloadRequests = new DownloadRequestAggregator(missingBlobs, chunkSize);
+            this.commitDepth = commitDepth;
+            this.requireLooseObjects = requireLooseObjects;
+            this.requestPackfile = requestPackfile;
 
             this.enlistment = enlistment;
             this.objectRequestor = objectRequestor;
@@ -61,6 +78,8 @@ namespace GVFS.Common.Prefetch.Pipeline
         public BlockingCollection<IndexPackRequest> AvailablePacks { get; }
 
         public BlockingCollection<string> AvailableObjects { get; }
+
+        public string Error { get; private set; }
 
         protected override void DoBeforeWork()
         {
@@ -89,17 +108,27 @@ namespace GVFS.Common.Prefetch.Pipeline
                                 () => request.ObjectIds.Except(successfulDownloads),
                                 onSuccess: (tryCount, response) => this.WriteObjectOrPack(request, tryCount, response, successfulDownloads),
                                 onFailure: RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.StandardErrorHandler(activity, request.RequestId, DownloadAreaPath),
-                                preferBatchedLooseObjects: true);
+                                preferBatchedLooseObjects: !this.requestPackfile,
+                                commitDepth: this.commitDepth,
+                                requestPackfile: this.requestPackfile);
 
-                        if (!result.Succeeded)
+                        bool succeeded = result.Succeeded && result.Result != null && result.Result.Success;
+                        if (!succeeded)
                         {
                             this.HasFailures = true;
+                            this.Error = result.Error?.Message ?? this.Error ?? "The object download did not complete successfully.";
                         }
 
-                        metadata.Add("Success", result.Succeeded);
+                        metadata.Add("Success", succeeded);
                         metadata.Add("AttemptNumber", result.Attempts);
                         metadata["ActiveDownloads"] = this.activeDownloadCount - 1;
                         activity.Stop(metadata);
+                    }
+                    catch (Exception e) when (e is not OutOfMemoryException)
+                    {
+                        this.HasFailures = true;
+                        this.Error = e.Message;
+                        activity.RelatedError(11000, new EventMetadata { { "Exception", e.ToString() } }, "The object download failed.");
                     }
                     finally
                     {
@@ -130,25 +159,56 @@ namespace GVFS.Common.Prefetch.Pipeline
             // To reduce allocations, reuse the same buffer when writing objects in this batch
             byte[] bufToCopyWith = new byte[StreamUtil.DefaultCopyBufferSize];
 
-            string fileName = null;
+            if (this.requireLooseObjects && response.ContentType == GitObjectContentType.PackFile)
+            {
+                return this.DownloadFailure("The server returned a packfile for an exact object request. A loose-object response is required.");
+            }
+
+            if (this.requestPackfile && response.ContentType != GitObjectContentType.PackFile)
+            {
+                return this.DownloadFailure("The server did not return the packfile required for a positive-depth object request.");
+            }
+
             switch (response.ContentType)
             {
                 case GitObjectContentType.LooseObject:
-                    string sha = request.ObjectIds.First();
-                    fileName = this.gitObjects.WriteLooseObject(
+                    List<string> pendingObjects = request.ObjectIds.Except(successfulDownloads ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase).ToList();
+                    if (pendingObjects.Count != 1)
+                    {
+                        return this.DownloadFailure("The server returned one loose object for a request with multiple object IDs.");
+                    }
+
+                    string sha = pendingObjects[0];
+                    string looseObjectFileName = this.gitObjects.WriteLooseObject(
                         response.Stream,
                         sha,
                         overwriteExistingObject: false,
                         bufToCopyWith: bufToCopyWith);
+                    if (!this.RecordDownloadedFile(looseObjectFileName))
+                    {
+                        return this.DownloadFailure("The downloaded loose-object file does not exist.");
+                    }
+
                     this.AvailableObjects.Add(sha);
+                    successfulDownloads?.Add(sha);
                     break;
                 case GitObjectContentType.PackFile:
-                    fileName = this.gitObjects.WriteTempPackFile(response.Stream);
-                    this.AvailablePacks.Add(new IndexPackRequest(fileName, request));
+                    string packFileName = this.gitObjects.WriteTempPackFile(response.Stream);
+                    if (!this.RecordDownloadedFile(packFileName))
+                    {
+                        return this.DownloadFailure("The downloaded packfile does not exist.");
+                    }
+
+                    this.AvailablePacks.Add(new IndexPackRequest(packFileName, request));
                     break;
                 case GitObjectContentType.BatchedLooseObjects:
                     BatchedLooseObjectDeserializer.OnLooseObject onLooseObject = (objectStream, sha1) =>
                     {
+                        if (this.requireLooseObjects && !request.ObjectIds.Contains(sha1, StringComparer.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException("The server returned an unrequested object: " + sha1);
+                        }
+
                         this.gitObjects.WriteLooseObject(
                             objectStream,
                             sha1,
@@ -169,26 +229,43 @@ namespace GVFS.Common.Prefetch.Pipeline
 
                     new BatchedLooseObjectDeserializer(response.Stream, onLooseObject).ProcessObjects();
                     break;
+                default:
+                    return this.DownloadFailure("The server returned an unexpected object content type: " + response.ContentType);
             }
 
-            if (fileName != null)
+            if (this.requireLooseObjects && request.ObjectIds.Except(successfulDownloads, StringComparer.OrdinalIgnoreCase).Any())
             {
-                // NOTE: If we are writing a file as part of this method, the only case
-                // where it's not expected to exist is when running unit tests
-                FileInfo info = new FileInfo(fileName);
-                if (info.Exists)
-                {
-                    Interlocked.Add(ref this.bytesDownloaded, info.Length);
-                }
-                else
-                {
-                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(
-                        new GitObjectsHttpRequestor.GitObjectTaskResult(false));
-                }
+                return this.DownloadFailure("The loose-object response did not contain every requested object.", shouldRetry: true);
             }
 
             return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(
                 new GitObjectsHttpRequestor.GitObjectTaskResult(true));
+        }
+
+        private bool RecordDownloadedFile(string fileName)
+        {
+            if (fileName == null)
+            {
+                return false;
+            }
+
+            FileInfo info = new FileInfo(fileName);
+            if (!info.Exists)
+            {
+                return false;
+            }
+
+            Interlocked.Add(ref this.bytesDownloaded, info.Length);
+            return true;
+        }
+
+        private RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult DownloadFailure(string error, bool shouldRetry = false)
+        {
+            this.Error = error;
+            return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(
+                new InvalidDataException(error),
+                shouldRetry,
+                new GitObjectsHttpRequestor.GitObjectTaskResult(false));
         }
 
         private void EmitHeartbeat(object state)

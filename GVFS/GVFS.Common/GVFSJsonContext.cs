@@ -41,6 +41,8 @@ namespace GVFS.Common
     [JsonSerializable(typeof(NamedPipeMessages.PrefetchCommits.Response), TypeInfoPropertyName = "PrefetchCommitsResponse")]
     [JsonSerializable(typeof(NamedPipeMessages.PrefetchBlobs.Request), TypeInfoPropertyName = "PrefetchBlobsRequest")]
     [JsonSerializable(typeof(NamedPipeMessages.PrefetchBlobs.Response), TypeInfoPropertyName = "PrefetchBlobsResponse")]
+    [JsonSerializable(typeof(NamedPipeMessages.PrefetchObjects.Request), TypeInfoPropertyName = "PrefetchObjectsRequest")]
+    [JsonSerializable(typeof(NamedPipeMessages.PrefetchObjects.Response), TypeInfoPropertyName = "PrefetchObjectsResponse")]
     [JsonSerializable(typeof(TelemetryDaemonEventListener.PipeMessage))]
     [JsonSerializable(typeof(PrettyConsoleEventListener.ConsoleOutputPayload))]
     [JsonSerializable(typeof(EventMetadata))]

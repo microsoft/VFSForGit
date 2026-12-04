@@ -41,6 +41,14 @@ namespace GVFS.CommandLine
 
         public string FilesListFile { get; set; }
 
+        public string Objects { get; set; }
+
+        public string ObjectsListFile { get; set; }
+
+        public bool ObjectsFromStdIn { get; set; }
+
+        public int? CommitDepth { get; set; }
+
         public bool HydrateFiles { get; set; }
 
         public bool Commits { get; set; }
@@ -51,7 +59,7 @@ namespace GVFS.CommandLine
 
         public static System.CommandLine.Command CreateCommand()
         {
-            System.CommandLine.Command cmd = new System.CommandLine.Command("prefetch", "Prefetch remote objects for the current head");
+            System.CommandLine.Command cmd = new System.CommandLine.Command("prefetch", "Prefetch commit packs, file contents, or specified objects");
 
             System.CommandLine.Argument<string> enlistmentArg = GVFSVerb.CreateEnlistmentPathArgument();
             cmd.Add(enlistmentArg);
@@ -90,10 +98,34 @@ namespace GVFS.CommandLine
             };
             cmd.Add(filesListOption);
 
+            System.CommandLine.Option<string> objectsOption = new System.CommandLine.Option<string>("--objects")
+            {
+                Description = "A semicolon-delimited list of full SHA-1 object IDs to fetch.",
+            };
+            cmd.Add(objectsOption);
+
+            System.CommandLine.Option<string> objectsListOption = new System.CommandLine.Option<string>("--objects-list")
+            {
+                Description = "A file with one full SHA-1 object ID per line.",
+            };
+            cmd.Add(objectsListOption);
+
+            System.CommandLine.Option<bool> stdinObjectsOption = new System.CommandLine.Option<bool>("--stdin-objects-list")
+            {
+                Description = "Read object IDs from stdin, one per line.",
+            };
+            cmd.Add(stdinObjectsOption);
+
+            System.CommandLine.Option<int?> commitDepthOption = new System.CommandLine.Option<int?>("--commit-depth")
+            {
+                Description = "Commit history depth for object prefetch. Zero fetches only specified objects. Positive values also fetch history and trees.",
+            };
+            cmd.Add(commitDepthOption);
+
             System.CommandLine.Option<bool> hydrateOption = new System.CommandLine.Option<bool>("--hydrate") { Description = "Specify this flag to also hydrate files in the working directory." };
             cmd.Add(hydrateOption);
 
-            System.CommandLine.Option<bool> commitsOption = new System.CommandLine.Option<bool>("--commits", new[] { "-c" }) { Description = "Fetch the latest set of commit and tree packs. This option cannot be used with any of the file- or folder-related options." };
+            System.CommandLine.Option<bool> commitsOption = new System.CommandLine.Option<bool>("--commits", new[] { "-c" }) { Description = "Fetch the latest commit and tree packs. This option cannot be combined with file, folder, or object selectors." };
             cmd.Add(commitsOption);
 
             System.CommandLine.Option<bool> verboseOption = new System.CommandLine.Option<bool>("--verbose") { Description = "Show all outputs on the console in addition to writing them to a log file." };
@@ -105,6 +137,24 @@ namespace GVFS.CommandLine
             System.CommandLine.Option<string> internalOption = GVFSVerb.CreateInternalParametersOption();
             cmd.Add(internalOption);
 
+            cmd.Validators.Add(result =>
+            {
+                if (!TryValidateObjectOptions(
+                    result.GetValue(objectsOption) != null || result.GetValue(objectsListOption) != null || result.GetValue(stdinObjectsOption),
+                    !string.IsNullOrWhiteSpace(result.GetValue(filesOption)) ||
+                        !string.IsNullOrWhiteSpace(result.GetValue(foldersOption)) ||
+                        !string.IsNullOrWhiteSpace(result.GetValue(filesListOption)) ||
+                        !string.IsNullOrWhiteSpace(result.GetValue(foldersListOption)) ||
+                        result.GetValue(stdinFilesOption) || result.GetValue(stdinFoldersOption),
+                    result.GetValue(commitsOption),
+                    result.GetValue(hydrateOption),
+                    result.GetValue(commitDepthOption),
+                    out string error))
+                {
+                    result.AddError(error);
+                }
+            });
+
             GVFSVerb.SetActionForVerbWithEnlistment<PrefetchVerb>(cmd, enlistmentArg, internalOption, defaultEnlistmentPathToCwd: true,
                 (verb, result) =>
                 {
@@ -114,6 +164,10 @@ namespace GVFS.CommandLine
                     verb.FilesFromStdIn = result.GetValue(stdinFilesOption);
                     verb.FoldersFromStdIn = result.GetValue(stdinFoldersOption);
                     verb.FilesListFile = result.GetValue(filesListOption) ?? "";
+                    verb.Objects = result.GetValue(objectsOption);
+                    verb.ObjectsListFile = result.GetValue(objectsListOption);
+                    verb.ObjectsFromStdIn = result.GetValue(stdinObjectsOption);
+                    verb.CommitDepth = result.GetValue(commitDepthOption);
                     verb.HydrateFiles = result.GetValue(hydrateOption);
                     verb.Commits = result.GetValue(commitsOption);
                     verb.Verbose = result.GetValue(verboseOption);
@@ -155,6 +209,20 @@ namespace GVFS.CommandLine
 
                 try
                 {
+                    bool objectMode = this.Objects != null || this.ObjectsListFile != null || this.ObjectsFromStdIn;
+                    if (!TryValidateObjectOptions(
+                        objectMode,
+                        !string.IsNullOrWhiteSpace(this.Files) || !string.IsNullOrWhiteSpace(this.Folders) ||
+                            !string.IsNullOrWhiteSpace(this.FilesListFile) || !string.IsNullOrWhiteSpace(this.FoldersListFile) ||
+                            this.FilesFromStdIn || this.FoldersFromStdIn,
+                        this.Commits,
+                        this.HydrateFiles,
+                        this.CommitDepth,
+                        out string optionError))
+                    {
+                        this.ReportErrorAndExit(tracer, optionError);
+                    }
+
                     bool prefetchOffloadEnabled = !this.FromClone && this.IsPrefetchOffloadEnabled(tracer, enlistment);
                     this.WriteClonePrefetchContext(
                         tracer,
@@ -171,10 +239,18 @@ namespace GVFS.CommandLine
                     metadata.Add("FilesFromStdIn", this.FilesFromStdIn);
                     metadata.Add("FoldersFromStdIn", this.FoldersFromStdIn);
                     metadata.Add("HydrateFiles", this.HydrateFiles);
+                    metadata.Add("ObjectMode", objectMode);
+                    metadata.Add("ObjectsListFile", this.ObjectsListFile);
+                    metadata.Add("ObjectsFromStdIn", this.ObjectsFromStdIn);
+                    metadata.Add("CommitDepth", this.CommitDepth ?? 0);
                     metadata.Add("PrefetchOffloadEnabled", prefetchOffloadEnabled);
                     tracer.RelatedEvent(10774, EventLevel.Informational, "PerformPrefetch", metadata);
 
-                    if (this.Commits)
+                    if (objectMode)
+                    {
+                        this.PrefetchObjects(tracer, enlistment, cacheServerFromConfig, prefetchOffloadEnabled);
+                    }
+                    else if (this.Commits)
                     {
                         if (!string.IsNullOrWhiteSpace(this.Files) ||
                             !string.IsNullOrWhiteSpace(this.Folders) ||
@@ -318,6 +394,125 @@ namespace GVFS.CommandLine
                     Environment.ExitCode = (int)ReturnCode.GenericError;
                 }
             }
+        }
+
+        internal static bool TryValidateObjectOptions(
+            bool objectMode,
+            bool hasPaths,
+            bool commits,
+            bool hydrate,
+            int? commitDepth,
+            out string error)
+        {
+            if (commitDepth < 0)
+            {
+                error = "--commit-depth must be zero or a positive integer.";
+            }
+            else if (!objectMode && commitDepth.HasValue)
+            {
+                error = "--commit-depth requires an object selector.";
+            }
+            else if (objectMode && (hasPaths || commits || hydrate))
+            {
+                error = "Object selectors cannot be combined with --commits, file or folder selectors, or --hydrate.";
+            }
+            else
+            {
+                error = null;
+            }
+
+            return error == null;
+        }
+
+        private void PrefetchObjects(
+            ITracer tracer,
+            GVFSEnlistment enlistment,
+            CacheServerInfo cacheServer,
+            bool offloadEnabled)
+        {
+            List<string> objectIds = new List<string>();
+            if (!BlobPrefetcher.TryLoadObjectList(
+                enlistment, this.Objects ?? "", this.ObjectsListFile, objectIds, this.ObjectsFromStdIn, out string error))
+            {
+                this.ReportErrorAndExit(tracer, error);
+            }
+
+            int depth = this.CommitDepth ?? 0;
+            if (offloadEnabled && this.TryPrefetchObjectsViaMountProcess(tracer, enlistment, objectIds, depth))
+            {
+                return;
+            }
+
+            this.InitializeServerConnection(tracer, enlistment, cacheServer, out GitObjectsHttpRequestor requestor, out CacheServerInfo resolvedCacheServer);
+            using (requestor)
+            {
+                ObjectPrefetcher prefetcher = new ObjectPrefetcher(tracer, enlistment, requestor, ChunkSize, DownloadThreadCount, IndexThreadCount);
+                int alreadyCached = 0;
+                bool success = false;
+                Func<bool> download = () => success = prefetcher.Prefetch(objectIds, depth, out alreadyCached);
+                if (this.Verbose)
+                {
+                    download();
+                }
+                else
+                {
+                    this.ShowStatusWhileRunning(download, "Fetching objects " + this.GetCacheServerDisplay(resolvedCacheServer, enlistment.RepoUrl));
+                }
+
+                if (!success)
+                {
+                    this.ReportErrorAndExit(tracer, "Object prefetch failed: " + prefetcher.Error + " " + ConsoleHelper.GetGVFSLogMessage(enlistment.WorkingDirectoryRoot));
+                }
+
+                this.WriteObjectPrefetchStats(objectIds.Count, alreadyCached);
+            }
+        }
+
+        private bool TryPrefetchObjectsViaMountProcess(ITracer tracer, GVFSEnlistment enlistment, List<string> objectIds, int depth)
+        {
+            using (NamedPipeClient pipeClient = new NamedPipeClient(enlistment.NamedPipeName))
+            {
+                if (!pipeClient.Connect())
+                {
+                    tracer.RelatedInfo(11040, "Object prefetch offload is unavailable. Use direct prefetch.");
+                    return false;
+                }
+
+                NamedPipeMessages.PrefetchObjects.Request request = new NamedPipeMessages.PrefetchObjects.Request
+                {
+                    ObjectIds = objectIds,
+                    CommitDepth = depth,
+                };
+                if (!pipeClient.TrySendRequest(request.CreateMessage()) || !pipeClient.TryReadResponse(out NamedPipeMessages.Message message))
+                {
+                    tracer.RelatedWarning(11041, "Object prefetch offload communication failed. Use direct prefetch.");
+                    return false;
+                }
+
+                if (message.Header != NamedPipeMessages.PrefetchObjects.CompleteResult)
+                {
+                    tracer.RelatedInfo(11042, "Object prefetch offload returned '{0}'. Use direct prefetch.", message.Header);
+                    return false;
+                }
+
+                NamedPipeMessages.PrefetchObjects.Response response = NamedPipeMessages.PrefetchObjects.Response.FromMessage(message);
+                if (!response.Success)
+                {
+                    this.ReportErrorAndExit(tracer, "Object prefetch failed (via mount): " + response.Error);
+                }
+
+                this.WriteObjectPrefetchStats(objectIds.Count, response.AlreadyCachedCount);
+                return true;
+            }
+        }
+
+        private void WriteObjectPrefetchStats(int requestedCount, int alreadyCachedCount)
+        {
+            this.Output.WriteLine();
+            this.Output.WriteLine("Stats:");
+            this.Output.WriteLine("  Requested objects: " + requestedCount);
+            this.Output.WriteLine("  Already cached:    " + alreadyCachedCount);
+            this.Output.WriteLine("  Requested roots downloaded: " + (requestedCount - alreadyCachedCount));
         }
 
         private void InitializeServerConnection(

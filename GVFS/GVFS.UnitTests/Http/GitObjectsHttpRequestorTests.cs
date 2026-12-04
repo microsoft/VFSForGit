@@ -29,6 +29,99 @@ namespace GVFS.UnitTests.Http
             RetryCircuitBreaker.Reset();
         }
 
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void ObjectDownloadsPreserveLegacyDepthAndAcceptDefaults(bool useGenerator, bool preferBatchedLooseObjects)
+        {
+            using (TestGitObjectsHttpRequestor requestor = this.CreateRequestor(maxRetries: 0))
+            {
+                requestor.EnqueueResponse(HttpStatusCode.OK);
+                string[] objectIds = { new string('a', 40) };
+                if (useGenerator)
+                {
+                    requestor.TryDownloadObjects(() => objectIds, SuccessfulRequest, null, preferBatchedLooseObjects);
+                }
+                else
+                {
+                    requestor.TryDownloadObjects(objectIds, SuccessfulRequest, null, preferBatchedLooseObjects);
+                }
+
+                Assert.That(requestor.RequestBodies, Is.EqualTo(new[] { "{\"commitDepth\": 1, \"objectIds\":[\"" + objectIds[0] + "\"]}" }));
+                Assert.That(requestor.AcceptTypes, Is.EqualTo(new[] { preferBatchedLooseObjects ? GVFSConstants.MediaTypes.CustomLooseObjectsMediaType : null }));
+            }
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void ObjectDownloadsPreserveExplicitDepthAndAcceptOnRetries(bool useGenerator, bool requestPackfile)
+        {
+            using (TestGitObjectsHttpRequestor requestor = this.CreateRequestor(maxRetries: 0))
+            {
+                requestor.EnqueueResponse(HttpStatusCode.ServiceUnavailable, shouldRetry: true);
+                requestor.EnqueueResponse(HttpStatusCode.OK);
+                string firstId = new string('a', 40);
+                string secondId = new string('b', 40);
+                int generatorCalls = 0;
+                if (useGenerator)
+                {
+                    requestor.TryDownloadObjects(
+                        () => ++generatorCalls == 1 ? new[] { firstId, secondId } : new[] { secondId },
+                        SuccessfulRequest,
+                        null,
+                        preferBatchedLooseObjects: true,
+                        commitDepth: 7,
+                        requestPackfile: requestPackfile);
+                }
+                else
+                {
+                    requestor.TryDownloadObjects(
+                        new[] { firstId, secondId },
+                        SuccessfulRequest,
+                        null,
+                        preferBatchedLooseObjects: true,
+                        commitDepth: 7,
+                        requestPackfile: requestPackfile);
+                }
+
+                Assert.That(requestor.RequestBodies, Has.Count.EqualTo(2));
+                Assert.That(requestor.RequestBodies[0], Is.EqualTo("{\"commitDepth\": 7, \"objectIds\":[\"" + firstId + "\",\"" + secondId + "\"]}"));
+                Assert.That(requestor.RequestBodies[1], Is.EqualTo(
+                    useGenerator
+                        ? "{\"commitDepth\": 7, \"objectIds\":[\"" + secondId + "\"]}"
+                        : requestor.RequestBodies[0]));
+                string expectedAccept = requestPackfile ? GVFSConstants.MediaTypes.PackFileMediaType : GVFSConstants.MediaTypes.CustomLooseObjectsMediaType;
+                Assert.That(requestor.AcceptTypes, Is.EqualTo(new[] { expectedAccept, expectedAccept }));
+            }
+        }
+
+        [TestCase(false, 0)]
+        [TestCase(false, -1)]
+        [TestCase(true, 0)]
+        [TestCase(true, -1)]
+        public void ObjectDownloadsRejectNonPositiveWireDepthBeforeSending(bool useGenerator, int commitDepth)
+        {
+            using (TestGitObjectsHttpRequestor requestor = this.CreateRequestor(maxRetries: 0))
+            {
+                string[] objectIds = { new string('a', 40) };
+                Assert.Throws<ArgumentOutOfRangeException>(() =>
+                {
+                    if (useGenerator)
+                    {
+                        requestor.TryDownloadObjects(() => objectIds, SuccessfulRequest, null, true, commitDepth);
+                    }
+                    else
+                    {
+                        requestor.TryDownloadObjects(objectIds, SuccessfulRequest, null, true, commitDepth);
+                    }
+                });
+                Assert.That(requestor.RequestUris, Is.Empty);
+            }
+        }
+
         [TearDown]
         public void TearDown()
         {
@@ -471,6 +564,8 @@ namespace GVFS.UnitTests.Http
 
             public MockTracer TestTracer { get; }
             public List<Uri> RequestUris { get; }
+            public List<string> RequestBodies { get; } = new List<string>();
+            public List<string> AcceptTypes { get; } = new List<string>();
 
             public void EnqueueResponse(HttpStatusCode statusCode, string body = "", bool shouldRetry = false)
             {
@@ -496,6 +591,8 @@ namespace GVFS.UnitTests.Http
                 MediaTypeWithQualityHeaderValue acceptType = null)
             {
                 this.RequestUris.Add(requestUri);
+                this.RequestBodies.Add(requestContent);
+                this.AcceptTypes.Add(acceptType?.MediaType);
                 object nextResponse = this.responses.Dequeue();
                 if (nextResponse is Exception exception)
                 {

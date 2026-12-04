@@ -871,6 +871,10 @@ namespace GVFS.Mount
                         this.HandlePrefetchBlobsRequest(message, connection);
                         break;
 
+                    case NamedPipeMessages.PrefetchObjects.RequestHeader:
+                        this.HandlePrefetchObjectsRequest(message, connection);
+                        break;
+
                     case NamedPipeMessages.HydrationStatus.Request:
                         this.HandleGetHydrationStatusRequest(connection);
                         break;
@@ -1558,6 +1562,59 @@ namespace GVFS.Mount
                 {
                     Success = false,
                     Error = e.Message,
+                };
+            }
+
+            connection.TrySendResponse(response.CreateMessage());
+        }
+
+        private void HandlePrefetchObjectsRequest(NamedPipeMessages.Message message, NamedPipeServer.Connection connection)
+        {
+            this.tracer.RelatedInfo(11043, "Received object prefetch request.");
+            if (this.currentState != MountState.Ready)
+            {
+                connection.TrySendResponse(new NamedPipeMessages.Message(NamedPipeMessages.PrefetchObjects.MountNotReadyResult, null));
+                return;
+            }
+
+            NamedPipeMessages.PrefetchObjects.Response response;
+            try
+            {
+                NamedPipeMessages.PrefetchObjects.Request request = NamedPipeMessages.PrefetchObjects.Request.FromMessage(message);
+                List<string> objectIds = null;
+                string error = "Object prefetch request must not be null.";
+                if (request == null || !request.TryValidate(out objectIds, out error))
+                {
+                    response = new NamedPipeMessages.PrefetchObjects.Response
+                    {
+                        Success = false,
+                        Error = error,
+                    };
+                }
+                else
+                {
+                    using (GitObjectsHttpRequestor requestor = new GitObjectsHttpRequestor(this.tracer, this.enlistment, this.cacheServer, this.retryConfig))
+                    {
+                        int maxThreads = Math.Max(1, Environment.ProcessorCount / 2);
+                        ObjectPrefetcher prefetcher = new ObjectPrefetcher(
+                            this.tracer, this.enlistment, requestor, 4000, Math.Min(maxThreads, 16), maxThreads);
+                        bool success = prefetcher.Prefetch(objectIds, request.CommitDepth, out int alreadyCached);
+                        response = new NamedPipeMessages.PrefetchObjects.Response
+                        {
+                            Success = success,
+                            Error = success ? null : prefetcher.Error,
+                            AlreadyCachedCount = alreadyCached,
+                        };
+                    }
+                }
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                this.tracer.RelatedError(11044, "Object prefetch failed: {0}", e.ToString());
+                response = new NamedPipeMessages.PrefetchObjects.Response
+                {
+                    Success = false,
+                    Error = "Object prefetch failed. See the mount log for details.",
                 };
             }
 
