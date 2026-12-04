@@ -258,6 +258,60 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         }
 
         [TestCase]
+        public void LiveOptionsRetainThePolicyAfterTransientNativeReadFailuresAndRecover()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                    "[gvfs]\n\tmax-retries = 2\n\ttimeout-seconds = 3\n\tread-timeout-seconds = 4\n");
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", null);
+                LibGit2Repo.EnvironmentChangesGitConfig().ShouldBeFalse();
+                using MockTracer tracer = new MockTracer();
+                ConfigEnlistment enlistment = new ConfigEnlistment(repo.WorkingDirectory);
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                    tracer, enlistment, Timeout.InfiniteTimeSpan);
+                IOptionsMonitor<RetryConfig> options = provider.GetRetryOptions();
+                RetryConfig accepted = options.CurrentValue;
+                accepted.MaxRetries.ShouldEqual(2);
+                accepted.Timeout.ShouldEqual(TimeSpan.FromSeconds(3));
+                accepted.ReadTimeout.ShouldEqual(TimeSpan.FromSeconds(4));
+                enlistment.GitProcessCreations.ShouldEqual(0);
+                int changes = 0;
+                using IDisposable subscription = options.OnChange((value, name) => ++changes);
+                string configPath = Path.Combine(repo.WorkingDirectory, ".git", "config");
+
+                using (FileStream configLock = new FileStream(configPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    for (int attempt = 0; attempt < 2; ++attempt)
+                    {
+                        provider.Refresh();
+                        options.CurrentValue.ShouldBeSameAs(accepted);
+                        provider.LastFailure.ShouldContain("Read:");
+                        GitConfigReadRetry.IsTransientFileAccessError(provider.LastFailure).ShouldBeTrue();
+                        enlistment.GitProcessCreations.ShouldEqual(0);
+                        tracer.RelatedEventNames.Contains("RetryConfig_ReadWithGit").ShouldBeFalse();
+                        changes.ShouldEqual(0);
+                        tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+                        MockTracer.RecordedEvent[] failures = Array.FindAll(
+                            tracer.SnapshotRelatedEvents(), entry => entry.Name == "GitConfigOptionsFailure");
+                        failures.Length.ShouldEqual(1);
+                        failures[0].Metadata["FailureCategory"].ShouldEqual("Read");
+                    }
+                }
+
+                File.WriteAllText(configPath,
+                    "[gvfs]\n\tmax-retries = 5\n\ttimeout-seconds = 6\n\tread-timeout-seconds = 0\n");
+                provider.Refresh();
+                options.CurrentValue.MaxRetries.ShouldEqual(5);
+                options.CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(6));
+                options.CurrentValue.ReadTimeout.ShouldEqual(Timeout.InfiniteTimeSpan);
+                changes.ShouldEqual(1);
+                enlistment.GitProcessCreations.ShouldEqual(0);
+                tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+            });
+        }
+
+        [TestCase]
         public void LiveOptionsReadLinkedWorktreeConfiguration()
         {
             IsolatedTestProcess.Run(() =>
@@ -454,6 +508,14 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             public override string GitObjectsRoot { get; protected set; }
             public override string LocalObjectsRoot { get; protected set; }
             public override string GitPackRoot { get; protected set; }
+
+            public int GitProcessCreations { get; private set; }
+
+            public override GitProcess CreateGitProcess(ITracer tracer)
+            {
+                ++this.GitProcessCreations;
+                return base.CreateGitProcess(tracer);
+            }
         }
     }
 }
