@@ -8,6 +8,7 @@ using GVFS.UnitTests.Mock;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.FileSystem;
 using GVFS.UnitTests.Mock.Git;
+using Microsoft.Extensions.Options;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
@@ -49,6 +50,53 @@ namespace GVFS.UnitTests.Git
             // Reset on exit too, so this fixture cannot leave the process-global circuit dirty for a
             // later breaker-sensitive fixture (NUnit does not guarantee cross-fixture ordering).
             RetryCircuitBreaker.Reset();
+        }
+
+        [TestCase]
+        public void HydrationRetainsOneRetryPolicyAcrossItsDownloadAttempts()
+        {
+            using MockTracer tracer = new MockTracer();
+            RetryConfig initial = new RetryConfig(1);
+            RetryConfig candidate = initial;
+            using MockGitConfigOptionsMonitor options = new MockGitConfigOptionsMonitor(
+                tracer, initial,
+                (CancellationToken cancellation, out RetryConfig value, out string error) =>
+                {
+                    value = candidate;
+                    error = null;
+                    return true;
+                },
+                (left, right) => left.MaxRetries == right.MaxRetries &&
+                    left.Timeout == right.Timeout && left.ReadTimeout == right.ReadTimeout,
+                Timeout.InfiniteTimeSpan);
+            using PolicyCapturingHttpRequestor requestor = new PolicyCapturingHttpRequestor(tracer, options);
+            requestor.OnDownload = () =>
+            {
+                candidate = new RetryConfig(0, TimeSpan.FromSeconds(2)) { ReadTimeout = TimeSpan.FromSeconds(3) };
+                options.Refresh();
+            };
+            GVFSGitObjects objects = this.CreateTestableGVFSGitObjects(requestor, new MissingBlobGitRepo(), out MockTracer contextTracer);
+            using (contextTracer)
+            {
+                bool Hydrate()
+                {
+                    return objects.TryCopyBlobContentStream(
+                        ValidTestObjectFileSha1, CancellationToken.None,
+                        GVFSGitObjects.RequestSource.FileStreamCallback,
+                        (stream, length) => Assert.Fail("A failed download must not copy content."),
+                        out _);
+                }
+
+                Hydrate().ShouldBeFalse();
+                requestor.Policies.Count.ShouldEqual(2);
+                requestor.Policies[0].ShouldBeSameAs(initial);
+                requestor.Policies[1].ShouldBeSameAs(initial);
+                Hydrate().ShouldBeFalse();
+                requestor.Policies.Count.ShouldEqual(3);
+                requestor.Policies[2].MaxRetries.ShouldEqual(0);
+                requestor.Policies[2].Timeout.ShouldEqual(TimeSpan.FromSeconds(2));
+                requestor.Policies[2].ReadTimeout.ShouldEqual(TimeSpan.FromSeconds(3));
+            }
         }
 
         [TestCase(false)]
@@ -1085,6 +1133,30 @@ namespace GVFS.UnitTests.Git
             return dut;
         }
 
+        private sealed class PolicyCapturingHttpRequestor : GitObjectsHttpRequestor
+        {
+            public PolicyCapturingHttpRequestor(MockTracer tracer, IOptionsMonitor<RetryConfig> options)
+                : base(tracer, new MockGVFSEnlistment(), new MockCacheServerInfo(), options)
+            {
+            }
+
+            public Action OnDownload { get; set; }
+            public List<RetryConfig> Policies { get; } = new List<RetryConfig>();
+
+            public override RetryWrapper<GitObjectTaskResult>.InvocationResult TryDownloadLooseObject(
+                string objectId,
+                bool retryOnFailure,
+                CancellationToken cancellationToken,
+                string requestSource,
+                Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
+                RetryConfig retryConfig = null)
+            {
+                this.Policies.Add(retryConfig);
+                this.OnDownload?.Invoke();
+                return new RetryWrapper<GitObjectTaskResult>.InvocationResult(1, false, new GitObjectTaskResult(false));
+            }
+        }
+
         private class MockHttpGitObjects : GitObjectsHttpRequestor
         {
             public MockHttpGitObjects()
@@ -1131,7 +1203,8 @@ namespace GVFS.UnitTests.Git
                 bool retryOnFailure,
                 CancellationToken cancellationToken,
                 string requestSource,
-                Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess)
+                Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
+                RetryConfig retryConfig = null)
             {
                 return this.TryDownloadObjects(new[] { objectId }, onSuccess, null, false);
             }
@@ -1260,7 +1333,8 @@ namespace GVFS.UnitTests.Git
                 bool retryOnFailure,
                 CancellationToken cancellationToken,
                 string requestSource,
-                Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess)
+                Func<int, GitEndPointResponseData, RetryWrapper<GitObjectTaskResult>.CallbackResult> onSuccess,
+                RetryConfig retryConfig = null)
             {
                 this.onDownloadStarting?.Invoke();
 

@@ -385,6 +385,7 @@ namespace GVFS.UnitTests.Git
             public long RequestId { get; private set; }
 
             protected override GitEndPointResponseData SendProtocolRequest(
+                RetryConfig retryConfig,
                 long requestId, Uri requestUri, HttpMethod httpMethod, string requestContent,
                 CancellationToken cancellationToken, MediaTypeWithQualityHeaderValue acceptType = null)
             {
@@ -489,7 +490,8 @@ namespace GVFS.UnitTests.Git
                 CancellationToken cancellationToken,
                 MediaTypeWithQualityHeaderValue acceptType = null,
                 bool retryOnFailure = true,
-                Func<Uri> fallbackEndPointGenerator = null)
+                Func<Uri> fallbackEndPointGenerator = null,
+                RetryConfig retryConfig = null)
             {
                 return new RetryWrapper<GitObjectTaskResult>.InvocationResult(
                     tryCount: 1,

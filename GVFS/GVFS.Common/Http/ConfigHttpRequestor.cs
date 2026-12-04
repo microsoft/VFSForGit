@@ -1,4 +1,5 @@
 using GVFS.Common.Tracing;
+using Microsoft.Extensions.Options;
 using System;
 using System.Net;
 using System.Net.Http;
@@ -13,6 +14,18 @@ namespace GVFS.Common.Http
 
         public ConfigHttpRequestor(ITracer tracer, Enlistment enlistment, RetryConfig retryConfig)
             : base(tracer, retryConfig, enlistment)
+        {
+            this.repoUrl = enlistment.RepoUrl;
+        }
+
+        public ConfigHttpRequestor(ITracer tracer, Enlistment enlistment, IOptionsMonitor<RetryConfig> retryOptions)
+            : base(tracer, retryOptions, enlistment)
+        {
+            this.repoUrl = enlistment.RepoUrl;
+        }
+
+        internal ConfigHttpRequestor(ITracer tracer, Enlistment enlistment, IOptionsMonitor<RetryConfig> retryOptions, HttpMessageHandler handler)
+            : base(tracer, null, enlistment, handler, retryOptions)
         {
             this.repoUrl = enlistment.RepoUrl;
         }
@@ -41,7 +54,8 @@ namespace GVFS.Common.Http
             }
 
             long requestId = HttpRequestor.GetNewRequestId();
-            RetryWrapper<ServerGVFSConfig> retrier = new RetryWrapper<ServerGVFSConfig>(this.RetryConfig.MaxAttempts, CancellationToken.None, tracer: logErrors ? this.Tracer : null);
+            RetryConfig retryConfig = this.RetryConfig;
+            RetryWrapper<ServerGVFSConfig> retrier = new RetryWrapper<ServerGVFSConfig>(retryConfig.MaxAttempts, CancellationToken.None, tracer: logErrors ? this.Tracer : null);
 
             if (logErrors)
             {
@@ -52,6 +66,7 @@ namespace GVFS.Common.Http
                 tryCount =>
                 {
                     using (GitEndPointResponseData response = this.SendRequest(
+                        retryConfig,
                         requestId,
                         gvfsConfigEndpoint,
                         HttpMethod.Get,

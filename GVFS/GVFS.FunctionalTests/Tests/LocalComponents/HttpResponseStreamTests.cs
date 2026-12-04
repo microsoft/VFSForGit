@@ -466,7 +466,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
 
             public GitEndPointResponseData Get(Uri uri)
             {
-                return this.SendRequest(42, uri, HttpMethod.Get, null, CancellationToken.None);
+                return this.SendRequest(this.RetryConfig, 42, uri, HttpMethod.Get, null, CancellationToken.None);
             }
         }
     }
