@@ -23,7 +23,7 @@ namespace GVFS.Platform.Windows.DiskLayoutUpgrades
                 string error;
                 if (!ModifiedPathsDatabase.TryLoadOrCreate(tracer, modifiedPathsDatabasePath, fileSystem, out modifiedPaths, out error))
                 {
-                    tracer.RelatedError($"Unable to create the modified paths database. {error}");
+                    tracer.RelatedError(10428, $"Unable to create the modified paths database. {error}");
                     return false;
                 }
 
@@ -41,7 +41,7 @@ namespace GVFS.Platform.Windows.DiskLayoutUpgrades
                             bool isFolder = entry.EndsWith(GVFSConstants.GitPathSeparatorString);
                             if (!modifiedPaths.TryAdd(entry.Trim(GVFSConstants.GitPathSeparator), isFolder, out isRetryable))
                             {
-                                tracer.RelatedError("Unable to add to the modified paths database.");
+                                tracer.RelatedError(10429, "Unable to add to the modified paths database.");
                                 return false;
                             }
                         }
@@ -85,7 +85,7 @@ namespace GVFS.Platform.Windows.DiskLayoutUpgrades
                             {
                                 if (!modifiedPaths.TryAdd(entry.Trim(GVFSConstants.GitPathSeparator), isFolder, out isRetryable))
                                 {
-                                    tracer.RelatedError("Unable to add to the modified paths database.");
+                                    tracer.RelatedError(10430, "Unable to add to the modified paths database.");
                                     return false;
                                 }
                             }
@@ -101,7 +101,7 @@ namespace GVFS.Platform.Windows.DiskLayoutUpgrades
             }
             catch (IOException ex)
             {
-                tracer.RelatedError($"IOException: {ex.ToString()}");
+                tracer.RelatedError(10431, $"IOException: {ex.ToString()}");
                 return false;
             }
             finally

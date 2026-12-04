@@ -125,7 +125,7 @@ namespace GVFS.Common.NamedPipes
 
             if (previousOwner == currentThreadId)
             {
-                this.tracer.RelatedWarning(
+                this.tracer.RelatedWarning(10280,
                     null,
                     $"{nameof(this.TryBeginFailure)}: Re-entered while reporting a mount failure: {message}",
                     Keywords.Telemetry);
@@ -190,7 +190,7 @@ namespace GVFS.Common.NamedPipes
                 return true;
             }
 
-            this.tracer.RelatedWarning(
+            this.tracer.RelatedWarning(10281,
                 null,
                 $"{nameof(this.WaitForClientToReadFailure)}: No client read the mount failure within {timeoutMs}ms. Exiting anyway.",
                 Keywords.Telemetry);

@@ -282,7 +282,7 @@ namespace GVFS.Common.Git
 
             if (result.ExitCodeIsFailure)
             {
-                tracer.RelatedWarning("Git could not reject credentials: {0}", result.Errors);
+                tracer.RelatedWarning(10109, "Git could not reject credentials: {0}", result.Errors);
 
                 errorMessage = result.Errors;
                 return false;
@@ -310,7 +310,7 @@ namespace GVFS.Common.Git
 
             if (result.ExitCodeIsFailure)
             {
-                tracer.RelatedWarning("Git could not approve credentials: {0}", result.Errors);
+                tracer.RelatedWarning(10110, "Git could not approve credentials: {0}", result.Errors);
 
                 errorMessage = result.Errors;
                 return false;
@@ -335,7 +335,7 @@ namespace GVFS.Common.Git
             password = null;
             errorMessage = null;
 
-            using (ITracer activity = tracer.StartActivity("TryGetCertificatePassword", EventLevel.Informational))
+            using (ITracer activity = tracer.StartActivity(10111, "TryGetCertificatePassword", EventLevel.Informational))
             {
                 // Record whether the current process has a visible console window, using the same value
                 // GetGitProcess uses to decide whether to detach git from a hidden console. Capturing it
@@ -400,7 +400,7 @@ namespace GVFS.Common.Git
             password = null;
             errorMessage = null;
 
-            using (ITracer activity = tracer.StartActivity(nameof(this.TryGetCredential), EventLevel.Informational))
+            using (ITracer activity = tracer.StartActivity(10112, nameof(this.TryGetCredential), EventLevel.Informational))
             {
                 // Record whether the current process has a visible console window, using the same value
                 // GetGitProcess uses to decide whether to detach git from a hidden console. Capturing it
@@ -427,7 +427,7 @@ namespace GVFS.Common.Git
                     if (gitCredentialOutput.Errors.StartsWith("Operation timed out"))
                     {
                         errorMessage = "Credential manager did not respond within " + (timeoutMs / 1000) + " seconds";
-                        tracer.RelatedWarning(
+                        tracer.RelatedWarning(10113,
                             errorData,
                             "Git credential fill timed out after " + timeoutMs + "ms",
                             Keywords.Network | Keywords.Telemetry);
@@ -448,7 +448,7 @@ namespace GVFS.Common.Git
                 // when a prompt fails to appear.
                 EventMetadata consoleMetadata = new EventMetadata();
                 consoleMetadata.Add("hasVisibleConsoleWindow", hasVisibleConsoleWindow);
-                activity.RelatedInfo(consoleMetadata, "Credential fill console window visibility");
+                activity.RelatedInfo(10114, consoleMetadata, "Credential fill console window visibility");
 
                 // Some helpers return only a token. An absent username is valid;
                 // an absent password is not.
@@ -507,7 +507,7 @@ namespace GVFS.Common.Git
 
             if (Interlocked.CompareExchange(ref this.lastAuthenticationConfigurationTimestamp, now, previous) == previous)
             {
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10115,
                     EventLevel.Informational,
                     "AuthenticationConfiguration",
                     this.GetAuthenticationConfiguration(repoUrl, credentialFillEnvironment, tracer),
@@ -674,7 +674,7 @@ namespace GVFS.Common.Git
             {
                 value = null;
                 error = $"Cannot read '{settingName}': the enlistment directory is unavailable.";
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(11341, error);
                 return false;
             }
 
@@ -1449,7 +1449,7 @@ namespace GVFS.Common.Git
 
         private static void TraceCredentialFillFailure(ITracer tracer, EventMetadata errorData, string errors)
         {
-            tracer.RelatedWarning(errorData, "Git could not get credentials", Keywords.Network | Keywords.Telemetry);
+            tracer.RelatedWarning(10116, errorData, "Git could not get credentials", Keywords.Network | Keywords.Telemetry);
             TraceCredentialFillErrorOutput(tracer, errors);
         }
 
@@ -1457,7 +1457,7 @@ namespace GVFS.Common.Git
         {
             // Git can echo unparseable helper output, including secrets, to stderr. Telemetry events and
             // the error message that is returned to callers carry no stderr; the text stays in the local log.
-            tracer.RelatedWarning("Git credential fill error output: " + errors);
+            tracer.RelatedWarning(10117, "Git credential fill error output: " + errors);
         }
 
         private static string GetCredentialFillFailureMessage(Result result)
@@ -1469,7 +1469,7 @@ namespace GVFS.Common.Git
         {
             AddCredentialFillResult(errorData, result);
             errorData.Add("OutputKeys", GetCredentialOutputKeys(result.Output, result.OutputTruncated));
-            tracer.RelatedWarning(errorData, MissingPasswordErrorMessage, Keywords.Network | Keywords.Telemetry);
+            tracer.RelatedWarning(10118, errorData, MissingPasswordErrorMessage, Keywords.Network | Keywords.Telemetry);
         }
 
         /// <summary>

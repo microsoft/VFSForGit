@@ -45,6 +45,7 @@ namespace GVFS.Virtualization
 
         private GitStatusCache gitStatusCache;
         private bool enableGitStatusCache;
+        private bool virtualizationStarted;
 
         public FileSystemCallbacks(
             GVFSContext context,
@@ -126,7 +127,7 @@ namespace GVFS.Virtualization
             metadata.Add("placeholders.Count", this.placeholderDatabase.GetCount());
             metadata.Add("background.Count", this.backgroundFileSystemTaskRunner.Count);
             metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(FileSystemCallbacks)} created");
-            this.context.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(FileSystemCallbacks)}_Constructor", metadata);
+            this.context.Tracer.RelatedEvent(10653, EventLevel.Informational, $"{nameof(FileSystemCallbacks)}_Constructor", metadata);
         }
 
         public IProfilerOnlyIndexProjection GitIndexProjectionProfiler
@@ -178,6 +179,7 @@ namespace GVFS.Virtualization
                 return false;
             }
 
+            this.virtualizationStarted = true;
             return true;
         }
 
@@ -191,7 +193,11 @@ namespace GVFS.Virtualization
             this.backgroundFileSystemTaskRunner.Shutdown();
             this.GitIndexProjection.Shutdown();
             this.BlobSizes.Shutdown();
-            this.fileSystemVirtualizer.Stop();
+            if (this.virtualizationStarted)
+            {
+                this.fileSystemVirtualizer.Stop();
+                this.virtualizationStarted = false;
+            }
         }
 
         public void Dispose()
@@ -325,14 +331,14 @@ namespace GVFS.Virtualization
                 if (result.Result != FSResult.Ok)
                 {
                     errorMessage = $"{nameof(this.TryDehydrateFolder)} failed with {result.Result}";
-                    this.context.Tracer.RelatedError(errorMessage);
+                    this.context.Tracer.RelatedError(10654, errorMessage);
                 }
             }
             catch (Exception ex)
             {
                 errorMessage = $"{nameof(this.TryDehydrateFolder)} threw an exception - {ex.Message}";
                 EventMetadata metadata = this.CreateEventMetadata(relativePath, ex);
-                this.context.Tracer.RelatedError(metadata, errorMessage);
+                this.context.Tracer.RelatedError(10655, metadata, errorMessage);
             }
 
             if (!string.IsNullOrEmpty(errorMessage))
@@ -348,7 +354,7 @@ namespace GVFS.Virtualization
                         catch (Exception ex)
                         {
                             EventMetadata metadata = this.CreateEventMetadata(data.Path, ex);
-                            this.context.Tracer.RelatedError(metadata, $"{nameof(FileSystemCallbacks)}.{nameof(this.TryDehydrateFolder)} failed to add '{data.Path}' back into PlaceholderDatabase");
+                            this.context.Tracer.RelatedError(10656, metadata, $"{nameof(FileSystemCallbacks)}.{nameof(this.TryDehydrateFolder)} failed to add '{data.Path}' back into PlaceholderDatabase");
                         }
                     }
                 }
@@ -359,7 +365,7 @@ namespace GVFS.Virtualization
                     {
                         if (!this.modifiedPaths.TryAdd(modifiedPath, isFolder: modifiedPath.EndsWith(GVFSConstants.GitPathSeparatorString), isRetryable: out bool isRetryable))
                         {
-                            this.context.Tracer.RelatedError($"{nameof(FileSystemCallbacks)}.{nameof(this.TryDehydrateFolder)}: failed to add '{modifiedPath}' back into ModifiedPaths");
+                            this.context.Tracer.RelatedError(10657, $"{nameof(FileSystemCallbacks)}.{nameof(this.TryDehydrateFolder)}: failed to add '{modifiedPath}' back into ModifiedPaths");
                         }
                     }
                 }
@@ -461,7 +467,7 @@ namespace GVFS.Virtualization
                 // which is worse than failing. Fail safe and let the caller retry.
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("ExitCode", result.ExitCode);
-                this.context.Tracer.RelatedError(
+                this.context.Tracer.RelatedError(10658,
                     metadata,
                     nameof(this.AddStagedFilesToModifiedPaths) + ": git diff --cached output was truncated; refusing to update ModifiedPaths from a partial staged-file list");
                 return false;
@@ -514,7 +520,7 @@ namespace GVFS.Virtualization
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("ExitCode", result.ExitCode);
                 metadata.Add("Errors", result.Errors ?? string.Empty);
-                this.context.Tracer.RelatedError(
+                this.context.Tracer.RelatedError(10659,
                     metadata,
                     nameof(this.AddStagedFilesToModifiedPaths) + ": git diff --cached failed");
                 success = false;
@@ -543,7 +549,7 @@ namespace GVFS.Virtualization
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("pathCount", gitPaths.Count);
                         metadata.Add("error", result.Errors);
-                        this.context.Tracer.RelatedWarning(
+                        this.context.Tracer.RelatedWarning(10660,
                             metadata,
                             nameof(this.WriteStagedFilesToWorkingDirectory) + ": git checkout-index failed");
                     }
@@ -555,7 +561,7 @@ namespace GVFS.Virtualization
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("pathCount", gitPaths.Count);
                 metadata.Add("Exception", e.ToString());
-                this.context.Tracer.RelatedWarning(metadata, nameof(this.WriteStagedFilesToWorkingDirectory) + ": Failed to write files");
+                this.context.Tracer.RelatedWarning(10661, metadata, nameof(this.WriteStagedFilesToWorkingDirectory) + ": Failed to write files");
             }
 
             return allSucceeded;
@@ -577,7 +583,7 @@ namespace GVFS.Virtualization
                     { TracingConstants.MessageKey.WarningMessage, "Index modified without git holding GVFS lock" },
                 };
 
-                this.context.Tracer.RelatedEvent(EventLevel.Warning, $"{nameof(this.OnIndexFileChange)}_NoLock", metadata);
+                this.context.Tracer.RelatedEvent(10662, EventLevel.Warning, $"{nameof(this.OnIndexFileChange)}_NoLock", metadata);
             }
         }
 
@@ -780,7 +786,7 @@ namespace GVFS.Virtualization
                 catch (Exception e)
                 {
                     EventMetadata metadata = this.CreateEventMetadata(relativePath: null, exception: e);
-                    this.context.Tracer.RelatedWarning(metadata, "GetLogsHeadFileProperties: Exception thrown from GetFileProperties", Keywords.Telemetry);
+                    this.context.Tracer.RelatedWarning(10663, metadata, "GetLogsHeadFileProperties: Exception thrown from GetFileProperties", Keywords.Telemetry);
 
                     properties = FileProperties.DefaultFile;
 
@@ -1048,7 +1054,7 @@ namespace GVFS.Virtualization
                                         exceptionMetadata.Add("virtualPath", gitUpdate.VirtualPath);
                                         exceptionMetadata.Add(TracingConstants.MessageKey.InfoMessage, "DirectoryNotFoundException while traversing folder path");
                                         exceptionMetadata.Add("folderPath", folderPath);
-                                        this.context.Tracer.RelatedEvent(EventLevel.Informational, "DirectoryNotFoundWhileUpdatingModifiedPaths", exceptionMetadata);
+                                        this.context.Tracer.RelatedEvent(10664, EventLevel.Informational, "DirectoryNotFoundWhileUpdatingModifiedPaths", exceptionMetadata);
                                     }
                                     catch (IOException e)
                                     {
@@ -1144,7 +1150,7 @@ namespace GVFS.Virtualization
                 metadata.Add("Operation", gitUpdate.Operation.ToString());
                 metadata.Add(TracingConstants.MessageKey.WarningMessage, "Background operation failed");
                 metadata.Add(nameof(result), result.ToString());
-                this.context.Tracer.RelatedEvent(EventLevel.Warning, "FailedBackgroundOperation", metadata);
+                this.context.Tracer.RelatedEvent(10665, EventLevel.Warning, "FailedBackgroundOperation", metadata);
             }
 
             return result;

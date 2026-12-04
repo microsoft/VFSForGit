@@ -167,7 +167,7 @@ namespace GVFS.Common
                     diagnostics.ModifiedPathsExceptionHResult = ex.HResult;
                 }
 
-                tracer.RelatedWarning($"Failed to read modified paths file at {filePath}: {ex}");
+                tracer.RelatedWarning(10186, $"Failed to read modified paths file at {filePath}: {ex}");
             }
         }
 
@@ -287,7 +287,7 @@ namespace GVFS.Common
                         diagnostics.ModifiedPathsPipeExceptionHResult = ex.HResult;
                     }
 
-                    tracer.RelatedWarning($"Failed to load modified paths via named pipe: {ex}");
+                    tracer.RelatedWarning(10187, $"Failed to load modified paths via named pipe: {ex}");
                     return false;
                 }
 

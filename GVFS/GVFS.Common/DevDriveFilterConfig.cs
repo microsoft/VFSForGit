@@ -63,7 +63,7 @@ namespace GVFS.Common
                 || !readConfig(GVFSConstants.GitConfig.AutoAllowDevDriveFilter, out value, out error))
             {
                 error = $"Automatic filter allowance changes are disabled because the {source} configuration read failed. {error}";
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(11340, error);
                 return false;
             }
 

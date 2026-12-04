@@ -571,7 +571,7 @@ namespace GVFS.UnitTests.CommandLine
         {
             GVFSEnlistment enlistment = this.CreateEnlistment(isWorktree, gitBinPath: "git.exe");
             Directory.CreateDirectory(Path.GetDirectoryName(enlistment.GitIndexPath));
-            using (JsonTracer tracer = new JsonTracer("Microsoft-GVFS-Test", "IndexGeneration", disableTelemetry: true))
+            using (JsonTracer tracer = new JsonTracer(10598, "Microsoft-GVFS-Test", "IndexGeneration", disableTelemetry: true))
             using (IndexGenerationListener listener = new IndexGenerationListener())
             {
                 tracer.AddEventListener(listener);

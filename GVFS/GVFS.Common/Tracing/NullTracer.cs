@@ -22,67 +22,67 @@ namespace GVFS.Common.Tracing
 
         }
 
-        void ITracer.RelatedError(EventMetadata metadata, string message)
+        void ITracer.RelatedError([TracepointId] int tracepointId, EventMetadata metadata, string message)
         {
 
         }
 
-        void ITracer.RelatedError(EventMetadata metadata, string message, Keywords keywords)
+        void ITracer.RelatedError([TracepointId] int tracepointId, EventMetadata metadata, string message, Keywords keywords)
         {
 
         }
 
-        void ITracer.RelatedError(string message)
+        void ITracer.RelatedError([TracepointId] int tracepointId, string message)
         {
 
         }
 
-        void ITracer.RelatedError(string format, params object[] args)
+        void ITracer.RelatedError([TracepointId] int tracepointId, string format, params object[] args)
         {
 
         }
 
-        void ITracer.RelatedEvent(EventLevel level, string eventName, EventMetadata metadata)
+        void ITracer.RelatedEvent([TracepointId] int tracepointId, EventLevel level, string eventName, EventMetadata metadata)
         {
 
         }
 
-        void ITracer.RelatedEvent(EventLevel level, string eventName, EventMetadata metadata, Keywords keywords)
+        void ITracer.RelatedEvent([TracepointId] int tracepointId, EventLevel level, string eventName, EventMetadata metadata, Keywords keywords)
         {
 
         }
 
-        void ITracer.RelatedInfo(string message)
+        void ITracer.RelatedInfo([TracepointId] int tracepointId, string message)
         {
 
         }
 
-        void ITracer.RelatedInfo(string format, params object[] args)
+        void ITracer.RelatedInfo([TracepointId] int tracepointId, string format, params object[] args)
         {
 
         }
 
-        void ITracer.RelatedInfo(EventMetadata metadata, string message)
+        void ITracer.RelatedInfo([TracepointId] int tracepointId, EventMetadata metadata, string message)
         {
 
         }
 
-        void ITracer.RelatedWarning(EventMetadata metadata, string message)
+        void ITracer.RelatedWarning([TracepointId] int tracepointId, EventMetadata metadata, string message)
         {
 
         }
 
-        void ITracer.RelatedWarning(EventMetadata metadata, string message, Keywords keywords)
+        void ITracer.RelatedWarning([TracepointId] int tracepointId, EventMetadata metadata, string message, Keywords keywords)
         {
 
         }
 
-        void ITracer.RelatedWarning(string message)
+        void ITracer.RelatedWarning([TracepointId] int tracepointId, string message)
         {
 
         }
 
-        void ITracer.RelatedWarning(string format, params object[] args)
+        void ITracer.RelatedWarning([TracepointId] int tracepointId, string format, params object[] args)
         {
 
         }
@@ -92,17 +92,17 @@ namespace GVFS.Common.Tracing
 
         }
 
-        ITracer ITracer. StartActivity(string activityName, EventLevel level)
+        ITracer ITracer. StartActivity([TracepointId] int tracepointId, string activityName, EventLevel level)
         {
             return this;
         }
 
-        ITracer ITracer. StartActivity(string activityName, EventLevel level, EventMetadata metadata)
+        ITracer ITracer. StartActivity([TracepointId] int tracepointId, string activityName, EventLevel level, EventMetadata metadata)
         {
             return this;
         }
 
-        ITracer ITracer. StartActivity(string activityName, EventLevel level, Keywords startStopKeywords, EventMetadata metadata)
+        ITracer ITracer. StartActivity([TracepointId] int tracepointId, string activityName, EventLevel level, Keywords startStopKeywords, EventMetadata metadata)
         {
             return this;
         }

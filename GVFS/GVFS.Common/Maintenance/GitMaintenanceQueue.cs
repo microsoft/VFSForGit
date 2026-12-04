@@ -105,7 +105,7 @@ namespace GVFS.Common.Maintenance
             metadata.Add("Method", methodName);
             metadata.Add("ExceptionMessage", exception.Message);
             metadata.Add("StackTrace", exception.StackTrace);
-            this.context.Tracer.RelatedError(
+            this.context.Tracer.RelatedError(10222,
                 metadata: metadata,
                 message: area + ": Unexpected Exception while running maintenance steps (fatal): " + exception.Message,
                 keywords: Keywords.Telemetry);

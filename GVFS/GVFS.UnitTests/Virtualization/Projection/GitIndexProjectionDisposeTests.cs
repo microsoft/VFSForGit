@@ -9,6 +9,15 @@ namespace GVFS.UnitTests.Virtualization.Projection
     public class GitIndexProjectionDisposeTests
     {
         [TestCase]
+        public void ShutdownBeforeInitializeDoesNotRequireAParsingThread()
+        {
+            using (TestableGitIndexProjection projection = new TestableGitIndexProjection())
+            {
+                Assert.DoesNotThrow(projection.Shutdown);
+            }
+        }
+
+        [TestCase]
         public void DisposeDoesNotThrowWhenIndexParsingThreadIsStillRunning()
         {
             using (ManualResetEventSlim releaseParsingThread = new ManualResetEventSlim(false))

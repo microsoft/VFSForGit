@@ -9,6 +9,15 @@ namespace GVFS.UnitTests.Virtualization.Background
     public class BackgroundFileSystemTaskRunnerDisposeTests
     {
         [TestCase]
+        public void ShutdownBeforeStartDoesNotRequireABackgroundThread()
+        {
+            using (TestableBackgroundFileSystemTaskRunner runner = new TestableBackgroundFileSystemTaskRunner())
+            {
+                Assert.DoesNotThrow(runner.Shutdown);
+            }
+        }
+
+        [TestCase]
         public void DisposeDoesNotThrowWhenBackgroundThreadIsStillRunning()
         {
             using (ManualResetEventSlim releaseBackgroundThread = new ManualResetEventSlim(false))

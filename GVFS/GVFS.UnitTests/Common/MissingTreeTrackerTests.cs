@@ -59,14 +59,14 @@ namespace GVFS.UnitTests.Common
         private sealed class LockCheckingTracer : JsonTracer
         {
             public LockCheckingTracer()
-                : base("Microsoft-GVFS-Test", "EvictionLock", disableTelemetry: true)
+                : base(10632, "Microsoft-GVFS-Test", "EvictionLock", disableTelemetry: true)
             {
             }
 
             public MissingTreeTracker Tracker { get; set; }
             public List<EventMetadata> Events { get; } = new List<EventMetadata>();
 
-            public override void RelatedEvent(EventLevel level, string eventName, EventMetadata metadata, Keywords keyword)
+            public override void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string eventName, EventMetadata metadata, Keywords keyword)
             {
                 if (eventName == "EvictLruCommit")
                 {

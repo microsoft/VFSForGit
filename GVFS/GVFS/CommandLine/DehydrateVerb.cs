@@ -84,7 +84,7 @@ namespace GVFS.CommandLine
 
         protected override void Execute(GVFSEnlistment enlistment)
         {
-            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "Dehydrate"))
+            using (JsonTracer tracer = new JsonTracer(10729, GVFSConstants.GVFSEtwProviderName, "Dehydrate"))
             {
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Dehydrate),
@@ -600,7 +600,7 @@ from a parent of the folders list.
                     metadata.Add("Exception", exception.ToString());
                 }
 
-                tracer.RelatedError(metadata, $"{nameof(this.PrepareSrcFolder)}: TryPrepareFolderForCallbacks failed");
+                tracer.RelatedError(10730, metadata, $"{nameof(this.PrepareSrcFolder)}: TryPrepareFolderForCallbacks failed");
                 this.ReportErrorAndExit(tracer, "Failed to recreate the virtualization root: " + error);
             }
         }
@@ -804,7 +804,7 @@ from a parent of the folders list.
                     metadata.Add("Exception", exception.ToString());
                 }
 
-                tracer.RelatedError(metadata, "Cannot verify linked worktree registrations.");
+                tracer.RelatedError(10731, metadata, "Cannot verify linked worktree registrations.");
                 this.ReportErrorAndExit(
                     "Cannot verify linked worktree registrations. Full dehydrate is blocked. " + error + Environment.NewLine +
                     "Check access to the registration path. Use 'git worktree list' to inspect registrations. " + cleanupAdvice);
@@ -966,7 +966,7 @@ from a parent of the folders list.
         private void WriteMessage(ITracer tracer, string message)
         {
             this.Output.WriteLine(message);
-            tracer.RelatedEvent(
+            tracer.RelatedEvent(10732,
                 EventLevel.Informational,
                 "Dehydrate",
                 new EventMetadata
@@ -980,7 +980,7 @@ from a parent of the folders list.
             try
             {
                 action();
-                tracer.RelatedEvent(
+                tracer.RelatedEvent(10733,
                     EventLevel.Informational,
                     "TryIO",
                     new EventMetadata
@@ -994,7 +994,7 @@ from a parent of the folders list.
             catch (Exception e)
             {
                 error = e.Message;
-                tracer.RelatedError(
+                tracer.RelatedError(10734,
                     new EventMetadata
                     {
                         { "Description", description },

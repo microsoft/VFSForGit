@@ -15,6 +15,8 @@ namespace GVFS.Common.Tracing
         private readonly ConcurrentDictionary<EventListener, string> failedListeners = new ConcurrentDictionary<EventListener, string>();
 
         private readonly string activityName;
+        [TracepointId]
+        private readonly int activityTracepointId;
         private readonly Guid parentActivityId;
         private readonly Guid activityId;
         private readonly Stopwatch duration = Stopwatch.StartNew();
@@ -25,18 +27,19 @@ namespace GVFS.Common.Tracing
         private bool isDisposed = false;
         private bool stopped = false;
 
-        public JsonTracer(string providerName, string activityName, bool disableTelemetry = false)
-            : this(providerName, Guid.Empty, activityName, enlistmentId: null, mountId: null, disableTelemetry: disableTelemetry)
+        public JsonTracer([TracepointId] int tracepointId, string providerName, string activityName, bool disableTelemetry = false)
+            : this(tracepointId, providerName, Guid.Empty, activityName, enlistmentId: null, mountId: null, disableTelemetry: disableTelemetry)
         {
         }
 
-        public JsonTracer(string providerName, string activityName, string enlistmentId, string mountId, bool disableTelemetry = false)
-            : this(providerName, Guid.Empty, activityName, enlistmentId, mountId, disableTelemetry)
+        public JsonTracer([TracepointId] int tracepointId, string providerName, string activityName, string enlistmentId, string mountId, bool disableTelemetry = false)
+            : this(tracepointId, providerName, Guid.Empty, activityName, enlistmentId, mountId, disableTelemetry)
         {
         }
 
-        public JsonTracer(string providerName, Guid providerActivityId, string activityName, string enlistmentId, string mountId, bool disableTelemetry = false)
+        public JsonTracer([TracepointId] int tracepointId, string providerName, Guid providerActivityId, string activityName, string enlistmentId, string mountId, bool disableTelemetry = false)
             : this(
+                  tracepointId,
                   null,
                   providerActivityId,
                   activityName,
@@ -62,8 +65,15 @@ namespace GVFS.Common.Tracing
             }
         }
 
-        private JsonTracer(ConcurrentBag<EventListener> listeners, Guid parentActivityId, string activityName, EventLevel startStopLevel, Keywords startStopKeywords)
+        private JsonTracer([TracepointId] int tracepointId, ConcurrentBag<EventListener> listeners, Guid parentActivityId, string activityName, EventLevel startStopLevel, Keywords startStopKeywords)
         {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tracepointId);
+            if (!TracepointCatalog.IsRegistered(tracepointId))
+            {
+                throw new ArgumentOutOfRangeException(nameof(tracepointId), tracepointId, "Build the caller assembly with the tracepoint source generator enabled.");
+            }
+
+            this.activityTracepointId = tracepointId;
             this.listeners = listeners ?? new ConcurrentBag<EventListener>();
             this.parentActivityId = parentActivityId;
             this.activityName = activityName;
@@ -96,6 +106,28 @@ namespace GVFS.Common.Tracing
             {
                 daemonListener.GitCommandSessionId = sessionId;
             }
+        }
+
+        /// <summary>
+        /// Waits for pending telemetry write attempts within the timeout.
+        /// Listener diagnostics report transport failures; completion does not acknowledge collector receipt.
+        /// </summary>
+        public bool TryFlushTelemetry(TimeSpan timeout)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+
+            Stopwatch elapsed = Stopwatch.StartNew();
+            foreach (TelemetryDaemonEventListener listener in this.listeners.OfType<TelemetryDaemonEventListener>())
+            {
+                TimeSpan remaining = timeout - elapsed.Elapsed;
+                if (!listener.TryFlush(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero))
+                {
+                    this.RelatedWarning(11200, "Telemetry pipe flush timed out. Pending messages can be lost when the process exits.");
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         public void AddEventListener(EventListener listener)
@@ -154,77 +186,77 @@ namespace GVFS.Common.Tracing
             this.isDisposed = true;
         }
 
-        public virtual void RelatedEvent(EventLevel level, string eventName, EventMetadata metadata)
+        public virtual void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string eventName, EventMetadata metadata)
         {
-            this.RelatedEvent(level, eventName, metadata, Keywords.None);
+            this.RelatedEvent(tracepointId, level, eventName, metadata, Keywords.None);
         }
 
-        public virtual void RelatedEvent(EventLevel level, string eventName, EventMetadata metadata, Keywords keyword)
+        public virtual void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string eventName, EventMetadata metadata, Keywords keyword)
         {
-            this.WriteEvent(eventName, level, keyword, metadata, opcode: 0);
+            this.WriteEvent(tracepointId, eventName, level, keyword, metadata, opcode: 0);
         }
 
-        public virtual void RelatedInfo(string format, params object[] args)
+        public virtual void RelatedInfo([TracepointId] int tracepointId, string format, params object[] args)
         {
-            this.RelatedInfo(string.Format(format, args));
+            this.RelatedInfo(tracepointId, string.Format(format, args));
         }
 
-        public virtual void RelatedInfo(string message)
+        public virtual void RelatedInfo([TracepointId] int tracepointId, string message)
         {
-            this.RelatedInfo(new EventMetadata(), message);
+            this.RelatedInfo(tracepointId, new EventMetadata(), message);
         }
 
-        public virtual void RelatedInfo(EventMetadata metadata, string message)
+        public virtual void RelatedInfo([TracepointId] int tracepointId, EventMetadata metadata, string message)
         {
             metadata = metadata ?? new EventMetadata();
             metadata.Add(TracingConstants.MessageKey.InfoMessage, message);
-            this.RelatedEvent(EventLevel.Informational, "Information", metadata);
+            this.RelatedEvent(tracepointId, EventLevel.Informational, "Information", metadata);
         }
 
-        public virtual void RelatedWarning(EventMetadata metadata, string message)
+        public virtual void RelatedWarning([TracepointId] int tracepointId, EventMetadata metadata, string message)
         {
-            this.RelatedWarning(metadata, message, Keywords.None);
+            this.RelatedWarning(tracepointId, metadata, message, Keywords.None);
         }
 
-        public virtual void RelatedWarning(EventMetadata metadata, string message, Keywords keywords)
+        public virtual void RelatedWarning([TracepointId] int tracepointId, EventMetadata metadata, string message, Keywords keywords)
         {
             metadata = metadata ?? new EventMetadata();
             metadata[TracingConstants.MessageKey.WarningMessage] = message;
-            this.RelatedEvent(EventLevel.Warning, "Warning", metadata, keywords);
+            this.RelatedEvent(tracepointId, EventLevel.Warning, "Warning", metadata, keywords);
         }
 
-        public virtual void RelatedWarning(string message)
+        public virtual void RelatedWarning([TracepointId] int tracepointId, string message)
         {
             EventMetadata metadata = new EventMetadata();
-            this.RelatedWarning(metadata, message);
+            this.RelatedWarning(tracepointId, metadata, message);
         }
 
-        public virtual void RelatedWarning(string format, params object[] args)
+        public virtual void RelatedWarning([TracepointId] int tracepointId, string format, params object[] args)
         {
-            this.RelatedWarning(string.Format(format, args));
+            this.RelatedWarning(tracepointId, string.Format(format, args));
         }
 
-        public virtual void RelatedError(EventMetadata metadata, string message)
+        public virtual void RelatedError([TracepointId] int tracepointId, EventMetadata metadata, string message)
         {
-            this.RelatedError(metadata, message, Keywords.Telemetry);
+            this.RelatedError(tracepointId, metadata, message, Keywords.Telemetry);
         }
 
-        public virtual void RelatedError(EventMetadata metadata, string message, Keywords keywords)
+        public virtual void RelatedError([TracepointId] int tracepointId, EventMetadata metadata, string message, Keywords keywords)
         {
             metadata = metadata ?? new EventMetadata();
             metadata[TracingConstants.MessageKey.ErrorMessage] = message;
-            this.RelatedEvent(EventLevel.Error, GetCategorizedErrorEventName(keywords), metadata, keywords | Keywords.Telemetry);
+            this.RelatedEvent(tracepointId, EventLevel.Error, GetCategorizedErrorEventName(keywords), metadata, keywords | Keywords.Telemetry);
         }
 
-        public virtual void RelatedError(string message)
+        public virtual void RelatedError([TracepointId] int tracepointId, string message)
         {
             EventMetadata metadata = new EventMetadata();
-            this.RelatedError(metadata, message);
+            this.RelatedError(tracepointId, metadata, message);
         }
 
-        public virtual void RelatedError(string format, params object[] args)
+        public virtual void RelatedError([TracepointId] int tracepointId, string format, params object[] args)
         {
-            this.RelatedError(string.Format(format, args));
+            this.RelatedError(tracepointId, string.Format(format, args));
         }
 
         public TimeSpan Stop(EventMetadata metadata)
@@ -240,24 +272,24 @@ namespace GVFS.Common.Tracing
             metadata = metadata ?? new EventMetadata();
             metadata.Add("DurationMs", this.duration.ElapsedMilliseconds);
 
-            this.WriteEvent(this.activityName, this.startStopLevel, this.startStopKeywords, metadata, EventOpcode.Stop);
+            this.WriteEvent(this.activityTracepointId, this.activityName, this.startStopLevel, this.startStopKeywords, metadata, EventOpcode.Stop);
 
             return this.duration.Elapsed;
         }
 
-        public ITracer StartActivity(string childActivityName, EventLevel startStopLevel)
+        public ITracer StartActivity([TracepointId] int tracepointId, string childActivityName, EventLevel startStopLevel)
         {
-            return this.StartActivity(childActivityName, startStopLevel, null);
+            return this.StartActivity(tracepointId, childActivityName, startStopLevel, null);
         }
 
-        public ITracer StartActivity(string childActivityName, EventLevel startStopLevel, EventMetadata startMetadata)
+        public ITracer StartActivity([TracepointId] int tracepointId, string childActivityName, EventLevel startStopLevel, EventMetadata startMetadata)
         {
-            return this.StartActivity(childActivityName, startStopLevel, Keywords.None, startMetadata);
+            return this.StartActivity(tracepointId, childActivityName, startStopLevel, Keywords.None, startMetadata);
         }
 
-        public ITracer StartActivity(string childActivityName, EventLevel startStopLevel, Keywords startStopKeywords, EventMetadata startMetadata)
+        public ITracer StartActivity([TracepointId] int tracepointId, string childActivityName, EventLevel startStopLevel, Keywords startStopKeywords, EventMetadata startMetadata)
         {
-            JsonTracer subTracer = new JsonTracer(this.listeners, this.activityId, childActivityName, startStopLevel, startStopKeywords);
+            JsonTracer subTracer = new JsonTracer(tracepointId, this.listeners, this.activityId, childActivityName, startStopLevel, startStopKeywords);
 
             // Write the start event, disabling the Telemetry keyword so we will only dispatch telemetry at the end event.
             subTracer.WriteStartEvent(startMetadata, startStopKeywords & ~Keywords.Telemetry);
@@ -305,7 +337,7 @@ namespace GVFS.Common.Tracing
 
         public void WriteStartEvent(EventMetadata metadata, Keywords keywords)
         {
-            this.WriteEvent(this.activityName, this.startStopLevel, keywords, metadata, EventOpcode.Start);
+            this.WriteEvent(this.activityTracepointId, this.activityName, this.startStopLevel, keywords, metadata, EventOpcode.Start);
         }
 
         void IEventListenerEventSink.OnListenerRecovery(EventListener listener)
@@ -348,7 +380,7 @@ namespace GVFS.Common.Tracing
 
         private static TraceEventMessage CreateListenerRecoveryMessage(EventListener recoveredListener)
         {
-            return new TraceEventMessage
+            return new TraceEventMessage(10328)
             {
                 EventName = "TraceEventListenerRecovery",
                 Level = EventLevel.Informational,
@@ -363,7 +395,7 @@ namespace GVFS.Common.Tracing
 
         private static TraceEventMessage CreateListenerFailureMessage(EventListener failedListener, string errorMessage)
         {
-            return new TraceEventMessage
+            return new TraceEventMessage(10329)
             {
                 EventName = "TraceEventListenerFailure",
                 Level = EventLevel.Error,
@@ -377,7 +409,7 @@ namespace GVFS.Common.Tracing
             };
         }
 
-        private void WriteEvent(string eventName, EventLevel level, Keywords keywords, EventMetadata metadata, EventOpcode opcode)
+        private void WriteEvent([TracepointId] int tracepointId, string eventName, EventLevel level, Keywords keywords, EventMetadata metadata, EventOpcode opcode)
         {
             string jsonPayload = metadata != null ? EventMetadataConverter.SerializeToString(metadata) : null;
 
@@ -386,7 +418,7 @@ namespace GVFS.Common.Tracing
                 throw new ObjectDisposedException(nameof(JsonTracer));
             }
 
-            var message = new TraceEventMessage
+            TraceEventMessage message = new TraceEventMessage(tracepointId)
             {
                 EventName = eventName,
                 ActivityId = this.activityId,

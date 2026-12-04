@@ -8,4 +8,7 @@ SET RESULT=0
 
 %VFS_OUTDIR%\GVFS.UnitTests\bin\%CONFIGURATION%\net10.0-windows10.0.17763.0\win-%ARCH%\publish\GVFS.UnitTests.exe || SET RESULT=1
 
+REM Keep the unit-suite result file for coverage metadata.
+"%VFS_OUTDIR%\GVFS.CommandLine.Tests\bin\%CONFIGURATION%\net10.0-windows10.0.17763.0\win-%ARCH%\publish\GVFS.CommandLine.Tests.exe" --noresult || SET RESULT=1
+
 EXIT /b %RESULT%

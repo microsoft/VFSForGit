@@ -62,7 +62,7 @@ namespace GVFS.Service.Handlers
             }
             finally
             {
-                tracer.RelatedEvent(EventLevel.Informational, "DevDriveFilterRecovery_Summary", metadata, Keywords.Telemetry);
+                tracer.RelatedEvent(11359, EventLevel.Informational, "DevDriveFilterRecovery_Summary", metadata, Keywords.Telemetry);
             }
         }
     }

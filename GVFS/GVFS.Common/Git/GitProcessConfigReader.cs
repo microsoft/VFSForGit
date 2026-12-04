@@ -65,13 +65,13 @@ namespace GVFS.Common.Git
                 catch (OperationCanceledException) when (deadline.IsCancellationRequested)
                 {
                     error = $"The Git configuration read for '{key}' timed out.";
-                    tracer.RelatedWarning(error);
+                    tracer.RelatedWarning(11342, error);
                     return false;
                 }
                 catch (Exception e) when (e is GitConfigProcessException || e is Win32Exception || e is IOException || e is UnauthorizedAccessException)
                 {
                     error = $"The Git configuration read for '{key}' failed: {e.Message}";
-                    tracer.RelatedWarning($"{error} {e}");
+                    tracer.RelatedWarning(11343, $"{error} {e}");
                     return false;
                 }
             }

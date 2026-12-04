@@ -99,7 +99,7 @@ namespace GVFS.Common
                                 {
                                     EventMetadata metadata = CreateEventMetadata(lastException);
                                     metadata.Add("tmpFileCreateAttempts", tmpFileCreateAttempts);
-                                    this.Tracer.RelatedWarning(metadata, nameof(this.WriteAndReplaceDataFile) + ": Failed to create tmp file ... retrying");
+                                    this.Tracer.RelatedWarning(10057, metadata, nameof(this.WriteAndReplaceDataFile) + ": Failed to create tmp file ... retrying");
                                 }
 
                                 ++tmpFileCreateAttempts;
@@ -122,7 +122,7 @@ namespace GVFS.Common
                                     {
                                         EventMetadata metadata = CreateEventMetadata();
                                         metadata.Add("tmpFileMoveAttempts", tmpFileMoveAttempts);
-                                        this.Tracer.RelatedWarning(metadata, nameof(this.WriteAndReplaceDataFile) + ": tmp file is missing. Recreating tmp file.");
+                                        this.Tracer.RelatedWarning(10058, metadata, nameof(this.WriteAndReplaceDataFile) + ": tmp file is missing. Recreating tmp file.");
                                     }
 
                                     tmpFileCreated = false;
@@ -134,7 +134,7 @@ namespace GVFS.Common
                                 {
                                     EventMetadata metadata = CreateEventMetadata(e);
                                     metadata.Add("tmpFileMoveAttempts", tmpFileMoveAttempts);
-                                    this.Tracer.RelatedWarning(metadata, nameof(this.WriteAndReplaceDataFile) + ": Failed to overwrite data file ... retrying");
+                                    this.Tracer.RelatedWarning(10059, metadata, nameof(this.WriteAndReplaceDataFile) + ": Failed to overwrite data file ... retrying");
                                 }
 
                                 ++tmpFileMoveAttempts;
@@ -370,7 +370,7 @@ namespace GVFS.Common
                     {
                         EventMetadata metadata = CreateEventMetadata(lastException);
                         metadata.Add("attempts", attempts);
-                        this.Tracer.RelatedWarning(metadata, nameof(this.OpenOrCreateDataFile) + ": Failed to open data file stream ... retrying");
+                        this.Tracer.RelatedWarning(10060, metadata, nameof(this.OpenOrCreateDataFile) + ": Failed to open data file stream ... retrying");
                     }
 
                     ++attempts;

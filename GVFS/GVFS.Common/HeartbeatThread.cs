@@ -58,14 +58,14 @@ namespace GVFS.Common
                 metadata.Add("MinutesUptime", (long)(now - this.startTime).TotalMinutes);
                 metadata.Add("MinutesSinceLast", (int)(now - this.lastHeartBeatTime).TotalMinutes);
                 this.lastHeartBeatTime = now;
-                this.tracer.RelatedEvent(eventLevel, "Heartbeat", metadata, Keywords.Telemetry);
+                this.tracer.RelatedEvent(10191, eventLevel, "Heartbeat", metadata, Keywords.Telemetry);
             }
             catch (Exception e)
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Area", "HeartbeatThread");
                 metadata.Add("Exception", e.ToString());
-                this.tracer.RelatedWarning(metadata, "Swallowing unhandled exception in EmitHeartbeat", Keywords.Telemetry);
+                this.tracer.RelatedWarning(10192, metadata, "Swallowing unhandled exception in EmitHeartbeat", Keywords.Telemetry);
             }
         }
     }

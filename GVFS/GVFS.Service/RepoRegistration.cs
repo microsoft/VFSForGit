@@ -19,10 +19,8 @@ namespace GVFS.Service
         public string OwnerSID { get; set; }
         public bool IsActive { get; set; }
 
-        // Uses ServiceJsonContext (assembly-local source generator) instead of
-        // GVFSJsonOptions because RepoRegistration cannot be registered in
-        // GVFSJsonContext (GVFS.Common) — wrong assembly direction. The
-        // reflection fallback in GVFSJsonOptions fails under native AOT trimming.
+        // GVFS.Common cannot reference this service type, so its shared JSON context
+        // cannot register RepoRegistration. Use the service's generated metadata.
         public static RepoRegistration FromJson(string json)
         {
             return JsonSerializer.Deserialize(json, ServiceJsonContext.Default.RepoRegistration);

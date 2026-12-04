@@ -31,7 +31,7 @@ namespace GVFS.PerfProfiling
 
         private GVFSContext CreateContext()
         {
-            ITracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "GVFS.PerfProfiling", disableTelemetry: true);
+            ITracer tracer = new JsonTracer(10423, GVFSConstants.GVFSEtwProviderName, "GVFS.PerfProfiling", disableTelemetry: true);
 
             PhysicalFileSystem fileSystem = new PhysicalFileSystem();
             GitRepo gitRepo = new GitRepo(

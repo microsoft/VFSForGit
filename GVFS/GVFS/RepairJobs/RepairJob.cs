@@ -50,12 +50,12 @@ namespace GVFS.RepairJobs
             try
             {
                 File.Move(filePath, backupPath);
-                this.Tracer.RelatedEvent(EventLevel.Informational, "FileMoved", new EventMetadata { { "SourcePath", filePath }, { "DestinationPath", backupPath } });
+                this.Tracer.RelatedEvent(10810, EventLevel.Informational, "FileMoved", new EventMetadata { { "SourcePath", filePath }, { "DestinationPath", backupPath } });
             }
             catch (Exception e)
             {
                 messages.Add("Failed to back up " + filePath + " to " + backupPath);
-                this.Tracer.RelatedError("Exception while moving " + filePath + " to " + backupPath + ": " + e.ToString());
+                this.Tracer.RelatedError(10811, "Exception while moving " + filePath + " to " + backupPath + ": " + e.ToString());
                 return false;
             }
 
@@ -68,12 +68,12 @@ namespace GVFS.RepairJobs
             {
                 File.Delete(originalPath);
                 File.Move(backupPath, originalPath);
-                this.Tracer.RelatedEvent(EventLevel.Informational, "FileMoved", new EventMetadata { { "SourcePath", backupPath }, { "DestinationPath", originalPath } });
+                this.Tracer.RelatedEvent(10812, EventLevel.Informational, "FileMoved", new EventMetadata { { "SourcePath", backupPath }, { "DestinationPath", originalPath } });
             }
             catch (Exception e)
             {
                 messages.Add("Could not restore " + originalPath + " from " + backupPath);
-                this.Tracer.RelatedError("Exception while restoring " + originalPath + " from " + backupPath + ": " + e.ToString());
+                this.Tracer.RelatedError(10813, "Exception while restoring " + originalPath + " from " + backupPath + ": " + e.ToString());
             }
         }
 
@@ -82,11 +82,11 @@ namespace GVFS.RepairJobs
             try
             {
                 File.Delete(filePath);
-                this.Tracer.RelatedEvent(EventLevel.Informational, "FileDeleted", new EventMetadata { { "SourcePath", filePath } });
+                this.Tracer.RelatedEvent(10814, EventLevel.Informational, "FileDeleted", new EventMetadata { { "SourcePath", filePath } });
             }
             catch (Exception e)
             {
-                this.Tracer.RelatedError("Exception while deleting file " + filePath + ": " + e.ToString());
+                this.Tracer.RelatedError(10815, "Exception while deleting file " + filePath + ": " + e.ToString());
                 return false;
             }
 
@@ -98,11 +98,11 @@ namespace GVFS.RepairJobs
             try
             {
                 this.fileSystem.DeleteDirectory(filePath);
-                this.Tracer.RelatedEvent(EventLevel.Informational, "FolderDeleted", new EventMetadata { { "SourcePath", filePath } });
+                this.Tracer.RelatedEvent(10816, EventLevel.Informational, "FolderDeleted", new EventMetadata { { "SourcePath", filePath } });
             }
             catch (Exception e)
             {
-                this.Tracer.RelatedError("Exception while deleting folder " + filePath + ": " + e.ToString());
+                this.Tracer.RelatedError(10817, "Exception while deleting folder " + filePath + ": " + e.ToString());
                 return false;
             }
 
@@ -132,13 +132,13 @@ namespace GVFS.RepairJobs
                     // The index is valid, so it must not be replaced with an index built from HEAD.
                     // That would discard staged changes. The message tells the user how to expand it.
                     messages.Add(ex.Message);
-                    this.Tracer.RelatedInfo(ex.ToString());
+                    this.Tracer.RelatedInfo(10818, ex.ToString());
                     return IssueType.CantFix;
                 }
                 catch (Exception ex)
                 {
                     messages.Add("Failed to parse index at " + path);
-                    this.Tracer.RelatedInfo(ex.ToString());
+                    this.Tracer.RelatedInfo(10819, ex.ToString());
                     return IssueType.Fixable;
                 }
             }

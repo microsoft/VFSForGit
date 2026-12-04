@@ -38,7 +38,7 @@ namespace GVFS.Platform.Windows
             if (!PolicyLock.TryEnter(UpdateTimeout))
             {
                 error = "Another Dev Drive policy update is in progress. Retry the mount.";
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(11344, error);
                 return AllowFilterResult.Failed;
             }
 
@@ -47,7 +47,7 @@ namespace GVFS.Platform.Windows
                 if (processCleanupFailed)
                 {
                     error = "Automatic Dev Drive updates are disabled because a previous policy process did not stop. Restart GVFS.Service after that process exits.";
-                    tracer.RelatedWarning(error);
+                    tracer.RelatedWarning(11345, error);
                     return AllowFilterResult.Failed;
                 }
 
@@ -61,7 +61,7 @@ namespace GVFS.Platform.Windows
             catch (Exception e) when (e is Win32Exception || e is IOException || e is UnauthorizedAccessException || e is AggregateException)
             {
                 error = $"Failed to update the Dev Drive filter allowance. The saved policy can already include the change. {e.Message}";
-                tracer.RelatedWarning($"{nameof(TryAllowFilter)}: {e}");
+                tracer.RelatedWarning(11346, $"{nameof(TryAllowFilter)}: {e}");
                 return AllowFilterResult.Failed;
             }
             finally
@@ -101,7 +101,7 @@ namespace GVFS.Platform.Windows
             if (!new HashSet<string>(before.Volume, StringComparer.OrdinalIgnoreCase).SetEquals(current.Volume))
             {
                 error = "The volume filter allowance changed during the request. No update was attempted. Retry the mount.";
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(11347, error);
                 return AllowFilterResult.Failed;
             }
 
@@ -112,19 +112,19 @@ namespace GVFS.Platform.Windows
                 { "PreviousVolumeFilters", string.Join(",", current.Volume) },
                 { "RequestedVolumeFilters", string.Join(",", updated) },
             };
-            tracer.RelatedEvent(EventLevel.Informational, "DevDriveFilterPolicy_UpdateAttempt", audit, Keywords.Telemetry);
+            tracer.RelatedEvent(11348, EventLevel.Informational, "DevDriveFilterPolicy_UpdateAttempt", audit, Keywords.Telemetry);
 
             string volumeArgument = CommandLineEscaping.EscapeArgument(volumeRoot);
             ProcessResult write = runFsUtil($"devdrv setfiltersallowed /volume {volumeArgument} \"{string.Join(",", updated)}\"");
             audit.Add("ExitCode", write.ExitCode);
-            tracer.RelatedEvent(EventLevel.Informational, "DevDriveFilterPolicy_UpdateResult", audit, Keywords.Telemetry);
+            tracer.RelatedEvent(11349, EventLevel.Informational, "DevDriveFilterPolicy_UpdateResult", audit, Keywords.Telemetry);
 
             // On a busy volume fsutil can persist the allowance but fail to dismount.
             // Read back even after a nonzero exit; do not report an unverified write as success.
             if (!TryQueryPolicy(volumeRoot, runFsUtil, tracer, out Allowances verified, out string verifyError))
             {
                 error = $"The volume allowance update was attempted, but verification failed. {verifyError} {write.Output} {write.Errors}".Trim();
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(11350, error);
                 return AllowFilterResult.Failed;
             }
 
@@ -132,16 +132,16 @@ namespace GVFS.Platform.Windows
             if (missing.Count != 0)
             {
                 error = $"The saved volume allowance does not contain these expected filters: {string.Join(",", missing)}. {write.Output} {write.Errors}".Trim();
-                tracer.RelatedWarning(error);
+                tracer.RelatedWarning(11351, error);
                 return AllowFilterResult.Failed;
             }
 
             audit.Add("SavedVolumeFilters", string.Join(",", verified.Volume));
-            tracer.RelatedEvent(EventLevel.Informational, "DevDriveFilterPolicy_UpdateVerified", audit, Keywords.Telemetry);
+            tracer.RelatedEvent(11352, EventLevel.Informational, "DevDriveFilterPolicy_UpdateVerified", audit, Keywords.Telemetry);
             error = null;
             if (write.ExitCode != 0)
             {
-                tracer.RelatedWarning($"The volume allowance persists, but fsutil reported exit {write.ExitCode}: {write.Output} {write.Errors}");
+                tracer.RelatedWarning(11353, $"The volume allowance persists, but fsutil reported exit {write.ExitCode}: {write.Output} {write.Errors}");
                 return AllowFilterResult.RemountRequired;
             }
 
@@ -277,7 +277,7 @@ namespace GVFS.Platform.Windows
                 return true;
             }
 
-            tracer.RelatedWarning(error);
+            tracer.RelatedWarning(11354, error);
             return false;
         }
 
@@ -319,7 +319,7 @@ namespace GVFS.Platform.Windows
                     }
                     catch (Exception e) when (e is Win32Exception || e is AggregateException)
                     {
-                        tracer.RelatedWarning($"Failed to stop the timed-out fsutil process: {e}");
+                        tracer.RelatedWarning(11355, $"Failed to stop the timed-out fsutil process: {e}");
                     }
                 }))
                 {
@@ -360,7 +360,7 @@ namespace GVFS.Platform.Windows
                         catch (Exception e) when (e is Win32Exception || e is AggregateException)
                         {
                             processCleanupFailed = true;
-                            tracer.RelatedWarning($"Further Dev Drive policy updates are disabled because child cleanup failed: {e}");
+                            tracer.RelatedWarning(11356, $"Further Dev Drive policy updates are disabled because child cleanup failed: {e}");
                             throw;
                         }
                     }

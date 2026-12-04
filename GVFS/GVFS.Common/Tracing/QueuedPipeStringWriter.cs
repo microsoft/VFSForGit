@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 using System.IO.Pipes;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace GVFS.Common.Tracing
 {
@@ -25,7 +27,7 @@ namespace GVFS.Common.Tracing
 
         private readonly Func<NamedPipeClientStream> createPipeFunc;
         private readonly IQueuedPipeStringWriterEventSink eventSink;
-        private readonly BlockingCollection<string> queue;
+        private readonly BlockingCollection<(string Message, TaskCompletionSource<bool> FlushCompletion)> queue;
 
         private Thread writerThread;
         private NamedPipeClientStream pipeClient;
@@ -36,7 +38,8 @@ namespace GVFS.Common.Tracing
         {
             this.createPipeFunc = createPipeFunc;
             this.eventSink = eventSink;
-            this.queue = new BlockingCollection<string>(new ConcurrentQueue<string>(), boundedCapacity: maxQueueSize);
+            this.queue = new BlockingCollection<(string, TaskCompletionSource<bool>)>(
+                new ConcurrentQueue<(string, TaskCompletionSource<bool>)>(), boundedCapacity: maxQueueSize);
         }
 
         public void Start()
@@ -67,7 +70,31 @@ namespace GVFS.Common.Tracing
                 throw new ObjectDisposedException(nameof(QueuedPipeStringWriter));
             }
 
-            return this.queue.TryAdd(message);
+            return this.queue.TryAdd((message, null));
+        }
+
+        /// <summary>
+        /// Waits for write attempts for all previously queued messages, including an in-flight write.
+        /// Completion does not acknowledge collector receipt or backend ingestion.
+        /// </summary>
+        public bool TryFlush(TimeSpan timeout)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+
+            if (this.isDisposed)
+            {
+                throw new ObjectDisposedException(nameof(QueuedPipeStringWriter));
+            }
+
+            Stopwatch elapsed = Stopwatch.StartNew();
+            TaskCompletionSource<bool> completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!this.queue.TryAdd((null, completion), timeout))
+            {
+                return false;
+            }
+
+            TimeSpan remaining = timeout - elapsed.Elapsed;
+            return completion.Task.IsCompleted || (remaining > TimeSpan.Zero && completion.Task.Wait(remaining));
         }
 
         public void Stop()
@@ -123,13 +150,14 @@ namespace GVFS.Common.Tracing
             // Drain the queue of all messages currently in the queue.
             // TryTake() using an infinite timeout will block until either a message is available (returns true)
             // or the queue has been marked as completed _and_ is empty (returns false).
-            string message;
-            while (this.queue.TryTake(out message, Timeout.Infinite))
+            while (this.queue.TryTake(out (string Message, TaskCompletionSource<bool> FlushCompletion) item, Timeout.Infinite))
             {
-                if (message != null)
+                if (item.Message != null)
                 {
-                    this.WriteMessage(message);
+                    this.WriteMessage(item.Message);
                 }
+
+                item.FlushCompletion?.SetResult(true);
             }
 
             this.RaiseStateChanged(QueuedPipeStringWriterState.Stopped, null);

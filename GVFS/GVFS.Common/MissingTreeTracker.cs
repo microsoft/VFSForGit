@@ -155,7 +155,7 @@ namespace GVFS.Common
                 metadata.Add("CompletedCommit", commitSha);
                 metadata.Add("RemainingCommits", this.commitNodes.Count);
                 metadata.Add("RemainingTrees", this.commitsByTree.Count);
-                this.tracer.RelatedEvent(EventLevel.Informational, nameof(this.MarkCommitComplete), metadata, Keywords.Telemetry);
+                this.tracer.RelatedEvent(10273, EventLevel.Informational, nameof(this.MarkCommitComplete), metadata, Keywords.Telemetry);
             }
         }
 
@@ -245,7 +245,7 @@ namespace GVFS.Common
                     { "EvictionCount", telemetry.SuccessCount },
                 };
                 metadata.SetTelemetryAggregation(nameof(this.EvictLruCommit), TelemetryFailureCategory.None, "Succeeded", telemetry.SuccessCount);
-                this.tracer.RelatedEvent(EventLevel.Informational, nameof(this.EvictLruCommit), metadata, Keywords.Telemetry);
+                this.tracer.RelatedEvent(10274, EventLevel.Informational, nameof(this.EvictLruCommit), metadata, Keywords.Telemetry);
             }
 
             if (telemetry.FailureCount > 0)
@@ -258,7 +258,7 @@ namespace GVFS.Common
                     { "CouldNotEvictCount", telemetry.FailureCount },
                 };
                 metadata.SetTelemetryAggregation(nameof(this.EvictLruCommit), TelemetryFailureCategory.EvictionUnavailable, "CouldNotEvict", telemetry.FailureCount);
-                this.tracer.RelatedEvent(EventLevel.Warning, $"{nameof(this.EvictLruCommit)}CouldNotEvict", metadata, Keywords.Telemetry);
+                this.tracer.RelatedEvent(10275, EventLevel.Warning, $"{nameof(this.EvictLruCommit)}CouldNotEvict", metadata, Keywords.Telemetry);
             }
         }
 

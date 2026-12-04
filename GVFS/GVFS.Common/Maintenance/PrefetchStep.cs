@@ -84,7 +84,7 @@ namespace GVFS.Common.Maintenance
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                tracer.RelatedWarning(
+                tracer.RelatedWarning(10256,
                     new EventMetadata
                     {
                         { nameof(gitPackRoot), gitPackRoot },
@@ -189,7 +189,7 @@ namespace GVFS.Common.Maintenance
 
             if (!this.TryGetMaxGoodPrefetchTimestamp(out last, out error))
             {
-                this.Context.Tracer.RelatedError(error);
+                this.Context.Tracer.RelatedError(10257, error);
                 return;
             }
 
@@ -201,7 +201,7 @@ namespace GVFS.Common.Maintenance
                  * If users want to prefetch after cloning with "--no-prefetch", they can run
                  * "gvfs prefetch" manually. Also, "git pull" and "git fetch" will run prefetch
                  * as a pre-command hook. */
-                this.Context.Tracer.RelatedInfo(this.Area + ": Skipping prefetch since there are no existing prefetch packs");
+                this.Context.Tracer.RelatedInfo(10258, this.Area + ": Skipping prefetch since there are no existing prefetch packs");
                 return;
             }
 
@@ -210,7 +210,7 @@ namespace GVFS.Common.Maintenance
 
             if (now <= lastDateTime + this.timeBetweenPrefetches)
             {
-                this.Context.Tracer.RelatedInfo(this.Area + ": Skipping prefetch since most-recent prefetch ({0}) is too close to now ({1})", lastDateTime, now);
+                this.Context.Tracer.RelatedInfo(10259, this.Area + ": Skipping prefetch since most-recent prefetch ({0}) is too close to now ({1})", lastDateTime, now);
                 return;
             }
 
@@ -224,7 +224,7 @@ namespace GVFS.Common.Maintenance
 
             if (!string.IsNullOrEmpty(error))
             {
-                this.Context.Tracer.RelatedWarning(
+                this.Context.Tracer.RelatedWarning(10260,
                     metadata: this.CreateEventMetadata(),
                     message: $"{nameof(this.TryPrefetchCommitsAndTrees)} failed with error '{error}'",
                     keywords: Keywords.Telemetry);
@@ -241,7 +241,7 @@ namespace GVFS.Common.Maintenance
                 if (attempt == WaitingOnLockLogThreshold)
                 {
                     attempt = 0;
-                    tracer.RelatedInfo("WaitUntilLockIsAcquired: Waiting to acquire prefetch lock");
+                    tracer.RelatedInfo(10261, "WaitUntilLockIsAcquired: Waiting to acquire prefetch lock");
                 }
             }
         }
@@ -279,7 +279,7 @@ namespace GVFS.Common.Maintenance
                     {
                         firstBadPack = i;
 
-                        this.Context.Tracer.RelatedWarning(metadata, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}: Found pack file that's missing idx file, and failed to regenerate idx");
+                        this.Context.Tracer.RelatedWarning(10262, metadata, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}: Found pack file that's missing idx file, and failed to regenerate idx");
                         break;
                     }
                     else
@@ -287,7 +287,7 @@ namespace GVFS.Common.Maintenance
                         maxGoodTimestamp = timestamp;
 
                         metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}: Found pack file that's missing idx file, and regenerated idx");
-                        this.Context.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_RebuildIdx", metadata);
+                        this.Context.Tracer.RelatedEvent(10263, EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_RebuildIdx", metadata);
                     }
                 }
                 else
@@ -313,7 +313,7 @@ namespace GVFS.Common.Maintenance
                 string midxPath = Path.Combine(this.Context.Enlistment.GitPackRoot, "multi-pack-index");
                 metadata.Add("path", midxPath);
                 metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)} deleting multi-pack-index");
-                this.Context.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_DeleteMultiPack_index", metadata);
+                this.Context.Tracer.RelatedEvent(10264, EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_DeleteMultiPack_index", metadata);
 
                 if (!this.Context.FileSystem.TryWaitForDelete(this.Context.Tracer, midxPath, IoFailureRetryDelayMS, MaxDeleteRetries, RetryLoggingThreshold))
                 {
@@ -336,7 +336,7 @@ namespace GVFS.Common.Maintenance
                     metadata = this.CreateEventMetadata();
                     metadata.Add("path", idxPath);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)} deleting bad idx file");
-                    this.Context.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_DeleteBadIdx", metadata);
+                    this.Context.Tracer.RelatedEvent(10265, EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_DeleteBadIdx", metadata);
 
                     // We need to close the LibGit2 repo data in order to delete .idx files.
                     // Close inside the loop to only close if necessary, reopen outside the loop
@@ -352,7 +352,7 @@ namespace GVFS.Common.Maintenance
                     metadata = this.CreateEventMetadata();
                     metadata.Add("path", packPath);
                     metadata.Add(TracingConstants.MessageKey.InfoMessage, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)} deleting bad pack file");
-                    this.Context.Tracer.RelatedEvent(EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_DeleteBadPack", metadata);
+                    this.Context.Tracer.RelatedEvent(10266, EventLevel.Informational, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}_DeleteBadPack", metadata);
 
                     if (!this.Context.FileSystem.TryWaitForDelete(this.Context.Tracer, packPath, IoFailureRetryDelayMS, MaxDeleteRetries, RetryLoggingThreshold))
                     {
@@ -388,7 +388,7 @@ namespace GVFS.Common.Maintenance
             {
                 if (!pipeClient.Connect())
                 {
-                    this.Context.Tracer.RelatedWarning(
+                    this.Context.Tracer.RelatedWarning(10267,
                         metadata: this.CreateEventMetadata(),
                         message: "Failed to connect to GVFS.Mount process. Skipping post-fetch job request.",
                         keywords: Keywords.Telemetry);
@@ -402,11 +402,11 @@ namespace GVFS.Common.Maintenance
 
                     if (pipeClient.TryReadResponse(out response))
                     {
-                        this.Context.Tracer.RelatedInfo("Requested post-fetch job with resonse '{0}'", response.Header);
+                        this.Context.Tracer.RelatedInfo(10268, "Requested post-fetch job with resonse '{0}'", response.Header);
                     }
                     else
                     {
-                        this.Context.Tracer.RelatedWarning(
+                        this.Context.Tracer.RelatedWarning(10269,
                             metadata: this.CreateEventMetadata(),
                             message: "Requested post-fetch job failed to respond",
                             keywords: Keywords.Telemetry);
@@ -414,7 +414,7 @@ namespace GVFS.Common.Maintenance
                 }
                 else
                 {
-                    this.Context.Tracer.RelatedWarning(
+                    this.Context.Tracer.RelatedWarning(10270,
                         metadata: this.CreateEventMetadata(),
                         message: "Message to named pipe failed to send, skipping post-fetch job request.",
                         keywords: Keywords.Telemetry);
@@ -446,7 +446,7 @@ namespace GVFS.Common.Maintenance
                                          .FirstOrDefault();
             if (info == null)
             {
-                this.Context.Tracer.RelatedWarning(this.CreateEventMetadata(), $"Could not find latest prefetch pack, starting with {prefix}");
+                this.Context.Tracer.RelatedWarning(10271, this.CreateEventMetadata(), $"Could not find latest prefetch pack, starting with {prefix}");
                 return;
             }
 
@@ -454,7 +454,7 @@ namespace GVFS.Common.Maintenance
 
             if (!this.Context.FileSystem.TryWriteAllText(newKeepFile, string.Empty))
             {
-                this.Context.Tracer.RelatedWarning(this.CreateEventMetadata(), $"Failed to create .keep file at {newKeepFile}");
+                this.Context.Tracer.RelatedWarning(10272, this.CreateEventMetadata(), $"Failed to create .keep file at {newKeepFile}");
                 return;
             }
 

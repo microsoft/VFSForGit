@@ -284,7 +284,7 @@ namespace GVFS.UnitTests.Http
         [Category(CategoryConstants.ExceptionExpected)]
         public void DisposedRootTracerDoesNotChangeTheReadFailureOrExitTheProcess()
         {
-            using JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "body-test", disableTelemetry: true);
+            using JsonTracer tracer = new JsonTracer(10633, GVFSConstants.GVFSEtwProviderName, "body-test", disableTelemetry: true);
             using HttpResponseStream stream = new HttpResponseStream(
                 new BlockingReadStream(), TimeSpan.FromMilliseconds(200), CancellationToken.None,
                 tracer, progressInterval: TimeSpan.FromMilliseconds(20));
@@ -419,16 +419,16 @@ namespace GVFS.UnitTests.Http
             int reports = 0;
             EventMetadata warningMetadata = null;
             string warningMessage = null;
-            tracer.Setup(item => item.RelatedEvent(
+            tracer.Setup(item => item.RelatedEvent(It.IsAny<int>(),
                 It.IsAny<EventLevel>(), It.IsAny<string>(), It.IsAny<EventMetadata>(), It.IsAny<Keywords>()))
                 .Callback(() =>
                 {
                     Interlocked.Increment(ref reports);
                     throw new InvalidOperationException("diagnostic failure");
                 });
-            tracer.Setup(item => item.RelatedWarning(
+            tracer.Setup(item => item.RelatedWarning(It.IsAny<int>(),
                 It.IsAny<EventMetadata>(), It.IsAny<string>(), It.IsAny<Keywords>()))
-                .Callback<EventMetadata, string, Keywords>((metadata, message, keyword) =>
+                .Callback<int, EventMetadata, string, Keywords>((tracepointId, metadata, message, keyword) =>
                 {
                     warningMetadata = metadata;
                     warningMessage = message;
@@ -446,7 +446,7 @@ namespace GVFS.UnitTests.Http
             warningMetadata["ResponseId"].ShouldEqual(stream.ResponseId);
             warningMessage.ShouldContain("Further reports for this response are disabled.");
             reports.ShouldEqual(failReportConstruction ? 0 : 1);
-            tracer.Verify(item => item.RelatedWarning(
+            tracer.Verify(item => item.RelatedWarning(It.IsAny<int>(),
                 It.IsAny<EventMetadata>(), It.IsAny<string>(), It.IsAny<Keywords>()), Times.Once);
         }
 
@@ -456,10 +456,10 @@ namespace GVFS.UnitTests.Http
         {
             Mock<ITracer> tracer = new Mock<ITracer>();
             using ManualResetEventSlim warningReported = new ManualResetEventSlim();
-            tracer.Setup(item => item.RelatedEvent(
+            tracer.Setup(item => item.RelatedEvent(It.IsAny<int>(),
                 It.IsAny<EventLevel>(), It.IsAny<string>(), It.IsAny<EventMetadata>(), It.IsAny<Keywords>()))
                 .Throws(new InvalidOperationException("diagnostic failure"));
-            tracer.Setup(item => item.RelatedWarning(
+            tracer.Setup(item => item.RelatedWarning(It.IsAny<int>(),
                 It.IsAny<EventMetadata>(), It.IsAny<string>(), It.IsAny<Keywords>()))
                 .Callback(() => warningReported.Set());
             using HttpResponseStream stream = new HttpResponseStream(
@@ -470,7 +470,7 @@ namespace GVFS.UnitTests.Http
             stream.ReadByte().ShouldEqual(2);
             stream.ReadByte().ShouldEqual(-1);
             stream.ReadFailed.ShouldEqual(false);
-            tracer.Verify(item => item.RelatedEvent(
+            tracer.Verify(item => item.RelatedEvent(It.IsAny<int>(),
                 It.IsAny<EventLevel>(), It.IsAny<string>(), It.IsAny<EventMetadata>(), It.IsAny<Keywords>()), Times.Once);
         }
 
@@ -493,10 +493,10 @@ namespace GVFS.UnitTests.Http
         public void DiagnosticWarningFailureUsesStandardErrorWithoutChangingTheRead()
         {
             Mock<ITracer> tracer = new Mock<ITracer>();
-            tracer.Setup(item => item.RelatedEvent(
+            tracer.Setup(item => item.RelatedEvent(It.IsAny<int>(),
                 It.IsAny<EventLevel>(), It.IsAny<string>(), It.IsAny<EventMetadata>(), It.IsAny<Keywords>()))
                 .Throws(new InvalidOperationException("diagnostic failure"));
-            tracer.Setup(item => item.RelatedWarning(
+            tracer.Setup(item => item.RelatedWarning(It.IsAny<int>(),
                 It.IsAny<EventMetadata>(), It.IsAny<string>(), It.IsAny<Keywords>()))
                 .Throws(new IOException("warning failure"));
             TextWriter previousError = Console.Error;
@@ -519,7 +519,7 @@ namespace GVFS.UnitTests.Http
         [Category(CategoryConstants.ExceptionExpected)]
         public void FailedDiagnosticListenerDoesNotInterruptTheTransfer()
         {
-            using JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "body-test", disableTelemetry: true);
+            using JsonTracer tracer = new JsonTracer(10634, GVFSConstants.GVFSEtwProviderName, "body-test", disableTelemetry: true);
             using ManualResetEventSlim progress = new ManualResetEventSlim();
             tracer.AddEventListener(new FailingBodyListener(tracer, progress));
             using HttpResponseStream stream = new HttpResponseStream(

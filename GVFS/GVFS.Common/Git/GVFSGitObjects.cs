@@ -106,7 +106,7 @@ namespace GVFS.Common.Git
                 metadata.Add("sha", SHA1Util.ToLoggableShaString(sha));
                 metadata.Add("RequestSource", requestSource.ToString());
                 metadata.Add(TracingConstants.MessageKey.WarningMessage, "TryCopyBlobContentStream: Refusing to hydrate blob with malformed SHA");
-                this.Tracer.RelatedEvent(EventLevel.Warning, nameof(this.TryCopyBlobContentStream) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
+                this.Tracer.RelatedEvent(10133, EventLevel.Warning, nameof(this.TryCopyBlobContentStream) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
 
                 failureCategory = BlobHydrationFailureCategory.Unexpected;
                 return false;
@@ -200,11 +200,11 @@ namespace GVFS.Common.Git
                     string message = "TryCopyBlobContentStream: Failed to provide blob contents";
                     if (errorArgs.WillRetry)
                     {
-                        this.Tracer.RelatedWarning(metadata, message, Keywords.Telemetry);
+                        this.Tracer.RelatedWarning(10134, metadata, message, Keywords.Telemetry);
                     }
                     else
                     {
-                        this.Tracer.RelatedError(metadata, message);
+                        this.Tracer.RelatedError(10135, metadata, message);
                     }
                 };
 
@@ -282,7 +282,7 @@ namespace GVFS.Common.Git
                 metadata.Add("sha", SHA1Util.ToLoggableShaString(objectId));
                 metadata.Add("RequestSource", requestSource.ToString());
                 metadata.Add(TracingConstants.MessageKey.WarningMessage, nameof(this.TryDownloadAndSaveObject) + ": Refusing to download object with malformed SHA");
-                this.Tracer.RelatedEvent(EventLevel.Warning, nameof(this.TryDownloadAndSaveObject) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
+                this.Tracer.RelatedEvent(10136, EventLevel.Warning, nameof(this.TryDownloadAndSaveObject) + "_MalformedBlobSha", metadata, Keywords.Telemetry);
 
                 return new DownloadAttemptResult(DownloadAndSaveObjectResult.Error, httpStatusCode: null);
             }
@@ -317,7 +317,7 @@ namespace GVFS.Common.Git
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("objectId", objectId);
                     metadata.Add("requestSource", requestSource.ToString());
-                    this.Context.Tracer.RelatedEvent(EventLevel.Informational, "TryDownloadAndSaveObject_CoalescedRequest", metadata);
+                    this.Context.Tracer.RelatedEvent(10137, EventLevel.Informational, "TryDownloadAndSaveObject_CoalescedRequest", metadata);
                 }
 
                 try
@@ -327,7 +327,7 @@ namespace GVFS.Common.Git
                 catch (OperationCanceledException) when (
                     !ReferenceEquals(lazy, newLazy) && !cancellationToken.IsCancellationRequested)
                 {
-                    this.Context.Tracer.RelatedEvent(
+                    this.Context.Tracer.RelatedEvent(10138,
                         EventLevel.Informational,
                         "TryDownloadAndSaveObject_CoalescedCancellation",
                         new EventMetadata { { "objectId", objectId }, { "requestSource", requestSource.ToString() } });

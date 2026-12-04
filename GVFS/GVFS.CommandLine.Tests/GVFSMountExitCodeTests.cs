@@ -13,7 +13,10 @@ namespace GVFS.CommandLine.Tests
         [OneTimeSetUp]
         public void SetUp()
         {
-            GVFSPlatformLoader.Initialize();
+            if (GVFSPlatform.Instance == null)
+            {
+                GVFSPlatformLoader.Initialize();
+            }
         }
 
         [Test]

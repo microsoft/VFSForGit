@@ -44,7 +44,7 @@ namespace GVFS.Service
         /// </summary>
         public void Start()
         {
-            this.tracer.RelatedInfo($"{nameof(PendingUpgradeMonitor)}: Starting mount process monitor for pending upgrade");
+            this.tracer.RelatedInfo(10576, $"{nameof(PendingUpgradeMonitor)}: Starting mount process monitor for pending upgrade");
             this.RegisterOnMountProcesses();
         }
 
@@ -86,20 +86,20 @@ namespace GVFS.Service
                 }
                 catch (Exception ex)
                 {
-                    this.tracer.RelatedWarning(
+                    this.tracer.RelatedWarning(10577,
                         $"{nameof(PendingUpgradeMonitor)}: Failed to enumerate mount processes: {ex.Message}");
                     return;
                 }
 
                 if (mountProcesses.Count == 0)
                 {
-                    this.tracer.RelatedInfo(
+                    this.tracer.RelatedInfo(10578,
                         $"{nameof(PendingUpgradeMonitor)}: No mount processes found, scheduling upgrade check");
                     this.ScheduleDebouncedCheck();
                     return;
                 }
 
-                this.tracer.RelatedInfo(
+                this.tracer.RelatedInfo(10579,
                     $"{nameof(PendingUpgradeMonitor)}: Monitoring {mountProcesses.Count} mount process(es) for exit");
 
                 bool anyAlive = false;
@@ -133,7 +133,7 @@ namespace GVFS.Service
                     }
                     catch (Win32Exception ex)
                     {
-                        this.tracer.RelatedWarning(
+                        this.tracer.RelatedWarning(10580,
                             $"{nameof(PendingUpgradeMonitor)}: Cannot monitor PID {process.Id}: {ex.Message}");
                         if (!added)
                         {
@@ -161,7 +161,7 @@ namespace GVFS.Service
             {
             }
 
-            this.tracer.RelatedInfo(
+            this.tracer.RelatedInfo(10581,
                 $"{nameof(PendingUpgradeMonitor)}: Mount process exited (PID {pid})");
 
             lock (this.syncLock)
@@ -204,7 +204,7 @@ namespace GVFS.Service
                 }
             }
 
-            this.tracer.RelatedInfo(
+            this.tracer.RelatedInfo(10582,
                 $"{nameof(PendingUpgradeMonitor)}: Checking pending upgrade after mount process exit");
 
             UpgradeResult result = PendingUpgradeHandler.TryApplyPendingUpgrade(this.tracer);
@@ -219,25 +219,25 @@ namespace GVFS.Service
                 switch (result)
                 {
                     case UpgradeResult.DeferredMountsRunning:
-                        this.tracer.RelatedInfo(
+                        this.tracer.RelatedInfo(10583,
                             $"{nameof(PendingUpgradeMonitor)}: New mounts detected, re-registering");
                         this.RegisterOnMountProcesses();
                         break;
 
                     case UpgradeResult.Applied:
-                        this.tracer.RelatedInfo(
+                        this.tracer.RelatedInfo(10584,
                             $"{nameof(PendingUpgradeMonitor)}: Upgrade applied successfully, stopping monitor");
                         this.CleanupTrackedProcesses();
                         break;
 
                     case UpgradeResult.NoPending:
-                        this.tracer.RelatedInfo(
+                        this.tracer.RelatedInfo(10585,
                             $"{nameof(PendingUpgradeMonitor)}: No pending upgrade, stopping monitor");
                         this.CleanupTrackedProcesses();
                         break;
 
                     default:
-                        this.tracer.RelatedWarning(
+                        this.tracer.RelatedWarning(10586,
                             $"{nameof(PendingUpgradeMonitor)}: Upgrade returned {result}, stopping monitor");
                         this.CleanupTrackedProcesses();
                         break;

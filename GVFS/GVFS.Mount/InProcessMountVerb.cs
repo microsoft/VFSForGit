@@ -5,6 +5,7 @@ using GVFS.Common.Tracing;
 using System;
 using System.CommandLine;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -137,10 +138,10 @@ namespace GVFS.Mount
                 enlistmentId = enlistment.GetEnlistmentId();
             }
 
-            JsonTracer tracer = this.CreateTracer(enlistment, enlistmentId, mountId, verbosity, keywords);
+            (JsonTracer tracer, MountProcessResources mountResources) = this.CreateTracer(enlistment, enlistmentId, mountId, verbosity, keywords);
             if (primaryEnlistmentIdError != null)
             {
-                tracer.RelatedWarning(
+                tracer.RelatedWarning(10417,
                     new EventMetadata { { "Error", primaryEnlistmentIdError } },
                     "Could not read the primary enlistment ID",
                     Keywords.Telemetry);
@@ -179,11 +180,11 @@ namespace GVFS.Mount
                 GitStatusCacheConfig gitStatusCacheConfig;
                 if (!GitStatusCacheConfig.TryLoadFromGitConfig(tracer, enlistment, out gitStatusCacheConfig, out error))
                 {
-                    tracer.RelatedWarning("Failed to determine GVFS status cache backoff time: " + error);
+                    tracer.RelatedWarning(10418, "Failed to determine GVFS status cache backoff time: " + error);
                     gitStatusCacheConfig = GitStatusCacheConfig.DefaultConfig;
                 }
 
-                InProcessMount mountHelper = new InProcessMount(tracer, enlistment, mountId, primaryEnlistmentId, cacheServer, retryConfig, gitStatusCacheConfig, this.ShowDebugWindow);
+                InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, retryConfig, gitStatusCacheConfig, this.ShowDebugWindow);
 
                 try
                 {
@@ -202,9 +203,39 @@ namespace GVFS.Mount
             {
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add("Exception", ex.ToString());
-                tracer.RelatedError(metadata, "Mount failed unexpectedly");
+                tracer.RelatedError(10419, metadata, "Mount failed unexpectedly");
                 this.ReportErrorAndExit("Mount failed unexpectedly: {0}", ex.Message);
             }
+        }
+
+        internal static (JsonTracer Tracer, MountProcessResources Resources) CreateTracer(string enlistmentId, string mountId, bool disableTelemetry = false)
+        {
+            JsonTracer tracer = new JsonTracer(10421, GVFSConstants.GVFSEtwProviderName, "GVFSMount", enlistmentId, mountId, disableTelemetry);
+            MountProcessResources resources = new MountProcessResources(tracer);
+            // Environment.Exit bypasses tracer disposal. Do not use Dispose here:
+            // its pipe drain can wait indefinitely if the collector stops reading.
+            AppDomain.CurrentDomain.ProcessExit += (sender, args) =>
+            {
+                Stopwatch elapsed = Stopwatch.StartNew();
+                TimeSpan budget = TimeSpan.FromSeconds(2);
+                tracer.TryFlushTelemetry(budget);
+                if (!resources.WaitForTeardown(GetRemainingExitBudget(budget, elapsed)))
+                {
+                    tracer.RelatedWarning(11201, "Mount teardown timed out. Process exit will close any remaining mount resources.");
+                }
+                TimeSpan remaining = GetRemainingExitBudget(budget, elapsed);
+                if (remaining > TimeSpan.Zero)
+                {
+                    tracer.TryFlushTelemetry(remaining);
+                }
+            };
+            return (tracer, resources);
+        }
+
+        private static TimeSpan GetRemainingExitBudget(TimeSpan budget, Stopwatch elapsed)
+        {
+            TimeSpan remaining = budget - elapsed.Elapsed;
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
 
         private void UnhandledGVFSExceptionHandler(ITracer tracer, object sender, UnhandledExceptionEventArgs e)
@@ -214,12 +245,12 @@ namespace GVFS.Mount
             EventMetadata metadata = new EventMetadata();
             metadata.Add("Exception", exception.ToString());
             metadata.Add("IsTerminating", e.IsTerminating);
-            tracer.RelatedError(metadata, "UnhandledGVFSExceptionHandler caught unhandled exception");
+            tracer.RelatedError(10420, metadata, "UnhandledGVFSExceptionHandler caught unhandled exception");
         }
 
-        private JsonTracer CreateTracer(GVFSEnlistment enlistment, string enlistmentId, string mountId, EventLevel verbosity, Keywords keywords)
+        private (JsonTracer Tracer, MountProcessResources Resources) CreateTracer(GVFSEnlistment enlistment, string enlistmentId, string mountId, EventLevel verbosity, Keywords keywords)
         {
-            JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "GVFSMount", enlistmentId, mountId);
+            (JsonTracer tracer, MountProcessResources resources) = CreateTracer(enlistmentId, mountId);
             tracer.AddLogFileEventListener(
                 GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountProcess),
                 verbosity,
@@ -229,7 +260,7 @@ namespace GVFS.Mount
                 tracer.AddDiagnosticConsoleEventListener(verbosity, keywords);
             }
 
-            return tracer;
+            return (tracer, resources);
         }
 
         private void ParseEnumArgs(out EventLevel verbosity, out Keywords keywords)
@@ -278,7 +309,7 @@ namespace GVFS.Mount
         {
             if (tracer != null)
             {
-                tracer.RelatedError(error, args);
+                tracer.RelatedError(10422, error, args);
             }
 
             if (error != null)
