@@ -204,7 +204,23 @@ namespace GVFS.UnitTests.Common
             Convert.ToInt64(summary["RetainedBytes"]).ShouldEqual(50L);
             Convert.ToInt64(summary["ActiveOrLockedBytes"]).ShouldEqual(10L);
             Convert.ToInt64(summary["UnsafeBytes"]).ShouldEqual(10L);
-            Convert.ToInt32(summary["ExcessFileCount"]).ShouldEqual(4);
+            Convert.ToInt32(summary["RetainedFileCount"]).ShouldEqual(6);
+            Convert.ToInt32(summary["ExcessFileCount"]).ShouldEqual(5);
+        }
+
+        [TestCase]
+        public void InaccessibleMetadataStillCountsAgainstTheFileBudget()
+        {
+            MemoryDirectory directory = new MemoryDirectory { InaccessibleFiles = 1 };
+            directory.Add("clone", 1, Now);
+            directory.Add("clone", 2, Now);
+            EventMetadata summary = new LogRetentionPolicy(maximumFiles: 2).Clean(directory, Now);
+            directory.Count.ShouldEqual(1);
+            Convert.ToInt32(summary["PreCleanupFileCount"]).ShouldEqual(3);
+            Convert.ToInt32(summary["RetainedFileCount"]).ShouldEqual(2);
+            Convert.ToInt32(summary["ExcessFileCount"]).ShouldEqual(0);
+            ((bool)summary["PreCleanupSizeSummaryComplete"]).ShouldEqual(false);
+            ((bool)summary["RetainedSizeSummaryComplete"]).ShouldEqual(false);
         }
 
         [TestCase]

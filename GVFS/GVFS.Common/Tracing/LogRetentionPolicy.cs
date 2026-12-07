@@ -36,7 +36,7 @@ namespace GVFS.Common.Tracing
                     .Select(file => file.Invocation),
                 StringComparer.Ordinal);
 
-            int count = files.Count;
+            int count = files.Count + inaccessibleBefore;
             long remainingBytes = bytes;
             long deletedBytes = 0;
             int deletedFiles = 0;
@@ -87,22 +87,23 @@ namespace GVFS.Common.Tracing
             long retainedBytes = retained.Sum(file => file.Length);
             return new EventMetadata
             {
-                { "PreCleanupFileCount", files.Count },
+                { "PreCleanupFileCount", files.Count + inaccessibleBefore },
                 { "PreCleanupBytes", bytes },
+                { "PreCleanupSizeSummaryComplete", inaccessibleBefore == 0 },
                 { "LargestFileBytes", files.Count == 0 ? 0 : files.Max(file => file.Length) },
                 { "DeletedFileCount", deletedFiles },
                 { "DeletedBytes", deletedBytes },
-                { "RetainedFileCount", retained.Count },
+                { "RetainedFileCount", retained.Count + inaccessibleAfter },
                 { "RetainedBytes", retainedBytes },
                 { "ProtectedBytes", retained.Where(file => retainedProtected.Contains(file.Name)).Sum(file => file.Length) },
                 { "ActiveOrLockedBytes", retained.Where(file => file.IsInUse).Sum(file => file.Length) },
                 { "UnsafeBytes", retained.Where(file => file.IsUnsafe).Sum(file => file.Length) },
-                { "InaccessibleFileCount", Math.Max(inaccessibleBefore, inaccessibleAfter) + retained.Count(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)) },
+                { "InaccessibleFileCount", inaccessibleAfter + retained.Count(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)) },
                 { "InaccessibleBytes", retained.Where(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)).Sum(file => file.Length) },
                 { "RetainedSizeSummaryComplete", inaccessibleAfter == 0 },
                 { "DeletionFailureCount", failures },
                 { "LastDeletionErrorCode", lastError },
-                { "ExcessFileCount", Math.Max(0, retained.Count - this.maximumFiles) },
+                { "ExcessFileCount", Math.Max(0, retained.Count + inaccessibleAfter - this.maximumFiles) },
                 { "ExcessBytes", Math.Max(0, retainedBytes - this.maximumBytes) },
                 { "RetainedExpiredFileCount", retained.Count(file => utcNow - file.LastWriteTimeUtc > this.maximumAge) },
             };

@@ -153,6 +153,7 @@ namespace GVFS.FunctionalTests.Tests
                     using (JsonDocument summary = JsonDocument.Parse(line.Substring(line.IndexOf('{'))))
                     {
                         summary.RootElement.GetProperty("InaccessibleFileCount").GetInt32().ShouldEqual(1, line);
+                        summary.RootElement.GetProperty("RetainedFileCount").GetInt32().ShouldEqual(3);
                         summary.RootElement.GetProperty("RetainedSizeSummaryComplete").GetBoolean().ShouldEqual(false);
                     }
                 }
