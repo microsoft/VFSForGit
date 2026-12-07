@@ -4,8 +4,10 @@ using GVFS.Common.Http;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.Git;
+using GVFS.UnitTests.Category;
 using NUnit.Framework;
 using System;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -144,17 +146,208 @@ namespace GVFS.UnitTests.Http
             HttpRequestor.GetCacheNameForTelemetry(new string('a', 1000)).ShouldEqual(new string('a', 128));
         }
 
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void HeaderTimeoutChangesApplyToNewRequestsButNotTheActiveRequest()
+        {
+            using MockTracer tracer = new MockTracer();
+            RetryConfig candidate = new RetryConfig(0, TimeSpan.FromSeconds(10));
+            using MockGitConfigOptionsMonitor options = CreateOptionsMonitor(tracer, candidate, () => candidate);
+            using TestHttpRequestor requestor = new TestHttpRequestor(
+                tracer,
+                new MockGVFSEnlistment(),
+                new CallbackHandler(async cancellation =>
+                {
+                    candidate = new RetryConfig(0, TimeSpan.FromMilliseconds(20));
+                    options.Refresh();
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), cancellation);
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("ok") };
+                }),
+                options);
+
+            using (GitEndPointResponseData first = requestor.Send())
+            {
+                first.StatusCode.ShouldEqual(HttpStatusCode.OK);
+            }
+
+            using (GitEndPointResponseData second = requestor.Send())
+            {
+                second.StatusCode.ShouldEqual(HttpStatusCode.RequestTimeout);
+                second.ShouldRetry.ShouldBeTrue();
+            }
+        }
+
+        [TestCase(HttpStatusCode.OK)]
+        [TestCase(HttpStatusCode.ServiceUnavailable)]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void ResponseBodiesRetainTheReadTimeoutCapturedBeforeHeaders(HttpStatusCode status)
+        {
+            using MockTracer tracer = new MockTracer();
+            RetryConfig candidate = new RetryConfig(0) { ReadTimeout = TimeSpan.FromMilliseconds(20) };
+            using MockGitConfigOptionsMonitor options = CreateOptionsMonitor(tracer, candidate, () => candidate);
+            using TestHttpRequestor requestor = new TestHttpRequestor(
+                tracer,
+                new MockGVFSEnlistment(),
+                new CallbackHandler(cancellation =>
+                {
+                    candidate = new RetryConfig(0) { ReadTimeout = TimeSpan.FromSeconds(10) };
+                    options.Refresh();
+                    return Task.FromResult(new HttpResponseMessage(status) { Content = new StreamContent(new DelayedBodyStream()) });
+                }),
+                options);
+
+            using (GitEndPointResponseData first = requestor.Send())
+            {
+                if (status == HttpStatusCode.OK)
+                {
+                    Assert.Throws<RetryableException>(() => first.RetryableReadToEnd());
+                    first.StreamReadFailed.ShouldBeTrue();
+                }
+                else
+                {
+                    first.Error.Message.ShouldContain("response body read failed");
+                }
+            }
+
+            using (GitEndPointResponseData second = requestor.Send())
+            {
+                if (status == HttpStatusCode.OK)
+                {
+                    second.RetryableReadToEnd().ShouldEqual("x");
+                }
+                else
+                {
+                    second.Error.Message.ShouldContain("Original error message from server: x");
+                }
+            }
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void CallerCancellationIsNotConvertedToARetryableTimeout()
+        {
+            using MockTracer tracer = new MockTracer();
+            using CancellationTokenSource canceled = new CancellationTokenSource();
+            using TestHttpRequestor requestor = new TestHttpRequestor(
+                tracer,
+                new MockGVFSEnlistment(),
+                new CallbackHandler(async cancellation =>
+                {
+                    canceled.Cancel();
+                    await Task.Delay(Timeout.Infinite, cancellation);
+                    return new HttpResponseMessage(HttpStatusCode.OK);
+                }));
+
+            Assert.Catch<OperationCanceledException>(() => requestor.Send(canceled.Token));
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void PlainTransportCancellationUsesTheRetryableTimeoutPath()
+        {
+            using MockTracer tracer = new MockTracer();
+            using TestHttpRequestor requestor = new TestHttpRequestor(
+                tracer,
+                new MockGVFSEnlistment(),
+                new CallbackHandler(cancellation => Task.FromException<HttpResponseMessage>(new OperationCanceledException())));
+
+            using GitEndPointResponseData response = requestor.Send();
+            response.StatusCode.ShouldEqual(HttpStatusCode.RequestTimeout);
+            response.ShouldRetry.ShouldBeTrue();
+        }
+
+        [TestCase]
+        [NUnit.Framework.Category(CategoryConstants.ExceptionExpected)]
+        public void ConfigurationQueriesCaptureOnePolicyAcrossRetries()
+        {
+            using MockTracer tracer = new MockTracer();
+            RetryConfig candidate = new RetryConfig(1, TimeSpan.FromSeconds(10)) { ReadTimeout = TimeSpan.FromSeconds(10) };
+            using MockGitConfigOptionsMonitor options = CreateOptionsMonitor(tracer, candidate, () => candidate);
+            int sends = 0;
+            using ConfigHttpRequestor requestor = new ConfigHttpRequestor(
+                tracer, new MockGVFSEnlistment(), options,
+                new CallbackHandler(async cancellation =>
+                {
+                    ++sends;
+                    candidate = new RetryConfig(0, TimeSpan.FromMilliseconds(20)) { ReadTimeout = TimeSpan.FromMilliseconds(20) };
+                    options.Refresh();
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), cancellation);
+                    return new HttpResponseMessage(sends == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{}"),
+                    };
+                }));
+
+            requestor.TryQueryGVFSConfig(false, out _, out _, out _).ShouldBeTrue();
+            sends.ShouldEqual(2);
+            requestor.TryQueryGVFSConfig(false, out _, out HttpStatusCode? status, out _).ShouldBeFalse();
+            sends.ShouldEqual(3);
+            status.ShouldEqual(HttpStatusCode.RequestTimeout);
+        }
+
+        private static MockGitConfigOptionsMonitor CreateOptionsMonitor(
+            MockTracer tracer,
+            RetryConfig initial,
+            Func<RetryConfig> read)
+        {
+            return new MockGitConfigOptionsMonitor(
+                tracer,
+                initial,
+                (CancellationToken cancellation, out RetryConfig value, out string error) =>
+                {
+                    value = read();
+                    error = null;
+                    return true;
+                },
+                (left, right) => left.MaxRetries == right.MaxRetries &&
+                    left.Timeout == right.Timeout && left.ReadTimeout == right.ReadTimeout,
+                Timeout.InfiniteTimeSpan);
+        }
+
         private class TestHttpRequestor : HttpRequestor
         {
-            public TestHttpRequestor(MockTracer tracer, MockGVFSEnlistment enlistment, HttpMessageHandler handler)
-                : base(tracer, new RetryConfig(), enlistment, handler)
+            public TestHttpRequestor(
+                MockTracer tracer,
+                MockGVFSEnlistment enlistment,
+                HttpMessageHandler handler,
+                Microsoft.Extensions.Options.IOptionsMonitor<RetryConfig> retryOptions = null)
+                : base(tracer, new RetryConfig(), enlistment, handler, retryOptions)
             {
             }
 
-            public GitEndPointResponseData Send()
+            public GitEndPointResponseData Send(CancellationToken cancellation = default)
             {
                 return this.SendRequest(
-                    GetNewRequestId(), new Uri("https://cache.example.com/objects"), HttpMethod.Get, null, CancellationToken.None);
+                    this.RetryConfig, GetNewRequestId(), new Uri("https://cache.example.com/objects"), HttpMethod.Get, null, cancellation);
+            }
+        }
+
+        private sealed class CallbackHandler : HttpMessageHandler
+        {
+            private readonly Func<CancellationToken, Task<HttpResponseMessage>> send;
+
+            public CallbackHandler(Func<CancellationToken, Task<HttpResponseMessage>> send)
+            {
+                this.send = send;
+            }
+
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                return this.send(cancellationToken);
+            }
+        }
+
+        private sealed class DelayedBodyStream : MemoryStream
+        {
+            public DelayedBodyStream()
+                : base(new byte[] { (byte)'x' })
+            {
+            }
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
+                return await base.ReadAsync(buffer, cancellationToken);
             }
         }
 

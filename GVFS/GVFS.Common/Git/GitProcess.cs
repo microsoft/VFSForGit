@@ -646,6 +646,65 @@ namespace GVFS.Common.Git
             return new ConfigResult(result, settingName);
         }
 
+        internal bool TryGetConfigEntries(
+            string pattern,
+            CancellationToken cancellation,
+            out Dictionary<string, List<string>> entries,
+            out string error)
+        {
+            if (!Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
+            {
+                entries = null;
+                error = "The Git configuration metadata path is unavailable.";
+                return false;
+            }
+
+            Result result = GitProcessConfigReader.ReadRaw(
+                pattern,
+                () => this.GetGitProcess(
+                    "config --includes --null --get-regexp -- " + QuoteGitPath(pattern),
+                    this.workingDirectoryRoot,
+                    this.gitDirPath,
+                    useReadObjectHook: false,
+                    gitObjectsDirectory: null,
+                    usePreCommandHook: false),
+                string.Empty,
+                cancellation,
+                this.tracer);
+            return TryParseConfigQuery(result, out entries, out error);
+        }
+
+        internal static bool TryParseConfigQuery(Result result, out Dictionary<string, List<string>> entries, out string error)
+        {
+            entries = null;
+            error = null;
+            if (result.OutputTruncated || result.ErrorsTruncated)
+            {
+                error = "Git configuration output exceeded the read limit.";
+                return false;
+            }
+
+            if (result.ExitCode == 1 && string.IsNullOrEmpty(result.Output) && string.IsNullOrWhiteSpace(result.Errors))
+            {
+                entries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                return true;
+            }
+
+            if (result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.Errors))
+            {
+                error = $"Git configuration query failed with exit code {result.ExitCode}: {result.Errors}";
+                return false;
+            }
+
+            if (string.IsNullOrEmpty(result.Output) || !result.Output.EndsWith('\0'))
+            {
+                error = "Git configuration output contains an incomplete entry.";
+                return false;
+            }
+
+            return TryParseConfigEntries(result, out entries);
+        }
+
         /// <summary>
         /// Reads a boolean config value. <paramref name="value"/> is null when the key is unset.
         /// Matches <see cref="LibGit2Repo.TryReadConfigBoolWithGit"/>.

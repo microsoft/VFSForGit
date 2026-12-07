@@ -1,5 +1,6 @@
 ﻿using GVFS.Common.Git;
 using GVFS.Common.Tracing;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -26,6 +27,8 @@ namespace GVFS.Common.Http
         private readonly ProductInfoHeaderValue userAgentHeader;
 
         private readonly GitAuthentication authentication;
+        private readonly RetryConfig retryConfig;
+        private readonly IOptionsMonitor<RetryConfig> retryOptions;
 
         private HttpClient client;
 
@@ -42,9 +45,25 @@ namespace GVFS.Common.Http
         {
         }
 
-        internal HttpRequestor(ITracer tracer, RetryConfig retryConfig, Enlistment enlistment, HttpMessageHandler handlerOverride)
+        protected HttpRequestor(ITracer tracer, IOptionsMonitor<RetryConfig> retryOptions, Enlistment enlistment)
+            : this(tracer, null, enlistment, handlerOverride: null, retryOptions)
         {
-            this.RetryConfig = retryConfig;
+        }
+
+        internal HttpRequestor(
+            ITracer tracer,
+            RetryConfig retryConfig,
+            Enlistment enlistment,
+            HttpMessageHandler handlerOverride,
+            IOptionsMonitor<RetryConfig> retryOptions = null)
+        {
+            if (retryConfig == null && retryOptions == null)
+            {
+                throw new ArgumentNullException(nameof(retryConfig));
+            }
+
+            this.retryConfig = retryConfig;
+            this.retryOptions = retryOptions;
 
             this.authentication = enlistment.Authentication;
 
@@ -82,7 +101,7 @@ namespace GVFS.Common.Http
 
             this.client = new HttpClient(handler)
             {
-                Timeout = retryConfig.Timeout,
+                Timeout = Timeout.InfiniteTimeSpan,
                 DefaultRequestVersion = HttpVersion.Version11,
                 DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
             };
@@ -90,7 +109,7 @@ namespace GVFS.Common.Http
             this.userAgentHeader = new ProductInfoHeaderValue(ProcessHelper.GetEntryClassName(), ProcessHelper.GetCurrentProcessVersion());
         }
 
-        public RetryConfig RetryConfig { get; }
+        public RetryConfig RetryConfig => this.retryOptions?.CurrentValue ?? this.retryConfig;
 
         protected ITracer Tracer { get; }
 
@@ -109,6 +128,7 @@ namespace GVFS.Common.Http
         }
 
         protected GitEndPointResponseData SendRequest(
+            RetryConfig retryConfig,
             long requestId,
             Uri requestUri,
             HttpMethod httpMethod,
@@ -192,7 +212,9 @@ namespace GVFS.Common.Http
 
                 try
                 {
-                    response = this.client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).GetAwaiter().GetResult();
+                    using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    deadline.CancelAfter(retryConfig.Timeout);
+                    response = this.client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).GetAwaiter().GetResult();
                 }
                 catch (HttpRequestException httpRequestException) when (TryGetResponseMessageFromHttpRequestException(httpRequestException, request, out response))
                 {
@@ -236,7 +258,7 @@ namespace GVFS.Common.Http
                         contentType,
                         new HttpResponseStream(
                             responseStream,
-                            this.RetryConfig.ReadTimeout,
+                            retryConfig.ReadTimeout,
                             cancellationToken,
                             this.Tracer,
                             bodyMetadata),
@@ -250,7 +272,7 @@ namespace GVFS.Common.Http
                     {
                         using (HttpResponseStream responseStream = new HttpResponseStream(
                             response.Content.ReadAsStreamAsync(cancellationToken).GetAwaiter().GetResult(),
-                            this.RetryConfig.ReadTimeout,
+                            retryConfig.ReadTimeout,
                             cancellationToken,
                             this.Tracer,
                             bodyMetadata))
@@ -302,7 +324,7 @@ namespace GVFS.Common.Http
                         onResponseDisposed: () => availableConnections.Release());
                 }
             }
-            catch (TaskCanceledException)
+            catch (OperationCanceledException)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 

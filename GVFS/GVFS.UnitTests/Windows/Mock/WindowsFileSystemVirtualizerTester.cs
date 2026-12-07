@@ -61,7 +61,7 @@ namespace GVFS.UnitTests.Windows.Mock
                 repo.Context, repo.GitObjects, this.MockVirtualization, FileSystemVirtualizerTester.NumberOfWorkThreads,
                 placeholderLockWaitMs: WindowsFileSystemVirtualizer.ReadPlaceholderLockWaitMs(
                     repo.Context.Tracer,
-                    () => repo.Context.Repository.TryGetConfigValue(GVFS.Common.GVFSConstants.GitConfig.PlaceholderLockWaitMs, out string value) ? value : null))
+                    () => repo.Repository.ConfigValues.TryGetValue(GVFS.Common.GVFSConstants.GitConfig.PlaceholderLockWaitMs, out string value) ? value : null))
             {
                 IsRequestDescendant = (_, _, _) => false,
             };

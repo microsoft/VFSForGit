@@ -122,7 +122,8 @@ namespace GVFS.Common.Git
             BlobHydrationFailureCategory capturedCategory = BlobHydrationFailureCategory.None;
             TelemetryFailureCategory? capturedTelemetryCategory = null;
 
-            RetryWrapper<bool> retrier = new RetryWrapper<bool>(this.GitObjectRequestor.RetryConfig.MaxAttempts, cancellationToken, tracer: this.Tracer);
+            RetryConfig retryConfig = this.GitObjectRequestor.RetryConfig;
+            RetryWrapper<bool> retrier = new RetryWrapper<bool>(retryConfig.MaxAttempts, cancellationToken, tracer: this.Tracer);
             retrier.OnFailure +=
                 errorArgs =>
                 {
@@ -221,7 +222,7 @@ namespace GVFS.Common.Git
                         downloadSucceededButCopyFailed = false;
 
                         // Pass in false for retryOnFailure because the retrier in this method manages multiple attempts
-                        lastDownloadResult = this.TryDownloadAndSaveObject(sha, cancellationToken, requestSource, retryOnFailure: false);
+                        lastDownloadResult = this.TryDownloadAndSaveObject(sha, cancellationToken, requestSource, retryOnFailure: false, retryConfig);
                         if (lastDownloadResult.Result == DownloadAndSaveObjectResult.Success)
                         {
                             if (this.Context.Repository.TryCopyBlobContentStream(sha, writeAction))
@@ -264,7 +265,8 @@ namespace GVFS.Common.Git
             string objectId,
             CancellationToken cancellationToken,
             RequestSource requestSource,
-            bool retryOnFailure)
+            bool retryOnFailure,
+            RetryConfig retryConfig = null)
         {
             // Defense in depth for a malformed object id (for example a corrupt placeholder's
             // all-NUL content-id). On .NET Framework Path.Combine threw ArgumentException on
@@ -305,11 +307,12 @@ namespace GVFS.Common.Git
 
             // Share one download per SHA. A surviving waiter starts or joins a new
             // download if the previous owner's cancellation interrupts the shared one.
+            retryConfig ??= this.GitObjectRequestor.RetryConfig;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Lazy<DownloadAttemptResult> newLazy = new Lazy<DownloadAttemptResult>(
-                    () => this.DoDownloadAndSaveObject(objectId, cancellationToken, requestSource, retryOnFailure));
+                    () => this.DoDownloadAndSaveObject(objectId, cancellationToken, requestSource, retryOnFailure, retryConfig));
                 Lazy<DownloadAttemptResult> lazy = this.inflightDownloads.GetOrAdd(objectId, newLazy);
 
                 if (!ReferenceEquals(lazy, newLazy))
@@ -357,7 +360,8 @@ namespace GVFS.Common.Git
             string objectId,
             CancellationToken cancellationToken,
             RequestSource requestSource,
-            bool retryOnFailure)
+            bool retryOnFailure,
+            RetryConfig retryConfig)
         {
             // To reduce allocations, reuse the same buffer when writing objects in this batch
             byte[] bufToCopyWith = new byte[StreamUtil.DefaultCopyBufferSize];
@@ -378,7 +382,8 @@ namespace GVFS.Common.Git
                         bufToCopyWith: bufToCopyWith);
 
                     return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(new GitObjectsHttpRequestor.GitObjectTaskResult(true));
-                });
+                },
+                retryConfig);
 
             // Capture the HTTP status of the last download attempt when a response was received.
             // On failure the requestor propagates the real status (e.g. 401/404/503); on an
