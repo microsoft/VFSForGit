@@ -3,9 +3,6 @@ SETLOCAL
 
 SET SYS_PRJFLT=C:\Windows\System32\drivers\prjflt.sys
 SET SYS_PROJFSLIB=C:\Windows\System32\ProjectedFSLib.dll
-SET VFS_PROJFSLIB=C:\Program Files\VFS for Git\ProjectedFSLib.dll
-SET VFS_BUND_PRJFLT=C:\Program Files\VFS for Git\Filter\PrjFlt.sys
-SET VFS_BUND_PROJFSLIB=C:\Program Files\VFS for Git\ProjFS\ProjectedFSLib.dll
 SET VFS_EXEC=C:\Program Files\VFS for Git\GVFS.exe
 SET GIT_EXEC=C:\Program Files\Git\cmd\git.exe
 
@@ -45,24 +42,6 @@ IF EXIST "%SYS_PROJFSLIB%" (
     ECHO [ FOUND ] %SYS_PROJFSLIB%
 ) ELSE (
     ECHO [MISSING] %SYS_PROJFSLIB%
-)
-
-IF EXIST "%VFS_PROJFSLIB%" (
-    ECHO [ FOUND ] %VFS_PROJFSLIB%
-) ELSE (
-    ECHO [MISSING] %VFS_PROJFSLIB%
-)
-
-IF EXIST "%VFS_BUND_PRJFLT%" (
-    ECHO [ FOUND ] %VFS_BUND_PRJFLT%
-) ELSE (
-    ECHO [MISSING] %VFS_BUND_PRJFLT%
-)
-
-IF EXIST "%VFS_BUND_PROJFSLIB%" (
-    ECHO [ FOUND ] %VFS_BUND_PROJFSLIB%
-) ELSE (
-    ECHO [MISSING] %VFS_BUND_PROJFSLIB%
 )
 
 ECHO.

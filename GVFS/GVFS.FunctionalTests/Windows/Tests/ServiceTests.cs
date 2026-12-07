@@ -6,7 +6,6 @@ using GVFS.Tests.Should;
 using Microsoft.Win32;
 using NUnit.Framework;
 using System;
-using System.Runtime.InteropServices;
 using System.ServiceProcess;
 
 namespace GVFS.FunctionalTests.Windows.Tests
@@ -15,7 +14,6 @@ namespace GVFS.FunctionalTests.Windows.Tests
     [NonParallelizable]
     public class ServiceTests : TestsWithEnlistmentPerFixture
     {
-        private const string NativeLibPath = @"C:\Program Files\VFS for Git\ProjectedFSLib.dll";
         private const string PrjFltAutoLoggerKey = "SYSTEM\\CurrentControlSet\\Control\\WMI\\Autologger\\Microsoft-Windows-ProjFS-Filter-Log";
         private const string PrjFltAutoLoggerStartValue = "Start";
 
@@ -71,22 +69,6 @@ namespace GVFS.FunctionalTests.Windows.Tests
             ServiceController controller = new ServiceController("prjflt");
             controller.Stop();
             controller.WaitForStatus(ServiceControllerStatus.Stopped);
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-        private static extern bool GetVersionEx([In, Out] ref OSVersionInfo versionInfo);
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        private struct OSVersionInfo
-        {
-            public uint OSVersionInfoSize;
-            public uint MajorVersion;
-            public uint MinorVersion;
-            public uint BuildNumber;
-            public uint PlatformId;
-
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-            public string CSDVersion;
         }
     }
 }
