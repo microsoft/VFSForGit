@@ -49,6 +49,7 @@ namespace GVFS.FunctionalTests.Tests
             {
                 File.Exists(old).ShouldEqual(!enabled);
                 File.Exists(newest).ShouldEqual(true);
+                File.Exists(Path.Combine(this.logs, ".gvfs-log-retention.lock")).ShouldEqual(enabled);
                 string output = this.ReadServiceLog();
                 output.Contains("LogRetentionSummary").ShouldEqual(enabled);
                 if (systemValue == "not-a-boolean")
