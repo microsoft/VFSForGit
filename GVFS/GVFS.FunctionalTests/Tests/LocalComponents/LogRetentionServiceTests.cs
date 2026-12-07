@@ -1,8 +1,10 @@
+using GVFS.Common;
+using GVFS.Common.Tracing;
 using GVFS.FunctionalTests.Properties;
+using GVFS.Service;
 using GVFS.Tests.Should;
 using NUnit.Framework;
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
@@ -10,12 +12,13 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
+using IsolatedTestProcess = GVFS.FunctionalTests.Tools.IsolatedTestProcess;
 
-namespace GVFS.FunctionalTests.Tests
+namespace GVFS.FunctionalTests.Tests.LocalComponents
 {
     [TestFixture]
     [NonParallelizable]
-    public class LogRetentionTests
+    public class LogRetentionServiceTests
     {
         private string serviceName;
         private string root;
@@ -42,6 +45,41 @@ namespace GVFS.FunctionalTests.Tests
         [TestCase(null, "true", false)]
         [TestCase("not-a-boolean", "true", false)]
         public void ServiceUsesTheSystemGateRatherThanTheUserGate(string systemValue, string globalValue, bool enabled)
+        {
+            IsolatedTestProcess.Run(() => this.VerifyServiceScope(systemValue, globalValue, enabled));
+        }
+
+        [TestCase]
+        public void CleanupPreservesOpenReadonlyUnrelatedAndProtectedFiles()
+        {
+            IsolatedTestProcess.Run(this.VerifyProtectedFiles);
+        }
+
+        [TestCase]
+        public void FileReparsePointsAreNotDeletionCandidates()
+        {
+            IsolatedTestProcess.Run(this.VerifyFileReparsePoints);
+        }
+
+        [TestCase]
+        public void InaccessibleMetadataStaysIntactAndMakesSizeSummaryIncomplete()
+        {
+            IsolatedTestProcess.Run(this.VerifyInaccessibleMetadata);
+        }
+
+        [TestCase]
+        public void DirectoryReparsePointsPreventCleanup()
+        {
+            IsolatedTestProcess.Run(this.VerifyDirectoryReparsePoints);
+        }
+
+        [TestCase]
+        public void ConcurrentCleanupAndSegmentCreationPreserveEveryActiveWriter()
+        {
+            IsolatedTestProcess.Run(this.VerifyConcurrentSegmentCreation);
+        }
+
+        private void VerifyServiceScope(string systemValue, string globalValue, bool enabled)
         {
             string old = this.CreateLog("gvfs_clone_20000101_000000.log", expired: true);
             string newest = this.CreateLog("gvfs_clone_20261021_120000.log", expired: true);
@@ -73,8 +111,7 @@ namespace GVFS.FunctionalTests.Tests
             }
         }
 
-        [TestCase]
-        public void CleanupPreservesOpenReadonlyUnrelatedAndProtectedFiles()
+        private void VerifyProtectedFiles()
         {
             string locked = this.CreateLog("gvfs_clone_20000101_000000.log", expired: true);
             string readOnly = this.CreateLog("gvfs_clone_20000102_000000.log", expired: true);
@@ -106,8 +143,7 @@ namespace GVFS.FunctionalTests.Tests
             }
         }
 
-        [TestCase]
-        public void FileReparsePointsAreNotDeletionCandidates()
+        private void VerifyFileReparsePoints()
         {
             string victim = Path.Combine(this.root, "outside.log");
             File.WriteAllText(victim, "outside");
@@ -128,8 +164,7 @@ namespace GVFS.FunctionalTests.Tests
             }
         }
 
-        [TestCase]
-        public void InaccessibleMetadataStaysIntactAndMakesSizeSummaryIncomplete()
+        private void VerifyInaccessibleMetadata()
         {
             string denied = this.CreateLog("gvfs_clone_20000101_000000.log", expired: true);
             this.CreateLog("gvfs_clone_20261021_120000.log", expired: true);
@@ -169,8 +204,7 @@ namespace GVFS.FunctionalTests.Tests
             File.ReadAllText(denied).ShouldEqual("history");
         }
 
-        [TestCase]
-        public void DirectoryReparsePointsPreventCleanup()
+        private void VerifyDirectoryReparsePoints()
         {
             Directory.Delete(this.logs);
             string target = Path.Combine(this.root, "outside");
@@ -194,8 +228,7 @@ namespace GVFS.FunctionalTests.Tests
             }
         }
 
-        [TestCase]
-        public void ConcurrentCleanupAndSegmentCreationPreserveEveryActiveWriter()
+        private void VerifyConcurrentSegmentCreation()
         {
             for (int i = 1; i <= 240; i++)
             {
@@ -263,26 +296,23 @@ namespace GVFS.FunctionalTests.Tests
 
         private ServiceRun StartService(string systemValue, string globalValue)
         {
+            if (!GVFSTestConfig.IsIsolatedTestProcess)
+            {
+                throw new InvalidOperationException("Run the service component in an isolated test process.");
+            }
+
             string system = Path.Combine(this.root, "system.config");
             string global = Path.Combine(this.root, "global.config");
             File.WriteAllText(system, systemValue == null ? string.Empty : "[gvfs]\nlog-retention = " + systemValue + "\n");
             File.WriteAllText(global, "[gvfs]\nlog-retention = " + globalValue + "\n");
-            ProcessStartInfo info = new ProcessStartInfo(Settings.Default.PathToGVFSService)
-            {
-                Arguments = "--console --servicename=" + this.serviceName,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            info.Environment["GVFS_COMMON_APPDATA_ROOT"] = Path.Combine(this.root, "AppData");
-            info.Environment["GVFS_SECURE_DATA_ROOT"] = Path.Combine(this.root, "ProgramData");
-            info.Environment["GIT_CONFIG_SYSTEM"] = system;
-            info.Environment["GIT_CONFIG_GLOBAL"] = global;
-            info.Environment["GIT_CONFIG_COUNT"] = "0";
-            info.Environment.Remove("GIT_CONFIG_PARAMETERS");
-            info.Environment.Remove("GIT_CONFIG_NOSYSTEM");
-            return new ServiceRun(info, this.serviceName);
+            Environment.SetEnvironmentVariable("GVFS_COMMON_APPDATA_ROOT", Path.Combine(this.root, "AppData"));
+            Environment.SetEnvironmentVariable("GVFS_SECURE_DATA_ROOT", Path.Combine(this.root, "ProgramData"));
+            Environment.SetEnvironmentVariable("GIT_CONFIG_SYSTEM", system);
+            Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", global);
+            Environment.SetEnvironmentVariable("GIT_CONFIG_COUNT", "0");
+            Environment.SetEnvironmentVariable("GIT_CONFIG_PARAMETERS", null);
+            Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", null);
+            return new ServiceRun(this.serviceName);
         }
 
         private string ReadServiceLog()
@@ -297,20 +327,38 @@ namespace GVFS.FunctionalTests.Tests
 
         private sealed class ServiceRun : IDisposable
         {
-            private readonly Process process;
+            private readonly GVFSService service;
+            private readonly Thread thread;
+            private Exception failure;
 
-            public ServiceRun(ProcessStartInfo info, string serviceName)
+            public ServiceRun(string serviceName)
             {
-                this.process = Process.Start(info);
+                // The installed AOT service belongs to the separate SCM-only coverage probe.
+                JsonTracer tracer = new JsonTracer(
+                    11415, GVFSConstants.Service.ServiceName, nameof(LogRetentionServiceTests), disableTelemetry: true);
+                this.service = new GVFSService(tracer);
+                this.thread = new Thread(() =>
+                {
+                    try
+                    {
+                        this.service.RunInConsoleMode(new[] { "--servicename=" + serviceName });
+                    }
+                    catch (Exception e)
+                    {
+                        Volatile.Write(ref this.failure, e);
+                    }
+                })
+                {
+                    IsBackground = true,
+                };
+                this.thread.Start();
                 try
                 {
                     bool ready = SpinWait.SpinUntil(
-                        () => this.process.HasExited || File.Exists(@"\\.\pipe\" + serviceName + ".pipe"),
+                        () => !this.thread.IsAlive || File.Exists(@"\\.\pipe\" + serviceName + ".pipe"),
                         TimeSpan.FromSeconds(20));
                     ready.ShouldEqual(true, "The retention test service did not start.");
-                    this.process.HasExited.ShouldEqual(
-                        false,
-                        this.process.HasExited ? this.process.StandardError.ReadToEnd() + this.process.StandardOutput.ReadToEnd() : string.Empty);
+                    this.thread.IsAlive.ShouldEqual(true, Volatile.Read(ref this.failure)?.ToString());
                 }
                 catch
                 {
@@ -321,13 +369,10 @@ namespace GVFS.FunctionalTests.Tests
 
             public void Dispose()
             {
-                if (!this.process.HasExited)
-                {
-                    this.process.Kill();
-                    this.process.WaitForExit(5000).ShouldEqual(true);
-                }
-
-                this.process.Dispose();
+                this.service.StopRunning();
+                this.thread.Join(TimeSpan.FromSeconds(5)).ShouldEqual(true, "The retention test service did not stop.");
+                this.service.Dispose();
+                Volatile.Read(ref this.failure).ShouldEqual(null);
             }
         }
     }
