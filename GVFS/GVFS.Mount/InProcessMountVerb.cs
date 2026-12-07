@@ -247,6 +247,7 @@ namespace GVFS.Mount
                 GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountProcess),
                 verbosity,
                 keywords);
+            tracer.StartLogRetention(enlistment);
             if (this.ShowDebugWindow)
             {
                 tracer.AddDiagnosticConsoleEventListener(verbosity, keywords);

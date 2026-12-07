@@ -69,6 +69,7 @@ namespace GVFS.CommandLine
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Health),
                     EventLevel.Informational,
                     Keywords.Any);
+                tracer.StartLogRetention(enlistment);
 
                 Guid commandId = Guid.NewGuid();
                 this.ExecuteWithCompletion(enlistment, tracer, commandId);

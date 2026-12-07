@@ -12,6 +12,11 @@ namespace GVFS.Platform.Windows
     {
         public bool SupportsFileMode { get; } = false;
 
+        public LogRetentionDirectory OpenLogRetentionDirectory(string path)
+        {
+            return new WindowsLogRetentionDirectory(path);
+        }
+
         /// <summary>
         /// Adds a new FileSystemAccessRule granting read (and optionally modify) access for all users.
         /// </summary>

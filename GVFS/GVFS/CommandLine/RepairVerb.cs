@@ -129,6 +129,7 @@ To actually execute any necessary repair(s), run 'gvfs repair --confirm'
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Repair),
                     EventLevel.Verbose,
                     Keywords.Any);
+                tracer.StartLogRetention(enlistment);
                 tracer.WriteStartEvent(
                     enlistment.PrimaryEnlistmentRoot,
                     enlistment.RepoUrl,

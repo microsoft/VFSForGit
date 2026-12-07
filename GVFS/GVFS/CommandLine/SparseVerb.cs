@@ -171,6 +171,7 @@ namespace GVFS.CommandLine
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Sparse),
                     EventLevel.Informational,
                     Keywords.Any);
+                tracer.StartLogRetention(enlistment);
 
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add(nameof(this.Set), this.Set);

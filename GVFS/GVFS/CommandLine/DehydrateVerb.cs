@@ -90,6 +90,7 @@ namespace GVFS.CommandLine
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Dehydrate),
                     EventLevel.Informational,
                     Keywords.Any);
+                tracer.StartLogRetention(enlistment);
                 tracer.WriteStartEvent(
                     enlistment.PrimaryEnlistmentRoot,
                     enlistment.RepoUrl,

@@ -1,4 +1,5 @@
-﻿using System;
+﻿using GVFS.Common.Git;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -13,6 +14,7 @@ namespace GVFS.Common.Tracing
 
         private readonly ConcurrentBag<EventListener> listeners;
         private readonly ConcurrentDictionary<EventListener, string> failedListeners = new ConcurrentDictionary<EventListener, string>();
+        private readonly List<IDisposable> logRetention = new List<IDisposable>();
 
         private readonly string activityName;
         [TracepointId]
@@ -162,6 +164,28 @@ namespace GVFS.Common.Tracing
             this.AddEventListener(new LogFileEventListener(logFilePath, maxVerbosity, keywordFilter, this));
         }
 
+        public void StartLogRetention(GVFSEnlistment enlistment, bool preRepository = false)
+        {
+            GitProcess git = preRepository
+                ? new GitProcess(enlistment.GitBinPath, workingDirectoryRoot: null)
+                : enlistment.CreateGitProcess(this);
+            this.StartLogRetention(enlistment.GVFSLogsRoot, LogRetentionConfiguration.IsEnabled(this, git));
+        }
+
+        public void StartLogRetention(string directory, bool enabled)
+        {
+            if (this.isDisposed)
+            {
+                throw new ObjectDisposedException(nameof(JsonTracer));
+            }
+
+            IDisposable registration = LogRetentionMaintenance.Start(directory, this, enabled);
+            if (registration != null)
+            {
+                this.logRetention.Add(registration);
+            }
+        }
+
         public void Dispose()
         {
             if (this.isDisposed)
@@ -170,6 +194,12 @@ namespace GVFS.Common.Tracing
                 return;
             }
 
+            foreach (IDisposable registration in this.logRetention)
+            {
+                registration.Dispose();
+            }
+
+            this.logRetention.Clear();
             this.Stop(null);
 
             // If we have no parent, then we are the root tracer and should dispose our eventsource.

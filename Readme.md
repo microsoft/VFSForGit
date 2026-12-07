@@ -75,6 +75,61 @@ AI coding assistants working in this repo: see [AGENTS.md](AGENTS.md) for projec
 This project was formerly known as GVFS (Git Virtual File System). You may occasionally
 see collateral, including code and protocol names, which refer to the previous name.
 
+## Optional log retention
+
+Log retention is off by default. To enable retention for one repository, run this command from its `src` directory:
+
+```powershell
+git config --local gvfs.log-retention true
+```
+
+For future clones, use `git config --global gvfs.log-retention true` before `gvfs clone`.
+Repository commands use the effective Git configuration. Clone uses non-repository configuration before the repository exists.
+
+The installed service and console service both use system Git configuration.
+An interactive user's global configuration does not control the installed service.
+From an elevated terminal, enable service retention with:
+
+```powershell
+git config --system gvfs.log-retention true
+```
+
+New GVFS processes read the configuration at startup.
+An existing mount or service keeps its startup value until its next start.
+
+Retention inspects only recognized GVFS text logs in each enlistment or service log directory.
+It does not recurse or follow directory junctions or file reparse points.
+It excludes Git reflogs, ETL files, diagnostic archives, and unrelated files.
+Cleanup runs when a process creates its log and at least once each hour while that process runs.
+
+Retention first deletes eligible files whose UTC last-write time exceeds 30 days.
+It then deletes eligible files until the directory contains at most 200 managed files and 1 GiB (1,073,741,824 bytes).
+The byte limit is provisional for opt-in use.
+Budget cleanup deletes older-session history before closed segments from the current mount.
+Within each group, cleanup deletes the oldest files first.
+
+Retention preserves active writers and the newest segment of each distinct log type, even after 30 days.
+Mount-process logs and mount-command logs have separate protection.
+Locked files, inaccessible files, reparse points, and protected files can prevent cleanup from reaching the budgets.
+Retention retries eligible failures on a later pass.
+These limits are not an absolute disk quota.
+Retention alone cannot limit a file that an active writer never closes.
+
+Enabled retention emits one aggregate summary for each cleanup pass.
+These summaries include file counts, byte counts, the largest file, deleted bytes, protected bytes, and budget excess.
+They contain no file contents, paths, or usernames.
+If file metadata is inaccessible, the summary marks the byte totals as incomplete.
+
+To disable retention for a repository, run:
+
+```powershell
+git config --local gvfs.log-retention false
+```
+
+For services, use `git config --system gvfs.log-retention false` from an elevated terminal.
+New processes with retention disabled do not scan or delete logs, schedule retention work, or emit retention summaries.
+Disabled retention does not restore deleted files.
+
 # Licenses
 
 The VFS for Git source code in this repo is available under the MIT license.

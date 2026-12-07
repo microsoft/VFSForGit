@@ -242,6 +242,7 @@ namespace GVFS.Service
                 GVFSEnlistment.GetNewGVFSLogFileName(serviceLogsDirectoryPath, GVFSConstants.LogFileTypes.Service),
                 EventLevel.Verbose,
                 Keywords.Any);
+            this.tracer.StartLogRetention(serviceLogsDirectoryPath, LogRetentionConfiguration.IsEnabledForService(this.tracer));
 
             try
             {
@@ -292,6 +293,7 @@ namespace GVFS.Service
                 GVFSEnlistment.GetNewGVFSLogFileName(serviceLogsDirectoryPath, GVFSConstants.LogFileTypes.Service),
                 EventLevel.Verbose,
                 Keywords.Any);
+            this.tracer.StartLogRetention(serviceLogsDirectoryPath, LogRetentionConfiguration.IsEnabledForService(this.tracer));
 
             try
             {
