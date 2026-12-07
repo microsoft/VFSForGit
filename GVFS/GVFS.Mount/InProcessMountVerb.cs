@@ -175,6 +175,7 @@ namespace GVFS.Mount
                 };
 
                 using GitConfigOptionsProvider optionsProvider = new GitConfigOptionsProvider(tracer, enlistment);
+                tracer.SetLogRotationOptions(optionsProvider.GetLogRotationOptions());
 
                 InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, optionsProvider, this.ShowDebugWindow);
 
@@ -246,8 +247,7 @@ namespace GVFS.Mount
             tracer.AddLogFileEventListener(
                 GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountProcess),
                 verbosity,
-                keywords,
-                logRotationConfig: enlistment.CreateGitProcess());
+                keywords);
             if (this.ShowDebugWindow)
             {
                 tracer.AddDiagnosticConsoleEventListener(verbosity, keywords);

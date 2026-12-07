@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using Microsoft.Extensions.Options;
 
 namespace GVFS.Common.Tracing
 {
@@ -14,13 +15,15 @@ namespace GVFS.Common.Tracing
         internal static readonly TimeSpan RotationRetryDelay = TimeSpan.FromSeconds(5);
 
         private readonly object writeLock = new object();
-        private readonly bool enableRotation;
+        private bool enableRotation;
         private readonly long maxSegmentBytes;
         private readonly Func<string, FileMode, Stream> openFile;
         private readonly Action<string> deleteFile;
         private readonly Action<string> createDirectory;
         private readonly Func<DateTime> utcNow;
-        private readonly EventMetadata startupContext;
+        private EventMetadata startupContext;
+        private readonly DateTime logStartTimeUtc;
+        private IOptionsMonitor<LogRotationOptions> liveOptions;
         private readonly Queue<string> notifications = new Queue<string>();
         [TracepointId]
         private readonly int rotationTracepointId;
@@ -82,21 +85,12 @@ namespace GVFS.Common.Tracing
             this.deleteFile = deleteFile;
             this.createDirectory = createDirectory;
             this.utcNow = utcNow;
+            this.logStartTimeUtc = utcNow();
             this.originalLogFilePath = logFilePath;
 
             if (enableRotation)
             {
-                using (Process process = Process.GetCurrentProcess())
-                {
-                    this.startupContext = new EventMetadata
-                    {
-                        { "ProcessId", process.Id },
-                        { "ProcessName", process.ProcessName },
-                        { "Version", ProcessHelper.GetCurrentProcessVersion() },
-                        { "ProcessStartTimeUtc", process.StartTime.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) },
-                        { "LogStartTimeUtc", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
-                    };
-                }
+                this.CaptureStartupContext();
             }
 
             try
@@ -135,6 +129,29 @@ namespace GVFS.Common.Tracing
             this.PublishNotifications();
         }
 
+        internal bool HasOpenRotationWriter
+        {
+            get
+            {
+                lock (this.writeLock)
+                {
+                    return this.enableRotation && !this.disposed && this.writer != null;
+                }
+            }
+        }
+
+        internal void SetRotationOptions(IOptionsMonitor<LogRotationOptions> options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            lock (this.writeLock)
+            {
+                if (!this.disposed)
+                {
+                    this.liveOptions = options;
+                }
+            }
+        }
+
         protected override void RecordMessageInternal(TraceEventMessage message)
         {
             lock (this.writeLock)
@@ -144,80 +161,108 @@ namespace GVFS.Common.Tracing
                     return;
                 }
 
+                if (this.liveOptions != null)
+                {
+                    bool wasEnabled = this.enableRotation;
+                    this.enableRotation = this.liveOptions.CurrentValue.Enabled;
+                    if (this.enableRotation && !wasEnabled)
+                    {
+                        this.currentBytes = this.logFile.Position;
+                        this.hasRecords = this.currentBytes > 0;
+                        this.nextRotationAttempt = DateTime.MinValue;
+                    }
+
+                    if (this.enableRotation && this.startupContext == null)
+                    {
+                        this.CaptureStartupContext();
+                        this.contextPending = !this.hasRecords;
+                    }
+                }
+
                 if (!this.enableRotation)
                 {
                     this.writer.WriteLine(this.GetLogString(message.TracepointId, message.EventName, message.Opcode, message.Payload));
                     this.writer.Flush();
-                    return;
-                }
-
-                try
-                {
-                    // Retry a failed flush before a rollover can close the previous writer.
-                    if (this.needsFlush)
+                    if (this.rotationFailure != null)
                     {
-                        this.writer.Flush();
-                        this.currentBytes = this.logFile.Position;
-                        this.needsFlush = false;
-                    }
-
-                    if (this.contextPending)
-                    {
-                        this.WriteInitialContext();
-                    }
-
-                    string record = this.GetLogString(message.TracepointId, message.EventName, message.Opcode, message.Payload) + this.writer.NewLine;
-                    long recordBytes = this.writer.Encoding.GetByteCount(record);
-
-                    if (this.hasRecords && this.currentBytes + recordBytes > this.maxSegmentBytes && this.utcNow() >= this.nextRotationAttempt)
-                    {
-                        string error = this.Rotate();
-                        if (error != null)
-                        {
-                            this.nextRotationAttempt = this.utcNow() + RotationRetryDelay;
-                            this.QueueOutcome(error);
-                            if (this.rotationFailure == null)
-                            {
-                                this.rotationFailure = error;
-                                EventMetadata metadata = new EventMetadata
-                                {
-                                    { TracingConstants.MessageKey.WarningMessage, "Log rollover failed. The previous segment remains active. " + error },
-                                };
-                                this.WriteRecord(this.GetLogString(this.rotationTracepointId, "LogRotationFailed", EventOpcode.Info, EventMetadataConverter.SerializeToString(metadata)) + this.writer.NewLine);
-                            }
-                        }
-                        else
-                        {
-                            this.rotationFailure = null;
-                        }
-                    }
-
-                    if (!this.hasRecords && this.currentBytes + recordBytes > this.maxSegmentBytes)
-                    {
-                        EventMetadata metadata = new EventMetadata
-                        {
-                            { TracingConstants.MessageKey.WarningMessage, "A complete log record and its context exceed the segment byte limit." },
-                            { "RecordBytes", recordBytes },
-                            { "ContextBytes", this.currentBytes },
-                            { "MaxSegmentBytes", this.maxSegmentBytes },
-                        };
-                        this.WriteRecord(this.GetLogString(this.rotationTracepointId, "LogRotationOversizedRecord", EventOpcode.Info, EventMetadataConverter.SerializeToString(metadata)) + this.writer.NewLine);
-                    }
-
-                    this.hasRecords = true;
-                    this.WriteRecord(record);
-                    if (this.rotationFailure == null)
-                    {
+                        this.rotationFailure = null;
                         this.QueueOutcome(error: null);
                     }
                 }
-                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                else
                 {
-                    this.QueueOutcome(ex.ToString());
+                    try
+                    {
+                        this.RecordRotatingMessage(message);
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        this.QueueOutcome(ex.ToString());
+                    }
                 }
             }
 
             this.PublishNotifications();
+        }
+
+        private void RecordRotatingMessage(TraceEventMessage message)
+        {
+            // Retry a failed flush before a rollover can close the previous writer.
+            if (this.needsFlush)
+            {
+                this.writer.Flush();
+                this.currentBytes = this.logFile.Position;
+                this.needsFlush = false;
+            }
+
+            if (this.contextPending)
+            {
+                this.WriteInitialContext();
+            }
+
+            string record = this.GetLogString(message.TracepointId, message.EventName, message.Opcode, message.Payload) + this.writer.NewLine;
+            long recordBytes = this.writer.Encoding.GetByteCount(record);
+            if (this.hasRecords && this.currentBytes + recordBytes > this.maxSegmentBytes && this.utcNow() >= this.nextRotationAttempt)
+            {
+                string error = this.Rotate();
+                if (error != null)
+                {
+                    this.nextRotationAttempt = this.utcNow() + RotationRetryDelay;
+                    this.QueueOutcome(error);
+                    if (this.rotationFailure == null)
+                    {
+                        this.rotationFailure = error;
+                        EventMetadata metadata = new EventMetadata
+                        {
+                            { TracingConstants.MessageKey.WarningMessage, "Log rollover failed. The previous segment remains active. " + error },
+                        };
+                        this.WriteRecord(this.GetLogString(this.rotationTracepointId, "LogRotationFailed", EventOpcode.Info, EventMetadataConverter.SerializeToString(metadata)) + this.writer.NewLine);
+                    }
+                }
+                else
+                {
+                    this.rotationFailure = null;
+                }
+            }
+
+            if (!this.hasRecords && this.currentBytes + recordBytes > this.maxSegmentBytes)
+            {
+                EventMetadata metadata = new EventMetadata
+                {
+                    { TracingConstants.MessageKey.WarningMessage, "A complete log record and its context exceed the segment byte limit." },
+                    { "RecordBytes", recordBytes },
+                    { "ContextBytes", this.currentBytes },
+                    { "MaxSegmentBytes", this.maxSegmentBytes },
+                };
+                this.WriteRecord(this.GetLogString(this.rotationTracepointId, "LogRotationOversizedRecord", EventOpcode.Info, EventMetadataConverter.SerializeToString(metadata)) + this.writer.NewLine);
+            }
+
+            this.hasRecords = true;
+            this.WriteRecord(record);
+            if (this.rotationFailure == null)
+            {
+                this.QueueOutcome(error: null);
+            }
         }
 
         private static Stream OpenLogFile(string path, FileMode mode)
@@ -417,6 +462,21 @@ namespace GVFS.Common.Tracing
         {
             this.WriteRecord(this.GetSegmentContext(this.currentLogFilePath, previousPath: null, part: 0));
             this.contextPending = false;
+        }
+
+        private void CaptureStartupContext()
+        {
+            using (Process process = Process.GetCurrentProcess())
+            {
+                this.startupContext = new EventMetadata
+                {
+                    { "ProcessId", process.Id },
+                    { "ProcessName", process.ProcessName },
+                    { "Version", ProcessHelper.GetCurrentProcessVersion() },
+                    { "ProcessStartTimeUtc", process.StartTime.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture) },
+                    { "LogStartTimeUtc", this.logStartTimeUtc.ToString("O", CultureInfo.InvariantCulture) },
+                };
+            }
         }
 
         private void QueueOutcome(string error)

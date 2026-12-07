@@ -1,4 +1,5 @@
 ﻿using GVFS.Common.Git;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -183,6 +184,15 @@ namespace GVFS.Common.Tracing
         protected virtual LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter, bool enableRotation)
         {
             return new LogFileEventListener(11402, logFilePath, maxVerbosity, keywordFilter, this, enableRotation);
+        }
+
+        public void SetLogRotationOptions(IOptionsMonitor<LogRotationOptions> options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            foreach (LogFileEventListener listener in this.listeners.OfType<LogFileEventListener>())
+            {
+                listener.SetRotationOptions(options);
+            }
         }
 
         public void Dispose()
@@ -421,7 +431,9 @@ namespace GVFS.Common.Tracing
             return new TraceEventMessage(10329)
             {
                 EventName = "TraceEventListenerFailure",
-                Level = EventLevel.Error,
+                Level = failedListener is LogFileEventListener fileListener && fileListener.HasOpenRotationWriter
+                    ? EventLevel.Warning
+                    : EventLevel.Error,
                 Keywords = Keywords.Any,
                 Opcode = EventOpcode.Info,
                 Payload = GVFSJsonOptions.Serialize(new Dictionary<string, string>

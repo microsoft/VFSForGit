@@ -312,8 +312,9 @@ Optional log rotation
 ---------------------
 
 Log rotation is off by default. The `gvfs.log-rotation` Git configuration
-controls rotation for new GVFS processes. An active process keeps its
-startup configuration.
+controls rotation. An active mount uses the shared configuration refresh,
+which normally checks for changes every ten seconds.
+Other commands and both service modes keep their startup configuration.
 
 For an existing repository, enable rotation from its `src` directory:
 
@@ -330,7 +331,8 @@ git config --global gvfs.log-rotation true
 Repository processes use the effective repository configuration.
 Before the repository exists, clone uses the non-repository configuration.
 Invalid values and configuration access failures produce a warning and
-leave rotation off.
+leave startup rotation off. During a mount, invalid values and read failures
+retain the last accepted value. Key removal restores the false default.
 
 Both service modes use only the Git system configuration. The installed
 service does not use your interactive user's global configuration.
@@ -352,26 +354,36 @@ A complete event and its context can exceed the limit.
 That segment records the size exception instead of splitting the event.
 If a replacement file fails to open, GVFS reports the failure and continues
 with the previous writer where possible. This fallback can exceed the limit.
+GVFS records one local warning per rollover failure episode.
+It limits each filename search to 128 attempts and waits five seconds before
+another rollover attempt. It deletes only newly created parts whose
+initialization fails. Existing segments remain unchanged.
 
-Each segment starts with a `LogSegmentContext` record.
+Each new rotation segment starts with a `LogSegmentContext` record.
 This bounded context contains the original process identity, version,
 startup times, original filename, and segment links. GVFS does not replay
 ordinary events. The `gvfs log` command selects the latest segment.
 The `gvfs diagnose` command collects all available segments.
+Discovery ignores incomplete or header-only replacement parts.
 
 Rotation does not delete files or limit the total directory size.
 The separate retention feature owns deletion. Rotation does not enable
 retention, and rotation alone can accumulate closed segments.
 
-To disable rotation for new repository processes, run:
+To disable rotation, run:
 
 ```powershell
 git config gvfs.log-rotation false
 ```
 
+An active mount stops rollover after the shared provider accepts the change.
+It continues to append to its current segment.
+Enabling rotation again resumes rollover without a remount or event replay.
+If the current file already contains legacy records, activation preserves them
+and adds context to subsequent segments.
 For global or service configuration, use the same command with `--global`
-or `--system`, respectively. Existing processes and segments remain unchanged.
-New processes return to the original append behavior and filename format.
+or `--system`, respectively. Other commands and both service modes require
+a new process. Existing segments remain unchanged.
 
 Diagnosing Issues
 -----------------

@@ -394,6 +394,7 @@ namespace GVFS.UnitTests.Tracing
 
                 Assert.That(files.GetSequences(), Is.EqualTo(Enumerable.Range(0, 100)));
                 Assert.That(capture.Messages.Count(message => message.EventName == "TraceEventListenerFailure"), Is.EqualTo(1));
+                Assert.That(capture.Messages.Single(message => message.EventName == "TraceEventListenerFailure").Level, Is.EqualTo(EventLevel.Warning));
                 files.OpenError = null;
                 files.UtcNow += TimeSpan.FromSeconds(5);
                 listener.RecordMessage(Record(100));
@@ -606,13 +607,98 @@ namespace GVFS.UnitTests.Tracing
                     : new LogRotationConfigTests.TestGitProcess(new GitProcess.Result(
                         value + "\r\n", value == "invalid" ? "invalid boolean" : string.Empty, value == "invalid" ? 128 : 0));
                 tracer.AddLogFileEventListener(LogPath, EventLevel.Verbose, Keywords.Any, git, systemOnly);
-                tracer.RelatedInfo(11409, "ordinary record");
+                tracer.WriteStartEvent((EventMetadata)null, Keywords.Any);
                 Assert.That(files.Files[LogPath].GetText().Contains("LogSegmentContext"), Is.EqualTo(value == "true"));
                 Assert.That(capture.Messages.Any(message => message.TracepointId == 11400), Is.EqualTo(value == "invalid"));
                 if (git != null)
                 {
                     Assert.That(git.Scope, Is.EqualTo(systemOnly ? GitConfigBoolScope.System : GitConfigBoolScope.Merged));
                 }
+            }
+        }
+
+        [TestCase]
+        public void SharedLiveOptionsEnableDisableAndRecoverWithoutNewReadsOrRecordReplay()
+        {
+            MemoryLogFiles files = new MemoryLogFiles();
+            Dictionary<string, string> values = new Dictionary<string, string> { ["gvfs.log-rotation"] = "false" };
+            bool readSucceeds = true;
+            int reads = 0;
+            using (GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                NullTracer.Instance,
+                new[] { LogRotationOptions.CreateOptionsRegistration() },
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string error) =>
+                {
+                    ++reads;
+                    Assert.That(names, Is.EqualTo(new[] { "gvfs.log-rotation" }));
+                    snapshot = new GitConfigSnapshot(values);
+                    error = readSucceeds ? null : "read failed";
+                    return readSucceeds;
+                },
+                Timeout.InfiniteTimeSpan,
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(2),
+                loadInitial: true))
+            using (LogFileEventListener listener = CreateListener(files, enabled: false, maxBytes: 1024))
+            {
+                listener.SetRotationOptions(provider.GetLogRotationOptions());
+                for (int i = 0; i < 20; ++i)
+                {
+                    listener.RecordMessage(Record(i));
+                }
+
+                Assert.That(reads, Is.EqualTo(1));
+                Assert.That(files.Files.Count, Is.EqualTo(1));
+                string original = files.Files[LogPath].GetText();
+                Assert.That(original, Does.Not.Contain("LogSegmentContext"));
+                values["gvfs.log-rotation"] = "true";
+                provider.Refresh();
+                listener.RecordMessage(Record(20));
+                Assert.That(files.Files.Count, Is.EqualTo(2));
+                Assert.That(files.Files[LogPath].GetText(), Does.StartWith(original));
+                Assert.That(files.Files[files.Paths.Last()].GetText(), Does.Contain("\"LogStartTimeUtc\":\"2026-12-07T00:00:00.0000000Z\""));
+                values["gvfs.log-rotation"] = "invalid";
+                provider.Refresh();
+                Assert.That(provider.GetLogRotationOptions().CurrentValue.Enabled, Is.True);
+                listener.RecordMessage(Record(21));
+                readSucceeds = false;
+                values["gvfs.log-rotation"] = "false";
+                provider.Refresh();
+                Assert.That(provider.GetLogRotationOptions().CurrentValue.Enabled, Is.True);
+                readSucceeds = true;
+                provider.Refresh();
+                for (int i = 22; i < 60; ++i)
+                {
+                    listener.RecordMessage(Record(i));
+                }
+
+                Assert.That(files.Files.Count, Is.EqualTo(2));
+                values.Clear();
+                provider.Refresh();
+                Assert.That(provider.GetLogRotationOptions().CurrentValue.Enabled, Is.False);
+                listener.RecordMessage(Record(60));
+                values["gvfs.log-rotation"] = "yes";
+                provider.Refresh();
+                listener.RecordMessage(Record(61));
+                Assert.That(files.Files.Count, Is.EqualTo(3));
+                Assert.That(files.GetSequences(), Is.EqualTo(Enumerable.Range(0, 62)));
+                Assert.That(reads, Is.EqualTo(7));
+            }
+        }
+
+        [TestCase]
+        public void LiveOptionsCanEnableAnEmptyListenerBeforeItsFirstRecord()
+        {
+            MemoryLogFiles files = new MemoryLogFiles();
+            Moq.Mock<Microsoft.Extensions.Options.IOptionsMonitor<LogRotationOptions>> options =
+                new Moq.Mock<Microsoft.Extensions.Options.IOptionsMonitor<LogRotationOptions>>();
+            options.SetupGet(monitor => monitor.CurrentValue).Returns(new LogRotationOptions(true));
+            using (LogFileEventListener listener = CreateListener(files, enabled: false))
+            {
+                listener.SetRotationOptions(options.Object);
+                listener.RecordMessage(Record(0));
+                Assert.That(files.Files[LogPath].GetText().Split(Environment.NewLine)[0], Does.Contain("LogSegmentContext"));
+                Assert.That(files.GetSequences(), Is.EqualTo(new[] { 0 }));
             }
         }
 
