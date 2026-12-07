@@ -43,12 +43,6 @@ namespace GVFS.FunctionalTests
                 GVFSTestConfig.NoSharedCache = true;
             }
 
-            if (runner.HasCustomArg("--replace-inbox-projfs"))
-            {
-                Console.WriteLine("Tests will replace inbox ProjFS");
-                GVFSTestConfig.ReplaceInboxProjFS = true;
-            }
-
             GVFSTestConfig.LocalCacheRoot = runner.GetCustomArgWithParam("--shared-gvfs-cache-root");
 
             HashSet<string> includeCategories = new HashSet<string>();
@@ -141,11 +135,6 @@ namespace GVFS.FunctionalTests
 
             Console.WriteLine("[CI-DEBUG] RunBeforeAnyTests: starting");
             Console.Out.Flush();
-
-            if (GVFSTestConfig.ReplaceInboxProjFS)
-            {
-                ProjFSFilterInstaller.ReplaceInboxProjFS();
-            }
 
             Console.WriteLine("[CI-DEBUG] Installing service...");
             Console.Out.Flush();
