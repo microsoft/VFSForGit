@@ -224,7 +224,7 @@ namespace GVFS.CommandLine
                             GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Clone),
                             EventLevel.Informational,
                             Keywords.Any,
-                            logRotationConfig: enlistment.CreateGitProcess());
+                            logRotationConfig: new GitProcess(enlistment.GitBinPath, workingDirectoryRoot: null));
                         tracer.WriteStartEvent(
                             enlistment.PrimaryEnlistmentRoot,
                             enlistment.RepoUrl,

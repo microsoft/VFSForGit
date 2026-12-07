@@ -1,9 +1,7 @@
 using GVFS.Common;
-using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using GVFS.UnitTests.Category;
-using Moq;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -14,31 +12,35 @@ namespace GVFS.UnitTests.Tracing
     public class LogRotationConfigTests
     {
         [TestCase("true\n", true)]
-        [TestCase("false\n", false)]
+        [TestCase("false\r\n", false)]
+        [TestCase("true\r\n", true)]
         public void CanonicalGitBooleansControlRotation(string output, bool expected)
         {
-            Mock<GitProcess> git = CreateGit(new GitProcess.Result(output, string.Empty, 0));
-            Assert.That(LogRotationConfig.ReadEnabled(git.Object, false, out string error), Is.EqualTo(expected));
+            TestGitProcess git = new TestGitProcess(new GitProcess.Result(output, string.Empty, 0));
+            Assert.That(LogRotationConfig.ReadEnabled(git, false, out string error), Is.EqualTo(expected));
             Assert.That(error, Is.Null);
+            Assert.That(git.Scope, Is.EqualTo(GitConfigBoolScope.Merged));
+            Assert.That(git.Timeout, Is.EqualTo(TimeSpan.FromSeconds(5)));
         }
 
         [TestCase]
         public void MissingConfigurationUsesTheFalseDefaultWithoutAWarning()
         {
-            Mock<GitProcess> git = CreateGit(new GitProcess.Result(string.Empty, string.Empty, 1));
-            Assert.That(LogRotationConfig.ReadEnabled(git.Object, false, out string error), Is.False);
+            TestGitProcess git = new TestGitProcess(new GitProcess.Result(string.Empty, string.Empty, 1));
+            Assert.That(LogRotationConfig.ReadEnabled(git, false, out string error), Is.False);
             Assert.That(GVFSConstants.GitConfig.LogRotationDefault, Is.False);
             Assert.That(error, Is.Null);
         }
 
         [TestCase("", "fatal: invalid boolean", 128)]
         [TestCase("", "fatal: access denied", 1)]
+        [TestCase("", "warning: unable to access config: access denied", 1)]
         [TestCase("", "", 128)]
         [TestCase("not a boolean", "", 0)]
         public void InvalidValuesAndReadFailuresDisableRotationWithAWarning(string output, string errors, int exitCode)
         {
-            Mock<GitProcess> git = CreateGit(new GitProcess.Result(output, errors, exitCode));
-            Assert.That(LogRotationConfig.ReadEnabled(git.Object, false, out string error), Is.False);
+            TestGitProcess git = new TestGitProcess(new GitProcess.Result(output, errors, exitCode));
+            Assert.That(LogRotationConfig.ReadEnabled(git, false, out string error), Is.False);
             Assert.That(error, Does.Contain("gvfs.log-rotation"));
             Assert.That(error, Does.Contain("disabled"));
         }
@@ -54,111 +56,76 @@ namespace GVFS.UnitTests.Tracing
                 new System.ComponentModel.Win32Exception("launch failure"),
             })
             {
-                Mock<GitProcess> git = CreateGit(new GitProcess.Result(string.Empty, string.Empty, 0));
-                git.Setup(process => process.GetBooleanConfig(GVFSConstants.GitConfig.LogRotation, It.IsAny<bool>(), null)).Throws(exception);
-                Assert.That(LogRotationConfig.ReadEnabled(git.Object, false, out string error), Is.False);
-                Assert.That(error, Does.Contain(exception.ToString()));
+                TestGitProcess git = new TestGitProcess(null) { ReadError = exception };
+                Assert.That(LogRotationConfig.ReadEnabled(git, false, out string error), Is.False);
+                Assert.That(error, Does.Contain(exception.Message));
             }
         }
 
         [TestCase]
-        public void ServiceConfigurationExplicitlyUsesSystemScope()
+        public void ServiceConfigurationUsesTheSharedSystemReaderWithIncludes()
         {
-            Mock<GitProcess> git = CreateGit(new GitProcess.Result("true\n", string.Empty, 0));
-            Assert.That(LogRotationConfig.ReadEnabled(git.Object, true, out string error), Is.True);
+            TestGitProcess git = new TestGitProcess(new GitProcess.Result("true\n", string.Empty, 0));
+            Assert.That(LogRotationConfig.ReadEnabled(git, true, out string error), Is.True);
             Assert.That(error, Is.Null);
-            git.Verify(process => process.GetBooleanConfig(GVFSConstants.GitConfig.LogRotation, true, null), Times.Once);
+            Assert.That(git.Scope, Is.EqualTo(GitConfigBoolScope.System));
+            Assert.That(git.Arguments, Is.EqualTo("config --system --includes --type=bool gvfs.log-rotation"));
+            Assert.That(git.Timeout, Is.EqualTo(TimeSpan.FromSeconds(5)));
         }
 
         [TestCase(true, false)]
         [TestCase(false, true)]
         public void TruncatedMissingResultsAreNotSilentlyTreatedAsMissing(bool outputTruncated, bool errorsTruncated)
         {
-            Mock<GitProcess> git = CreateGit(new GitProcess.Result(string.Empty, string.Empty, 1, outputTruncated, errorsTruncated));
-            Assert.That(LogRotationConfig.ReadEnabled(git.Object, false, out string error), Is.False);
+            TestGitProcess git = new TestGitProcess(new GitProcess.Result(string.Empty, string.Empty, 1, outputTruncated, errorsTruncated));
+            Assert.That(LogRotationConfig.ReadEnabled(git, false, out string error), Is.False);
             Assert.That(error, Is.Not.Null);
         }
 
-        [TestCase(true, false, false, true)]
-        [TestCase(false, true, false, true)]
-        [TestCase(false, false, false, false)]
-        [TestCase(true, false, true, false)]
-        [TestCase(false, true, true, false)]
-        public void BooleanReadsUseTheRepositoryOnlyWhenItExistsAndSystemScopeDoesNotApply(
-            bool directoryExists,
-            bool fileExists,
-            bool systemOnly,
-            bool expectRepository)
+        [TestCase]
+        public void MissingGitDuringUpgradeDisablesRotationWithAWarning()
         {
-            CapturingGitProcess git = new CapturingGitProcess();
-            git.GetBooleanConfig(GVFSConstants.GitConfig.LogRotation, systemOnly, new RepositoryFileSystem(directoryExists, fileExists));
-            Assert.That(git.Command, Is.EqualTo("config " + (systemOnly ? "--system " : string.Empty) + "--type=bool --get gvfs.log-rotation"));
-            Assert.That(git.DotGitDirectory, Is.EqualTo(expectRepository ? @"mock:\repo\.git" : null));
-            if (expectRepository)
-            {
-                Assert.That(git.UsePreCommandHook, Is.False);
-            }
+            Assert.That(LogRotationConfig.ReadEnabled(null, false, out string error, @"mock:\enlistment\src"), Is.False);
+            Assert.That(error, Does.Contain("Git is not available"));
         }
 
-        private static Mock<GitProcess> CreateGit(GitProcess.Result result)
+        internal class TestGitProcess : GitProcess
         {
-            Mock<GitProcess> git = new Mock<GitProcess>(@"mock:\git.exe", null);
-            git.Setup(process => process.GetBooleanConfig(GVFSConstants.GitConfig.LogRotation, It.IsAny<bool>(), null)).Returns(result);
-            return git;
-        }
+            private readonly Result result;
 
-        private class RepositoryFileSystem : PhysicalFileSystem
-        {
-            private readonly bool directoryExists;
-            private readonly bool fileExists;
-
-            public RepositoryFileSystem(bool directoryExists, bool fileExists)
+            public TestGitProcess(Result result)
+                : base(@"mock:\git.exe", workingDirectoryRoot: null)
             {
-                this.directoryExists = directoryExists;
-                this.fileExists = fileExists;
+                this.result = result;
             }
 
-            public override bool DirectoryExists(string path)
-            {
-                Assert.That(path, Is.EqualTo(@"mock:\repo\.git"));
-                return this.directoryExists;
-            }
+            public Exception ReadError { get; set; }
+            public GitConfigBoolScope Scope { get; private set; }
+            public TimeSpan Timeout { get; private set; }
+            public string Arguments { get; private set; }
 
-            public override bool FileExists(string path)
+            public override bool TryGetBoolFromConfig(string settingName, GitConfigBoolScope scope, TimeSpan timeout, ITracer tracer, out bool? value, out string error)
             {
-                Assert.That(path, Is.EqualTo(@"mock:\repo\.git"));
-                return this.fileExists;
-            }
-        }
+                Assert.That(settingName, Is.EqualTo("gvfs.log-rotation"));
+                this.Scope = scope;
+                this.Timeout = timeout;
+                return GitProcessConfigReader.TryReadBool(
+                    settingName,
+                    scope,
+                    (arguments, cancellation) =>
+                    {
+                        this.Arguments = arguments;
+                        if (this.ReadError != null)
+                        {
+                            throw this.ReadError;
+                        }
 
-        private class CapturingGitProcess : GitProcess
-        {
-            public CapturingGitProcess()
-                : base(@"mock:\git.exe", @"mock:\repo")
-            {
-            }
-
-            public string Command { get; private set; }
-            public string DotGitDirectory { get; private set; }
-            public bool UsePreCommandHook { get; private set; }
-
-            protected override Result InvokeGitImpl(
-                string command,
-                string workingDirectory,
-                string dotGitDirectory,
-                bool useReadObjectHook,
-                Action<StreamWriter> writeStdIn,
-                Action<string> parseStdOutLine,
-                int timeoutMs,
-                string gitObjectsDirectory = null,
-                bool usePrecommandHook = true,
-                bool mayRequireAuth = false,
-                bool? hasVisibleConsoleWindow = null)
-            {
-                this.Command = command;
-                this.DotGitDirectory = dotGitDirectory;
-                this.UsePreCommandHook = usePrecommandHook;
-                return new Result("true\n", string.Empty, 0);
+                        return this.result;
+                    },
+                    timeout,
+                    tracer,
+                    out value,
+                    out error);
             }
         }
     }

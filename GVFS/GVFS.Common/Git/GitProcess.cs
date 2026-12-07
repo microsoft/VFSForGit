@@ -210,23 +210,6 @@ namespace GVFS.Common.Git
                 settingName);
         }
 
-        public virtual Result GetBooleanConfig(string settingName, bool systemOnly = false, PhysicalFileSystem fileSystem = null)
-        {
-            string command = "config " + (systemOnly ? "--system " : string.Empty) + "--type=bool --get " + settingName;
-            fileSystem = fileSystem ?? new PhysicalFileSystem();
-
-            // Before clone creates .git, use the non-repository configuration.
-            bool hasRepository = !systemOnly &&
-                this.gitDirPath != null &&
-                (fileSystem.DirectoryExists(this.gitDirPath) || fileSystem.FileExists(this.gitDirPath));
-
-            return this.InvokeConfigRead(
-                settingName,
-                () => hasRepository
-                    ? this.InvokeGitAgainstDotGitFolder(command, usePreCommandHook: false)
-                    : this.InvokeGitOutsideEnlistment(command));
-        }
-
         public static bool TryGetVersion(string gitBinPath, out GitVersion gitVersion, out string error)
         {
             GitProcess gitProcess = new GitProcess(gitBinPath, null);
@@ -736,7 +719,7 @@ namespace GVFS.Common.Git
         /// Reads a boolean with Git within one deadline for all attempts and retry delays.
         /// Returns null for an unset key and reports read errors without choosing a default.
         /// </summary>
-        public bool TryGetBoolFromConfig(
+        public virtual bool TryGetBoolFromConfig(
             string settingName,
             GitConfigBoolScope scope,
             TimeSpan timeout,

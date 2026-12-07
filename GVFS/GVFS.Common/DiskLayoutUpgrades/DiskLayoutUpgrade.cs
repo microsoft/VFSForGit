@@ -378,9 +378,7 @@ namespace GVFS.DiskLayoutUpgrades
                         GVFSConstants.LogFileTypes.MountUpgrade),
                     EventLevel.Informational,
                     Keywords.Any,
-                    logRotationConfig: new GitProcess(
-                        GVFSPlatform.Instance.GitInstallation.GetInstalledGitBinPath(),
-                        Path.Combine(enlistmentRoot, GVFSConstants.WorkingDirectoryRootName)));
+                    logRotationRepositoryPath: Path.Combine(enlistmentRoot, GVFSConstants.WorkingDirectoryRootName));
 
                 tracer.WriteStartEvent(enlistmentRoot, repoUrl: "N/A", cacheServerUrl: "N/A");
             }

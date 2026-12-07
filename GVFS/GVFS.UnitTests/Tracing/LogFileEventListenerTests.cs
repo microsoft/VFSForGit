@@ -1,4 +1,5 @@
 using GVFS.Common.Tracing;
+using GVFS.Common.Git;
 using GVFS.UnitTests.Category;
 using NUnit.Framework;
 using System;
@@ -44,9 +45,11 @@ namespace GVFS.UnitTests.Tracing
             Assert.That(files.Modes, Is.EqualTo(new[] { FileMode.OpenOrCreate }));
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
-        public void ExactBoundaryIncludesUtf8BytesAndNewlines(bool multibyte)
+        [TestCase(false, 0)]
+        [TestCase(true, 0)]
+        [TestCase(false, 1)]
+        [TestCase(true, 1)]
+        public void ExactBoundaryIncludesUtf8BytesAndNewlines(bool multibyte, int bytesOverLimit)
         {
             const int Limit = 2048;
             MemoryLogFiles files = new MemoryLogFiles();
@@ -56,7 +59,7 @@ namespace GVFS.UnitTests.Tracing
                 listener.RecordMessage(Record(0));
                 long recordBytes = files.Files[LogPath].Length - headerBytes;
                 string unicode = multibyte ? "\u00e9\u4e2d\ud83d\ude00" : string.Empty;
-                string payload = new string('x', (int)(Limit - files.Files[LogPath].Length - recordBytes) - Encoding.UTF8.GetByteCount(unicode)) + unicode;
+                string payload = new string('x', (int)(Limit - files.Files[LogPath].Length - recordBytes) - Encoding.UTF8.GetByteCount(unicode) + bytesOverLimit) + unicode;
                 // Retain the measured payload so the filler accounts for every remaining byte.
                 payload += "{\"Sequence\":0}";
                 listener.RecordMessage(new TraceEventMessage(11404)
@@ -67,9 +70,15 @@ namespace GVFS.UnitTests.Tracing
                     Keywords = Keywords.Any,
                 });
 
-                Assert.That(files.Files.Count, Is.EqualTo(1));
+                Assert.That(files.Files.Count, Is.EqualTo(bytesOverLimit == 0 ? 1 : 2));
+                Assert.That(files.Files[files.Paths.Last()].GetText(), Does.EndWith(payload + Environment.NewLine));
+                Assert.That(files.Files.Values.All(file => file.ToArray().Length <= Limit), Is.True);
+                if (bytesOverLimit != 0)
+                {
+                    return;
+                }
+
                 Assert.That(files.Files[LogPath].Length, Is.EqualTo(Limit));
-                Assert.That(files.Files[LogPath].GetText(), Does.EndWith(payload + Environment.NewLine));
                 listener.RecordMessage(Record(1));
                 Assert.That(files.Files.Count, Is.EqualTo(2));
                 Assert.That(files.Files[LogPath].ToArray().Length, Is.EqualTo(Limit));
@@ -276,7 +285,7 @@ namespace GVFS.UnitTests.Tracing
         [TestCase("write")]
         [TestCase("flush")]
         [Category(CategoryConstants.ExceptionExpected)]
-        public void InitialContextFailureIsReportedAndClosesTheStream(string operation)
+        public void InitialContextFailureIsReportedAndRetriesWithoutAbortingStartup(string operation)
         {
             MemoryLogFiles files = new MemoryLogFiles
             {
@@ -287,8 +296,17 @@ namespace GVFS.UnitTests.Tracing
                 },
             };
             RecordingSink sink = new RecordingSink();
-            Assert.Throws<IOException>(() => CreateListener(files, sink));
-            Assert.That(sink.Failures.Any(error => error.Contains(operation + " failure")), Is.True);
+            using (LogFileEventListener listener = CreateListener(files, sink))
+            {
+                Assert.That(sink.Failures.Any(error => error.Contains(operation + " failure")), Is.True);
+                Assert.That(files.Files[LogPath].IsDisposed, Is.False);
+                files.Files[LogPath].FailWrite = false;
+                files.Files[LogPath].FailFlush = false;
+                listener.RecordMessage(Record(0));
+                Assert.That(files.GetSequences(), Is.EqualTo(new[] { 0 }));
+                Assert.That(sink.Recoveries, Is.EqualTo(1));
+            }
+
             Assert.That(files.Files[LogPath].IsDisposed, Is.True);
         }
 
@@ -319,9 +337,13 @@ namespace GVFS.UnitTests.Tracing
 
                 files.OpenError = null;
                 files.OnCreate = null;
+                files.UtcNow += TimeSpan.FromSeconds(5);
                 listener.RecordMessage(Record(2));
                 Assert.That(files.Files[LogPath].IsDisposed, Is.True);
                 Assert.That(sink.Recoveries, Is.GreaterThan(0));
+                Assert.That(files.Paths.Last(), Is.EqualTo(LogPath.Replace(".log", "_part000001.log")));
+                Assert.That(files.Files[files.Paths.Last()].GetText(), Does.Contain("\"PreviousSegment\":\"" + Path.GetFileName(LogPath) + "\""));
+                Assert.That(files.Files[files.Paths.Last()].GetText(), Does.Contain("\"Part\":1"));
             }
 
             Assert.That(files.GetSequences(), Is.EqualTo(Enumerable.Range(0, 3)));
@@ -373,6 +395,7 @@ namespace GVFS.UnitTests.Tracing
                 Assert.That(files.GetSequences(), Is.EqualTo(Enumerable.Range(0, 100)));
                 Assert.That(capture.Messages.Count(message => message.EventName == "TraceEventListenerFailure"), Is.EqualTo(1));
                 files.OpenError = null;
+                files.UtcNow += TimeSpan.FromSeconds(5);
                 listener.RecordMessage(Record(100));
                 Assert.That(capture.Messages.Count(message => message.EventName == "TraceEventListenerRecovery"), Is.EqualTo(1));
                 Assert.That(files.GetSequences(), Is.EqualTo(Enumerable.Range(0, 101)));
@@ -422,7 +445,7 @@ namespace GVFS.UnitTests.Tracing
                     Assert.That(rolloverEntered.Wait(TimeSpan.FromSeconds(10)), Is.True);
                     disposer.Start();
                     Assert.That(disposeStarted.Wait(TimeSpan.FromSeconds(10)), Is.True);
-                    Assert.That(disposeFinished.IsSet, Is.False);
+                    Assert.That(disposeFinished.Wait(TimeSpan.FromMilliseconds(100)), Is.False);
                 }
                 finally
                 {
@@ -455,6 +478,144 @@ namespace GVFS.UnitTests.Tracing
             Assert.That(files.Files[LogPath].IsDisposed, Is.True);
         }
 
+        [TestCase(80, 128)]
+        [TestCase(183, 1)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void InitialCollisionsAreBoundedAndParentPathErrorsAreNotCollisions(int errorCode, int expectedAttempts)
+        {
+            MemoryLogFiles files = new MemoryLogFiles
+            {
+                OpenError = _ => new IOException("creation failure", unchecked((int)0x80070000) | errorCode),
+            };
+            Assert.Throws<IOException>(() => CreateListener(files));
+            Assert.That(files.OpenAttempts, Is.EqualTo(expectedAttempts));
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void RolloverFailuresBackOffAndLeaveOneLocalWarning()
+        {
+            MemoryLogFiles files = new MemoryLogFiles();
+            RecordingSink sink = new RecordingSink();
+            using (LogFileEventListener listener = CreateListener(files, sink, maxBytes: 1024))
+            {
+                listener.RecordMessage(Record(0));
+                files.OpenError = _ => new IOException("collision", unchecked((int)0x80070050));
+                for (int i = 1; i < 100; ++i)
+                {
+                    listener.RecordMessage(Record(i));
+                }
+
+                Assert.That(files.OpenAttempts, Is.EqualTo(129));
+                Assert.That(sink.Failures.Count, Is.EqualTo(1));
+                Assert.That(files.Files[LogPath].GetText().Split("] LogRotationFailed ").Length - 1, Is.EqualTo(1));
+                Assert.That(files.GetSequences(), Is.EqualTo(Enumerable.Range(0, 100)));
+                files.OpenError = null;
+                files.UtcNow += TimeSpan.FromSeconds(5);
+                listener.RecordMessage(Record(100));
+                Assert.That(sink.Recoveries, Is.EqualTo(1));
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void AFailedCleanupLeavesOnlyAnUnreadyPartAndDoesNotDeleteExistingHistory()
+        {
+            MemoryLogFiles files = new MemoryLogFiles { FailDelete = true };
+            using (LogFileEventListener listener = CreateListener(files, maxBytes: 1024))
+            {
+                listener.RecordMessage(Record(0));
+                files.OnCreate = (path, stream) => stream.FailFlush = true;
+                TraceEventMessage record = Record(1);
+                record.Payload = "{\"Sequence\":1,\"Text\":\"" + new string('x', 1024) + "\"}";
+                listener.RecordMessage(record);
+                string failedPart = LogPath.Replace(".log", "_part000001.log");
+                using (MemoryStream stream = new MemoryStream(files.Files[failedPart].ToArray()))
+                {
+                    Assert.That(LogFileDiscovery.IsCompleteSegment(stream), Is.False);
+                }
+
+                Assert.That(files.Files[LogPath].GetText(), Does.Contain("cleanup failure"));
+                Assert.That(files.Files[LogPath].IsDisposed, Is.False);
+                files.OnCreate = null;
+                files.UtcNow += TimeSpan.FromSeconds(5);
+                listener.RecordMessage(Record(2));
+                Assert.That(files.Paths.Last(), Is.EqualTo(LogPath.Replace(".log", "_part000002.log")));
+                Assert.That(files.GetSequences(), Is.EqualTo(new[] { 0, 1, 2 }));
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void FailureAndRecoveryNotificationsKeepWriteOrderAcrossConcurrentProducers()
+        {
+            MemoryLogFiles files = new MemoryLogFiles();
+            using (ManualResetEventSlim failureEntered = new ManualResetEventSlim())
+            using (ManualResetEventSlim releaseFailure = new ManualResetEventSlim())
+            {
+                RecordingSink sink = new RecordingSink
+                {
+                    BeforeFailure = () =>
+                    {
+                        failureEntered.Set();
+                        releaseFailure.Wait();
+                    },
+                };
+                using (LogFileEventListener listener = CreateListener(files, sink, maxBytes: 1024))
+                {
+                    listener.RecordMessage(Record(0));
+                    files.OpenError = _ => new IOException("replacement failure");
+                    TraceEventMessage record = Record(1);
+                    record.Payload = "{\"Sequence\":1,\"Text\":\"" + new string('x', 1024) + "\"}";
+                    Thread failingProducer = new Thread(() => listener.RecordMessage(record));
+                    failingProducer.Start();
+                    try
+                    {
+                        Assert.That(failureEntered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                        files.OpenError = null;
+                        files.UtcNow += TimeSpan.FromSeconds(5);
+                        listener.RecordMessage(Record(2));
+                        Assert.That(sink.Recoveries, Is.EqualTo(0));
+                    }
+                    finally
+                    {
+                        releaseFailure.Set();
+                        Assert.That(failingProducer.Join(TimeSpan.FromSeconds(10)), Is.True);
+                    }
+
+                    Assert.That(sink.Events, Is.EqualTo(new[] { "failure", "recovery" }));
+                    Assert.That(files.GetSequences(), Is.EqualTo(new[] { 0, 1, 2 }));
+                }
+            }
+        }
+
+        [TestCase(null, false)]
+        [TestCase("false", false)]
+        [TestCase("true", false)]
+        [TestCase("true", true)]
+        [TestCase("invalid", false)]
+        public void TracerActivationPropagatesTheGateScopeAndLocalWarning(string value, bool systemOnly)
+        {
+            MemoryLogFiles files = new MemoryLogFiles();
+            using (TestJsonTracer tracer = new TestJsonTracer(files))
+            {
+                CapturingListener capture = new CapturingListener();
+                tracer.AddEventListener(capture);
+                LogRotationConfigTests.TestGitProcess git = value == null
+                    ? null
+                    : new LogRotationConfigTests.TestGitProcess(new GitProcess.Result(
+                        value + "\r\n", value == "invalid" ? "invalid boolean" : string.Empty, value == "invalid" ? 128 : 0));
+                tracer.AddLogFileEventListener(LogPath, EventLevel.Verbose, Keywords.Any, git, systemOnly);
+                tracer.RelatedInfo(11409, "ordinary record");
+                Assert.That(files.Files[LogPath].GetText().Contains("LogSegmentContext"), Is.EqualTo(value == "true"));
+                Assert.That(capture.Messages.Any(message => message.TracepointId == 11400), Is.EqualTo(value == "invalid"));
+                if (git != null)
+                {
+                    Assert.That(git.Scope, Is.EqualTo(systemOnly ? GitConfigBoolScope.System : GitConfigBoolScope.Merged));
+                }
+            }
+        }
+
         private static LogFileEventListener CreateListener(
             MemoryLogFiles files,
             IEventListenerEventSink sink = null,
@@ -462,7 +623,7 @@ namespace GVFS.UnitTests.Tracing
             bool enabled = true,
             string path = LogPath)
         {
-            return new LogFileEventListener(11403, path, EventLevel.Verbose, Keywords.Any, sink, enabled, maxBytes, files.Open);
+            return new LogFileEventListener(11403, path, EventLevel.Verbose, Keywords.Any, sink, enabled, maxBytes, files.Open, files.Delete, _ => { }, () => files.UtcNow);
         }
 
         private static TraceEventMessage Record(int sequence)
@@ -480,15 +641,20 @@ namespace GVFS.UnitTests.Tracing
         {
             public ConcurrentQueue<string> Failures { get; } = new ConcurrentQueue<string>();
             public int Recoveries { get; private set; }
+            public ConcurrentQueue<string> Events { get; } = new ConcurrentQueue<string>();
+            public Action BeforeFailure { get; set; }
 
             public void OnListenerFailure(GVFS.Common.Tracing.EventListener listener, string errorMessage)
             {
+                this.BeforeFailure?.Invoke();
                 this.Failures.Enqueue(errorMessage);
+                this.Events.Enqueue("failure");
             }
 
             public void OnListenerRecovery(GVFS.Common.Tracing.EventListener listener)
             {
                 ++this.Recoveries;
+                this.Events.Enqueue("recovery");
             }
         }
 
@@ -507,6 +673,22 @@ namespace GVFS.UnitTests.Tracing
             }
         }
 
+        private class TestJsonTracer : JsonTracer
+        {
+            private readonly MemoryLogFiles files;
+
+            public TestJsonTracer(MemoryLogFiles files)
+                : base(11408, "test", "test", disableTelemetry: true)
+            {
+                this.files = files;
+            }
+
+            protected override LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter, bool enableRotation)
+            {
+                return CreateListener(this.files, this, enabled: enableRotation);
+            }
+        }
+
         private class MemoryLogFiles
         {
             public Dictionary<string, TestStream> Files { get; } = new Dictionary<string, TestStream>();
@@ -514,6 +696,20 @@ namespace GVFS.UnitTests.Tracing
             public List<FileMode> Modes { get; } = new List<FileMode>();
             public Func<string, Exception> OpenError { get; set; }
             public Action<string, TestStream> OnCreate { get; set; }
+            public DateTime UtcNow { get; set; } = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc);
+            public int OpenAttempts { get; private set; }
+            public bool FailDelete { get; set; }
+
+            public void Delete(string path)
+            {
+                if (this.FailDelete)
+                {
+                    throw new IOException("cleanup failure");
+                }
+
+                this.Files.Remove(path);
+                this.Paths.Remove(path);
+            }
 
             public void Add(string path, string text)
             {
@@ -526,6 +722,7 @@ namespace GVFS.UnitTests.Tracing
 
             public Stream Open(string path, FileMode mode)
             {
+                ++this.OpenAttempts;
                 Exception error = this.OpenError?.Invoke(path);
                 if (error != null)
                 {

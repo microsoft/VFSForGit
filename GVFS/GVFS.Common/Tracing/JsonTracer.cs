@@ -163,20 +163,26 @@ namespace GVFS.Common.Tracing
             EventLevel maxVerbosity,
             Keywords keywordFilter,
             GitProcess logRotationConfig = null,
-            bool useSystemLogRotationConfig = false)
+            bool useSystemLogRotationConfig = false,
+            string logRotationRepositoryPath = null)
         {
             bool enableRotation = false;
             string configError = null;
-            if (logRotationConfig != null || useSystemLogRotationConfig)
+            if (logRotationConfig != null || useSystemLogRotationConfig || logRotationRepositoryPath != null)
             {
-                enableRotation = LogRotationConfig.ReadEnabled(logRotationConfig, useSystemLogRotationConfig, out configError);
+                enableRotation = LogRotationConfig.ReadEnabled(logRotationConfig, useSystemLogRotationConfig, out configError, logRotationRepositoryPath);
             }
 
-            this.AddEventListener(new LogFileEventListener(11402, logFilePath, maxVerbosity, keywordFilter, this, enableRotation));
+            this.AddEventListener(this.CreateLogFileEventListener(logFilePath, maxVerbosity, keywordFilter, enableRotation));
             if (configError != null)
             {
                 this.RelatedWarning(11400, configError);
             }
+        }
+
+        protected virtual LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter, bool enableRotation)
+        {
+            return new LogFileEventListener(11402, logFilePath, maxVerbosity, keywordFilter, this, enableRotation);
         }
 
         public void Dispose()

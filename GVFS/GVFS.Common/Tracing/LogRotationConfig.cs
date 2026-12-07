@@ -7,7 +7,9 @@ namespace GVFS.Common.Tracing
 {
     internal static class LogRotationConfig
     {
-        public static bool ReadEnabled(GitProcess git, bool systemOnly, out string error)
+        internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
+
+        public static bool ReadEnabled(GitProcess git, bool systemOnly, out string error, string repositoryPath = null)
         {
             error = null;
             try
@@ -21,29 +23,21 @@ namespace GVFS.Common.Tracing
                         return GVFSConstants.GitConfig.LogRotationDefault;
                     }
 
-                    git = new GitProcess(gitPath, workingDirectoryRoot: null);
+                    git = new GitProcess(gitPath, repositoryPath);
                 }
 
-                GitProcess.Result result = git.GetBooleanConfig(GVFSConstants.GitConfig.LogRotation, systemOnly);
-                if (result.ExitCode == 1 &&
-                    string.IsNullOrEmpty(result.Output) &&
-                    !result.OutputTruncated &&
-                    !result.ErrorsTruncated &&
-                    !result.StderrContainsErrors())
+                if (git.TryGetBoolFromConfig(
+                    GVFSConstants.GitConfig.LogRotation,
+                    systemOnly ? GitConfigBoolScope.System : GitConfigBoolScope.Merged,
+                    ReadTimeout,
+                    NullTracer.Instance,
+                    out bool? value,
+                    out string readError))
                 {
-                    return GVFSConstants.GitConfig.LogRotationDefault;
+                    return value ?? GVFSConstants.GitConfig.LogRotationDefault;
                 }
 
-                if (result.ExitCodeIsSuccess && !result.OutputTruncated)
-                {
-                    string value = result.Output?.Trim();
-                    if (value == "true" || value == "false")
-                    {
-                        return value == "true";
-                    }
-                }
-
-                error = $"Cannot read gvfs.log-rotation as a boolean (Git exit code {result.ExitCode}). Log rotation remains disabled. {result.Errors}";
+                error = "Cannot read gvfs.log-rotation. Log rotation remains disabled. " + readError;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception)
             {

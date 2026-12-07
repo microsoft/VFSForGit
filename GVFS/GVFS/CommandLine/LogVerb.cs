@@ -1,4 +1,5 @@
 using GVFS.Common;
+using GVFS.Common.Tracing;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -79,7 +80,7 @@ namespace GVFS.CommandLine
             }
             else
             {
-                string logFile = FindNewestFileInFolder(gvfsLogsRoot, this.LogType);
+                string logFile = this.FindNewestFileInFolder(gvfsLogsRoot, this.LogType);
                 if (logFile == null)
                 {
                     this.ReportErrorAndExit("No log file found");
@@ -94,7 +95,7 @@ namespace GVFS.CommandLine
             }
         }
 
-        private static string FindNewestFileInFolder(string folderName, string logFileType)
+        private string FindNewestFileInFolder(string folderName, string logFileType)
         {
             string logFilePattern = GetLogFilePatternForType(logFileType);
 
@@ -110,7 +111,27 @@ namespace GVFS.CommandLine
                 return null;
             }
 
-            return FindNewestFile(files.Select(file => (file.FullName, file.CreationTimeUtc)));
+            List<(string Path, DateTime CreationTimeUtc)> readyFiles = new List<(string, DateTime)>();
+            foreach (FileInfo file in files)
+            {
+                if (TryGetPart(file.Name, out _, out _))
+                {
+                    if (!LogFileDiscovery.TryIsCompleteSegment(file.FullName, out bool complete, out string error))
+                    {
+                        this.Output.WriteLine("Warning: Cannot inspect log segment '{0}': {1}", file.Name, error);
+                        continue;
+                    }
+
+                    if (!complete)
+                    {
+                        continue;
+                    }
+                }
+
+                readyFiles.Add((file.FullName, file.CreationTimeUtc));
+            }
+
+            return FindNewestFile(readyFiles);
         }
 
         internal static string FindNewestFile(IEnumerable<(string Path, DateTime CreationTimeUtc)> files)
@@ -118,17 +139,12 @@ namespace GVFS.CommandLine
             return files
                 .Select(file =>
                 {
-                    string name = Path.GetFileNameWithoutExtension(file.Path);
-                    int partIndex = name.LastIndexOf("_part", StringComparison.Ordinal);
-                    long part = 0;
-                    bool isSegment = partIndex >= 0 &&
-                        name.Length - partIndex - 5 >= 6 &&
-                        long.TryParse(name.Substring(partIndex + 5), NumberStyles.None, CultureInfo.InvariantCulture, out part);
+                    bool isSegment = TryGetPart(file.Path, out string name, out long part);
                     return new
                     {
                         file.Path,
                         file.CreationTimeUtc,
-                        Invocation = isSegment ? name.Substring(0, partIndex) : name,
+                        Invocation = name,
                         Part = isSegment ? part : 0,
                     };
                 })
@@ -140,6 +156,22 @@ namespace GVFS.CommandLine
                     .ThenByDescending(file => file.CreationTimeUtc)
                     .ThenByDescending(file => file.Path, StringComparer.Ordinal))
                 .FirstOrDefault()?.Path;
+        }
+
+        private static bool TryGetPart(string path, out string invocation, out long part)
+        {
+            invocation = Path.GetFileNameWithoutExtension(path);
+            int partIndex = invocation.LastIndexOf("_part", StringComparison.Ordinal);
+            part = 0;
+            if (partIndex >= 0 &&
+                invocation.Length - partIndex - 5 >= 6 &&
+                long.TryParse(invocation.Substring(partIndex + 5), NumberStyles.None, CultureInfo.InvariantCulture, out part))
+            {
+                invocation = invocation.Substring(0, partIndex);
+                return true;
+            }
+
+            return false;
         }
 
         private static string GetLogFilePatternForType(string logFileType)
@@ -166,7 +198,7 @@ namespace GVFS.CommandLine
 
         private void DisplayMostRecent(string logFolder, string logFileType)
         {
-            string logFile = FindNewestFileInFolder(logFolder, logFileType);
+            string logFile = this.FindNewestFileInFolder(logFolder, logFileType);
             this.Output.WriteLine(
                 $"  {{0, -{LogNameConsoleOutputFormatWidth}}}: {{1}}",
                 logFileType,
