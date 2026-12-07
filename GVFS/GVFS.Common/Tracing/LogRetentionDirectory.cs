@@ -5,6 +5,10 @@ namespace GVFS.Common.Tracing
 {
     public abstract class LogRetentionDirectory : IDisposable
     {
+        public const string CleanupLockFileName = ".gvfs-log-retention.lock";
+
+        public abstract bool TryAcquireCleanupLock();
+
         public abstract List<LogRetentionFile> ReadFiles(out int inaccessibleFiles);
 
         // Implementations must recheck file identity and inactivity under an exclusive handle,

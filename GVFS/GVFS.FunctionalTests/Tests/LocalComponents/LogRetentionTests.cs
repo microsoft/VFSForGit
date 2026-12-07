@@ -89,5 +89,84 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             directory.TryDelete(closed, out int finalError).ShouldEqual(true, "Delete failed: " + finalError);
             File.Exists(path).ShouldEqual(false);
         }
+
+        [TestCase]
+        public void AnActivePreparedPartCannotReplaceTheLastUsableProtectedLog()
+        {
+            using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
+            string logs = Path.Combine(environment.RootDirectory, "logs");
+            Directory.CreateDirectory(logs);
+            string previous = Path.Combine(logs, "gvfs_clone_20000101_000000.log");
+            File.WriteAllText(previous, "startup");
+            File.SetLastWriteTimeUtc(previous, DateTime.UtcNow.AddDays(-31));
+            string part = Path.Combine(logs, "gvfs_clone_20261021_120000_part000001.log");
+            using WindowsLogRetentionDirectory directory = new WindowsLogRetentionDirectory(logs);
+            using (FileStream stream = new FileStream(part, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read))
+            using (StreamWriter writer = new StreamWriter(stream))
+            {
+                writer.WriteLine("[test] LogSegmentContext {}");
+                writer.Flush();
+                EventMetadata summary = new LogRetentionPolicy(maximumFiles: 1).Clean(directory, DateTime.UtcNow);
+                File.Exists(previous).ShouldEqual(true);
+                File.Exists(part).ShouldEqual(true);
+                Convert.ToInt32(summary["IncompleteSegmentCount"]).ShouldEqual(1);
+                writer.WriteLine("complete record");
+                writer.Flush();
+            }
+
+            new LogRetentionPolicy(maximumFiles: 1).Clean(directory, DateTime.UtcNow);
+            File.Exists(previous).ShouldEqual(false);
+            File.Exists(part).ShouldEqual(true);
+        }
+
+        [TestCase]
+        public void CleanupPassesSerializeWithoutTruncatingTheCoordinationFile()
+        {
+            using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
+            string logs = Path.Combine(environment.RootDirectory, "logs");
+            Directory.CreateDirectory(logs);
+            string lockPath = Path.Combine(logs, LogRetentionDirectory.CleanupLockFileName);
+            File.WriteAllText(lockPath, "preserve existing contents");
+            string first = Path.Combine(logs, "gvfs_clone_20000101_000000.log");
+            string second = Path.Combine(logs, "gvfs_clone_20000102_000000.log");
+            File.WriteAllText(first, "old");
+            File.WriteAllText(second, "new");
+            using WindowsLogRetentionDirectory owner = new WindowsLogRetentionDirectory(logs);
+            using WindowsLogRetentionDirectory contender = new WindowsLogRetentionDirectory(logs);
+            new LogRetentionPolicy(maximumFiles: 1).Clean(owner, DateTime.UtcNow);
+            string copy = Path.Combine(environment.RootDirectory, "copied-lock");
+            File.Copy(lockPath, copy);
+            File.ReadAllText(copy).ShouldEqual("preserve existing contents");
+            EventMetadata skipped = new LogRetentionPolicy(maximumFiles: 1).Clean(contender, DateTime.UtcNow);
+            ((bool)skipped["SkippedConcurrentCleanup"]).ShouldEqual(true);
+            File.Exists(second).ShouldEqual(true);
+            owner.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => owner.TryAcquireCleanupLock());
+            EventMetadata resumed = new LogRetentionPolicy(maximumFiles: 1).Clean(contender, DateTime.UtcNow);
+            resumed.ContainsKey("SkippedConcurrentCleanup").ShouldEqual(false);
+            Convert.ToInt32(resumed["RetainedFileCount"]).ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void CleanupCoordinationDoesNotFollowReparsePoints()
+        {
+            using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
+            string logs = Path.Combine(environment.RootDirectory, "logs");
+            Directory.CreateDirectory(logs);
+            string target = Path.Combine(environment.RootDirectory, "outside.txt");
+            File.WriteAllText(target, "outside");
+            string link = Path.Combine(logs, LogRetentionDirectory.CleanupLockFileName);
+            File.CreateSymbolicLink(link, target);
+            try
+            {
+                using WindowsLogRetentionDirectory directory = new WindowsLogRetentionDirectory(logs);
+                Assert.Throws<IOException>(() => new LogRetentionPolicy().Clean(directory, DateTime.UtcNow));
+                File.ReadAllText(target).ShouldEqual("outside");
+            }
+            finally
+            {
+                File.Delete(link);
+            }
+        }
     }
 }

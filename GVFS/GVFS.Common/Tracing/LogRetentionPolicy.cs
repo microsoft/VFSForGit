@@ -28,6 +28,11 @@ namespace GVFS.Common.Tracing
 
         public EventMetadata Clean(LogRetentionDirectory directory, DateTime utcNow)
         {
+            if (!directory.TryAcquireCleanupLock())
+            {
+                return new EventMetadata { { "SkippedConcurrentCleanup", true } };
+            }
+
             List<LogRetentionFile> files = directory.ReadFiles(out int inaccessibleBefore);
             long bytes = files.Sum(file => file.Length);
             HashSet<string> protectedNames = GetProtectedNames(files);
@@ -98,6 +103,7 @@ namespace GVFS.Common.Tracing
                 { "ProtectedBytes", retained.Where(file => retainedProtected.Contains(file.Name)).Sum(file => file.Length) },
                 { "ActiveOrLockedBytes", retained.Where(file => file.IsInUse).Sum(file => file.Length) },
                 { "UnsafeBytes", retained.Where(file => file.IsUnsafe).Sum(file => file.Length) },
+                { "IncompleteSegmentCount", retained.Count(file => !file.IsCompleteSegment) },
                 { "InaccessibleFileCount", inaccessibleAfter + retained.Count(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)) },
                 { "InaccessibleBytes", retained.Where(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)).Sum(file => file.Length) },
                 { "RetainedSizeSummaryComplete", inaccessibleAfter == 0 },
@@ -112,7 +118,7 @@ namespace GVFS.Common.Tracing
         private static HashSet<string> GetProtectedNames(List<LogRetentionFile> files)
         {
             return new HashSet<string>(
-                files.Where(file => !file.IsReparsePoint && !file.IsDirectory).GroupBy(file => file.LogType)
+                files.Where(file => file.IsCompleteSegment && !file.IsReparsePoint && !file.IsDirectory).GroupBy(file => file.LogType)
                     .Select(group => group.GroupBy(file => file.Invocation)
                         .OrderByDescending(invocation => invocation.First().StartTime)
                         .ThenByDescending(invocation => invocation.Max(file => file.CreationTimeUtc))

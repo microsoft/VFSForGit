@@ -94,13 +94,19 @@ From an elevated terminal, enable service retention with:
 git config --system gvfs.log-retention true
 ```
 
-New GVFS processes read the configuration at startup.
-An existing mount or service keeps its startup value until its next start.
+Running mounts use the shared Git configuration provider to refresh the gate.
+The provider normally refreshes configuration every 10 seconds.
+An accepted change starts or stops retention without a remount.
+Invalid values and read failures preserve the last accepted mount value.
+Services and other commands read the gate only at startup.
 
 Retention inspects only recognized GVFS text logs in each enlistment or service log directory.
 It does not recurse or follow directory junctions or file reparse points.
 It excludes Git reflogs, ETL files, diagnostic archives, and unrelated files.
 Cleanup runs when a process creates its log and at least once each hour while that process runs.
+Enabled retention uses `.gvfs-log-retention.lock` to prevent concurrent cleanup passes across processes.
+It preserves this coordination file and never truncates its contents.
+A concurrent cleanup call skips its directory scan and reports the skipped pass.
 
 Retention first deletes eligible files whose UTC last-write time exceeds 30 days.
 It then deletes eligible files until the directory contains at most 200 managed files and 1 GiB (1,073,741,824 bytes).
@@ -108,7 +114,8 @@ The byte limit is provisional for opt-in use.
 Budget cleanup deletes older-session history before closed segments from the current mount.
 Within each group, cleanup deletes the oldest files first.
 
-Retention preserves active writers and the newest segment of each distinct log type, even after 30 days.
+Retention preserves active writers and the newest usable segment of each distinct log type, even after 30 days.
+An incomplete prepared part cannot replace protection for the newest usable segment.
 Mount-process logs and mount-command logs have separate protection.
 Locked files, inaccessible files, reparse points, and protected files can prevent cleanup from reaching the budgets.
 Retention retries eligible failures on a later pass.
@@ -128,6 +135,9 @@ git config --local gvfs.log-retention false
 
 For services, use `git config --system gvfs.log-retention false` from an elevated terminal.
 New processes with retention disabled do not scan or delete logs, schedule retention work, or emit retention summaries.
+After a mount accepts `false`, retention stops its worker after any current cleanup pass completes.
+The shared configuration provider continues its normal refresh work.
+The coordination file remains after disable, without an active cleanup worker.
 Disabled retention does not restore deleted files.
 
 # Licenses

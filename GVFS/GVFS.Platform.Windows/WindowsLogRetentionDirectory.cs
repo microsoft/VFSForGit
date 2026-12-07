@@ -20,6 +20,8 @@ namespace GVFS.Platform.Windows
 
         private readonly string path;
         private readonly List<SafeFileHandle> directoryHandles = new List<SafeFileHandle>();
+        private SafeFileHandle cleanupLock;
+        private bool disposed;
 
         public WindowsLogRetentionDirectory(string path)
         {
@@ -42,8 +44,55 @@ namespace GVFS.Platform.Windows
             }
         }
 
+        public override bool TryAcquireCleanupLock()
+        {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
+            if (this.cleanupLock != null)
+            {
+                return true;
+            }
+
+            // Write access excludes competing cleanup handles without changing existing contents.
+            SafeFileHandle handle = CreateFile(
+                Path.Combine(this.path, CleanupLockFileName),
+                ReadFile | 2 /* FILE_WRITE_DATA */,
+                FileShare.Read,
+                IntPtr.Zero,
+                FileMode.OpenOrCreate,
+                OpenReparsePoint,
+                IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                if (error == SharingViolation || error == LockViolation)
+                {
+                    return false;
+                }
+
+                throw new Win32Exception(error, "Cannot acquire the log cleanup lock.");
+            }
+
+            if (!GetFileInformationByHandle(handle, out FileInformation info))
+            {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(error, "Cannot inspect the log cleanup lock.");
+            }
+
+            if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            {
+                handle.Dispose();
+                throw new IOException("The log cleanup lock must be a regular file.");
+            }
+
+            this.cleanupLock = handle;
+            return true;
+        }
+
         public override List<LogRetentionFile> ReadFiles(out int inaccessibleFiles)
         {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
             inaccessibleFiles = 0;
             List<LogRetentionFile> files = new List<LogRetentionFile>();
             foreach (string name in Directory.EnumerateFiles(this.path, "*", SearchOption.TopDirectoryOnly))
@@ -58,7 +107,7 @@ namespace GVFS.Platform.Windows
                     int error = Marshal.GetLastWin32Error();
                     if (!handle.IsInvalid)
                     {
-                        if (TryReadInformation(handle, file))
+                        if (TryReadInformation(handle, file, readReadiness: true))
                         {
                             if (!file.IsDirectory)
                             {
@@ -78,11 +127,11 @@ namespace GVFS.Platform.Windows
 
                 using (SafeFileHandle handle = Open(name, ReadFile, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (!handle.IsInvalid && TryReadInformation(handle, file))
+                    if (!handle.IsInvalid && TryReadInformation(handle, file, readReadiness: true))
                     {
                         // A non-sharing failure still makes this file ineligible for deletion.
                         file.IsUnsafe |= !file.IsInUse;
-                        file.IsInaccessible = !file.IsInUse;
+                        file.IsInaccessible |= !file.IsInUse;
                         if (!file.IsDirectory)
                         {
                             files.Add(file);
@@ -104,6 +153,7 @@ namespace GVFS.Platform.Windows
 
         public override bool TryDelete(LogRetentionFile file, out int errorCode)
         {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
             errorCode = 0;
             if (!LogRetentionFile.TryParse(file.Name, out LogRetentionFile current) ||
                 !string.Equals(Path.GetFileName(file.Name), file.Name, StringComparison.Ordinal))
@@ -146,6 +196,14 @@ namespace GVFS.Platform.Windows
 
         public override void Dispose()
         {
+            if (this.disposed)
+            {
+                return;
+            }
+
+            this.disposed = true;
+            this.cleanupLock?.Dispose();
+            this.cleanupLock = null;
             for (int i = this.directoryHandles.Count - 1; i >= 0; i--)
             {
                 this.directoryHandles[i].Dispose();
@@ -159,7 +217,7 @@ namespace GVFS.Platform.Windows
             return CreateFile(path, access, share, IntPtr.Zero, FileMode.Open, OpenReparsePoint | (directory ? BackupSemantics : 0), IntPtr.Zero);
         }
 
-        private static bool TryReadInformation(SafeFileHandle handle, LogRetentionFile file)
+        private static bool TryReadInformation(SafeFileHandle handle, LogRetentionFile file, bool readReadiness = false)
         {
             if (!GetFileInformationByHandle(handle, out FileInformation info))
             {
@@ -174,6 +232,21 @@ namespace GVFS.Platform.Windows
             file.CreationTimeUtc = DateTime.FromFileTimeUtc(info.CreationTime);
             file.FileId = ((ulong)info.IndexHigh << 32) | info.IndexLow;
             file.VolumeId = info.Volume;
+            if (readReadiness && file.Part > 0 && !file.IsDirectory && !file.IsReparsePoint)
+            {
+                try
+                {
+                    using FileStream stream = new FileStream(handle, FileAccess.Read);
+                    file.IsCompleteSegment = LogFileDiscovery.IsCompleteSegment(stream);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    file.IsCompleteSegment = false;
+                    file.IsUnsafe = true;
+                    file.IsInaccessible = true;
+                }
+            }
+
             return true;
         }
 

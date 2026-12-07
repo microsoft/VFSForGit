@@ -252,7 +252,10 @@ namespace GVFS.FunctionalTests.Tests
         private string CreateLog(string name, bool expired)
         {
             string path = Path.Combine(this.logs, name);
-            File.WriteAllText(path, "history", new UTF8Encoding(false));
+            string content = name.Contains("_part", StringComparison.Ordinal)
+                ? "[test] LogSegmentContext {}" + Environment.NewLine + "history" + Environment.NewLine
+                : "history";
+            File.WriteAllText(path, content, new UTF8Encoding(false));
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(expired ? -31 : 0));
             return path;
         }

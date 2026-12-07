@@ -23,6 +23,7 @@ namespace GVFS.Common.Tracing
         public bool IsReparsePoint { get; set; }
         public bool IsDirectory { get; set; }
         public bool IsInaccessible { get; set; }
+        public bool IsCompleteSegment { get; set; } = true;
         public ulong FileId { get; set; }
         public uint VolumeId { get; set; }
 

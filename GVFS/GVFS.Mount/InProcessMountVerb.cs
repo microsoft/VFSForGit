@@ -175,6 +175,8 @@ namespace GVFS.Mount
                 };
 
                 using GitConfigOptionsProvider optionsProvider = new GitConfigOptionsProvider(tracer, enlistment);
+                using LogRetentionController logRetention = new LogRetentionController(
+                    enlistment.GVFSLogsRoot, tracer, optionsProvider.GetLogRetentionOptions());
 
                 InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, optionsProvider, this.ShowDebugWindow);
 
@@ -247,7 +249,6 @@ namespace GVFS.Mount
                 GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountProcess),
                 verbosity,
                 keywords);
-            tracer.StartLogRetention(enlistment);
             if (this.ShowDebugWindow)
             {
                 tracer.AddDiagnosticConsoleEventListener(verbosity, keywords);
