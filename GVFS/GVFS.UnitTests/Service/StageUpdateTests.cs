@@ -36,6 +36,15 @@ namespace GVFS.UnitTests.Service
         private int sourceOpens;
         private MockTracer tracer;
 
+        [OneTimeSetUp]
+        public void RequireSupportedFileSystem()
+        {
+            Assume.That(
+                new DriveInfo(Path.GetPathRoot(Path.GetTempPath())).DriveFormat,
+                Is.EqualTo("NTFS").IgnoreCase,
+                "Protected update record fixtures require NTFS.");
+        }
+
         [SetUp]
         public void SetUp()
         {
@@ -943,6 +952,24 @@ namespace GVFS.UnitTests.Service
             Assert.That(status.AttemptId, Is.EqualTo(latest.AttemptId.ToString("N")));
             Assert.That(status.AttemptState, Is.EqualTo("Failed"));
             Assert.That(status.CleanupComplete, Is.True);
+        }
+
+        [Test]
+        public async Task LatestRejectedAttemptSupersedesAnOlderCompletedStage()
+        {
+            UpdateAttempt prior = this.Stage();
+            this.records.Transition(prior.AttemptId, prior.Revision, UpdateAttemptState.Failed, "prior completed outcome");
+            this.records.CleanupTerminal(prior.AttemptId);
+            this.verify = _ => throw new CryptographicException("new rejected source");
+            Assert.Throws<CryptographicException>(() => this.Stage());
+            UpdateAttempt rejected = this.records.ReadCurrent();
+            Assert.That(rejected.AttemptId, Is.Not.EqualTo(prior.AttemptId));
+            Assert.That(rejected.WasStaged, Is.False);
+            NamedPipeMessages.GetUpdateStatusRequest.Response current = await this.SendStatus();
+            NamedPipeMessages.GetUpdateStatusRequest.Response exact = await this.SendStatus(rejected.AttemptId);
+            Assert.That(current.AttemptId, Is.EqualTo(rejected.AttemptId.ToString("N")));
+            Assert.That(exact.AttemptId, Is.EqualTo(current.AttemptId));
+            Assert.That(current.AttemptState, Is.EqualTo("Failed"));
         }
 
         [Test]
