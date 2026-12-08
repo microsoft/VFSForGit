@@ -174,17 +174,10 @@ namespace GVFS.Mount
                     this.UnhandledGVFSExceptionHandler(tracer, sender, e);
                 };
 
-                string error;
                 using GitConfigOptionsProvider optionsProvider = new GitConfigOptionsProvider(tracer, enlistment);
+                tracer.SetLogRotationOptions(optionsProvider.GetLogRotationOptions());
 
-                GitStatusCacheConfig gitStatusCacheConfig;
-                if (!GitStatusCacheConfig.TryLoadFromGitConfig(tracer, enlistment, out gitStatusCacheConfig, out error))
-                {
-                    tracer.RelatedWarning(10418, "Failed to determine GVFS status cache backoff time: " + error);
-                    gitStatusCacheConfig = GitStatusCacheConfig.DefaultConfig;
-                }
-
-                InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, optionsProvider, gitStatusCacheConfig, this.ShowDebugWindow);
+                InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, optionsProvider, this.ShowDebugWindow);
 
                 try
                 {

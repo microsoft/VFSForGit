@@ -15,11 +15,6 @@ namespace GVFS.UnitTests.Mock.Git
 
         public Dictionary<string, string> ConfigValues { get; } = new Dictionary<string, string>();
 
-        public override bool TryGetConfigValue(string name, out string value)
-        {
-            return this.ConfigValues.TryGetValue(name, out value);
-        }
-
         public MockGitRepo(ITracer tracer, Enlistment enlistment, PhysicalFileSystem fileSystem)
             : base(tracer)
         {

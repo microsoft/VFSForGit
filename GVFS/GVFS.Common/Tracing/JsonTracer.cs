@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Microsoft.Extensions.Options;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -157,9 +158,26 @@ namespace GVFS.Common.Tracing
             this.AddEventListener(new PrettyConsoleEventListener(maxVerbosity, keywordFilter, this));
         }
 
-        public void AddLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter)
+        public void AddLogFileEventListener(
+            string logFilePath,
+            EventLevel maxVerbosity,
+            Keywords keywordFilter)
         {
-            this.AddEventListener(new LogFileEventListener(logFilePath, maxVerbosity, keywordFilter, this));
+            this.AddEventListener(this.CreateLogFileEventListener(logFilePath, maxVerbosity, keywordFilter));
+        }
+
+        protected virtual LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter)
+        {
+            return new LogFileEventListener(11402, logFilePath, maxVerbosity, keywordFilter, this);
+        }
+
+        public void SetLogRotationOptions(IOptionsMonitor<LogRotationOptions> options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            foreach (LogFileEventListener listener in this.listeners.OfType<LogFileEventListener>())
+            {
+                listener.SetRotationOptions(options);
+            }
         }
 
         public void Dispose()
@@ -398,7 +416,9 @@ namespace GVFS.Common.Tracing
             return new TraceEventMessage(10329)
             {
                 EventName = "TraceEventListenerFailure",
-                Level = EventLevel.Error,
+                Level = failedListener is LogFileEventListener fileListener && fileListener.HasOpenRotationWriter
+                    ? EventLevel.Warning
+                    : EventLevel.Error,
                 Keywords = Keywords.Any,
                 Opcode = EventOpcode.Info,
                 Payload = GVFSJsonOptions.Serialize(new Dictionary<string, string>

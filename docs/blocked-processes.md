@@ -280,7 +280,7 @@ out\GVFS.UnitTests\bin\Debug\net10.0-windows10.0.17763.0\win-x64\GVFS.UnitTests.
 Run the filesystem tests:
 
 ```powershell
-src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVFS.FunctionalTests.Tests.EnlistmentPerTestCase.BlockedProcessTests
+src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --ci --test=GVFS.FunctionalTests.Tests.EnlistmentPerTestCase.BlockedProcessTests
 ```
 
 Run the native configuration tests:
@@ -316,6 +316,7 @@ src\scripts\RunFunctionalTests-Dev.ps1 -Configuration Debug -Arch x64 --test=GVF
 ```
 
 The antivirus fixture is explicit and does not run with the normal test suite.
+The manual scanner experiments also use `SkipInCI`, because CI slice files select tests by name.
 Its successful completion verifies scan command execution and normal user reads, not security coverage.
 To assess hydration prevention, compare the actual engine callbacks and the direct file's before-and-after state.
 The control case must show engine-triggered hydration.

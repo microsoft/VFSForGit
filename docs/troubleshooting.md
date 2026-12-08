@@ -316,6 +316,74 @@ copy the partial directory and paste it inside the enlistment. The newly pasted
 directory is a regular directory and can be renamed or moved around inside the
 enlistment. The original partial directory can now be deleted.
 
+Optional log rotation
+---------------------
+
+Log rotation is off by default. The Boolean `gvfs.log-rotation` Git
+configuration controls rotation for mount-process logs only.
+An active mount uses the shared configuration refresh, which normally
+checks for changes every ten seconds.
+Service logs and one-shot command logs keep their existing append behavior.
+
+For an existing repository, enable rotation from its `src` directory:
+
+```powershell
+git config gvfs.log-rotation true
+```
+
+To enable mount-process rotation in your global configuration, run:
+
+```powershell
+git config --global gvfs.log-rotation true
+```
+
+Mount processes use the effective repository configuration.
+Invalid values and configuration access failures produce a warning.
+During a mount, invalid values and read failures retain the last accepted
+value. Key removal restores the false default.
+
+The first file keeps its timestamped name. Later segments use
+`<basename>_part000001.log`, then larger part numbers in the same directory.
+The basename retains any collision GUID. GVFS never truncates or overwrites
+an existing segment.
+
+The provisional segment limit is 64 MiB (67,108,864 bytes).
+The limit includes UTF-8 bytes, startup context, and newlines.
+GVFS starts a new segment before the next complete event exceeds the limit.
+A complete event and its context can exceed the limit.
+That segment records the size exception instead of splitting the event.
+If a replacement file fails to open, GVFS reports the failure and continues
+with the previous writer where possible. This fallback can exceed the limit.
+GVFS records one local warning per rollover failure episode.
+It limits each filename search to 128 attempts and waits five seconds before
+another rollover attempt. It deletes only newly created parts whose
+initialization fails. Existing segments remain unchanged.
+
+Each new rotation segment starts with a `LogSegmentContext` record.
+This bounded context contains the original process identity, version,
+startup times, original filename, and segment links. GVFS does not replay
+ordinary events. The `gvfs log` command selects the latest segment.
+The `gvfs diagnose` command collects all available segments.
+Discovery ignores incomplete or header-only replacement parts.
+
+Rotation does not delete retained history or limit the total directory size.
+The separate retention feature owns deletion. Rotation does not enable
+retention, and rotation alone can accumulate closed segments.
+
+To disable rotation, run:
+
+```powershell
+git config gvfs.log-rotation false
+```
+
+An active mount stops rollover after the shared provider accepts the change.
+It continues to append to its current segment.
+Enabling rotation again resumes rollover without a remount or event replay.
+If the current file already contains legacy records, activation preserves them
+and adds context to subsequent segments.
+For global configuration, use the same command with `--global`.
+Existing segments remain unchanged.
+
 Diagnosing Issues
 -----------------
 

@@ -12,6 +12,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using GVFS.Common.Tracing;
+using Microsoft.Extensions.Options;
+using Moq;
 
 namespace GVFS.UnitTests.Common
 {
@@ -88,6 +90,69 @@ namespace GVFS.UnitTests.Common
             this.gvfsMetadataPath = null;
             this.enlistmentDirectory = null;
             GitStatusCache.TEST_EnableHydrationSummaryOverride = null;
+        }
+
+        [TestCase]
+        public void LiveBackoffChangesControlTheNextRebuildWithoutAnExtraRebuild()
+        {
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(this.context.Tracer, "2147483647");
+            using GitStatusCache cache = new GitStatusCache(this.context, options.Provider.GetStatusCacheOptions());
+            cache.Invalidate();
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(0);
+            options.Refresh("-1", null);
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(0);
+            options.Refresh("0", null);
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(1);
+            cache.IsCacheReadyAndUpToDate().ShouldBeTrue();
+            options.Refresh("2147483647", null);
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(1);
+            cache.Invalidate();
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(1);
+            cache.RefreshAndWait();
+            this.gitProcess.CommandsRun.Count.ShouldEqual(2);
+            cache.IsCacheReadyAndUpToDate().ShouldBeTrue();
+            options.Refresh("0", null);
+            cache.Invalidate();
+            options.Refresh(null, null);
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            cache.IsCacheReadyAndUpToDate().ShouldBeFalse();
+            this.gitProcess.CommandsRun.Count.ShouldEqual(2);
+        }
+
+        [TestCase]
+        public void RebuildCapturesOneBackoffAndPreservesConcurrentInvalidation()
+        {
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(this.context.Tracer, "0");
+            IOptionsMonitor<GitStatusCacheConfig> monitor = options.Provider.GetStatusCacheOptions();
+            Mock<IOptionsMonitor<GitStatusCacheConfig>> counted = new Mock<IOptionsMonitor<GitStatusCacheConfig>>();
+            counted.SetupGet(m => m.CurrentValue).Returns(() => monitor.CurrentValue);
+            using GitStatusCache cache = new GitStatusCache(this.context, counted.Object);
+            this.gitProcess.SetExpectedCommandResult("--no-optional-locks status ", () =>
+            {
+                options.Refresh("2147483647", null);
+                cache.Invalidate();
+                return new GitProcess.Result(string.Empty, string.Empty, 0);
+            }, matchPrefix: true);
+            cache.Invalidate();
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            counted.VerifyGet(m => m.CurrentValue, Times.Once());
+            cache.IsCacheReadyAndUpToDate().ShouldBeFalse();
+            this.gitProcess.CommandsRun.Count.ShouldEqual(1);
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(1);
+            options.Refresh("0", null);
+            this.gitProcess.SetExpectedCommandResult("--no-optional-locks status ",
+                () => new GitProcess.Result(string.Empty, string.Empty, 0), matchPrefix: true);
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            cache.IsCacheReadyAndUpToDate().ShouldBeTrue();
+            this.gitProcess.CommandsRun.Count.ShouldEqual(2);
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(2);
         }
 
         [TestCase]

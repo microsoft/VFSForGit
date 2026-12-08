@@ -106,6 +106,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
         }
 
         [TestCase]
+        [SkipInCI("Requires an explicitly supplied WinDirStat executable.")]
         [Explicit("Set GVFS_TEST_SCANNER_EXE to a portable WinDirStat.exe.")]
         public void BlockedWinDirStatDoesNotCreateFolderPlaceholdersAcrossEnlistment()
         {
@@ -289,6 +290,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
         }
 
         [TestCase]
+        [SkipInCI("Requires an explicitly supplied scanner executable.")]
         [Explicit("Set GVFS_TEST_SCANNER_EXE to a portable rg.exe or WinDirStat.exe.")]
         public void RecordScannerExperience()
         {

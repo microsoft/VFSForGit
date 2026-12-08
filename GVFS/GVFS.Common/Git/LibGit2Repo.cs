@@ -403,6 +403,7 @@ namespace GVFS.Common.Git
                 if (rejectIncludesLibGit2Ignores)
                 {
                     ThrowIfUserConfigFilesDifferFromGit();
+
                     string include = FindIncludeLibGit2EvaluatesDifferently(snapshotHandle);
                     if (include != null)
                     {

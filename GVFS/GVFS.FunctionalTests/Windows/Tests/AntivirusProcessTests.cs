@@ -21,6 +21,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
         [TestCase("")]
         [TestCase("MsSense.exe")]
         [TestCase("MsSense.exe;MsMpEng.exe")]
+        [SkipInCI("Requires explicit consent and a supplied Defender scanner executable.")]
         [Explicit("Runs bounded Microsoft Defender custom scans. Set GVFS_TEST_DEFENDER_EXE to MpCmdRun.exe.")]
         public void RecordDefenderHydrationWithBlockedProcesses(string blockedProcesses)
         {

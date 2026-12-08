@@ -68,6 +68,43 @@ namespace GVFS.Common.Git
             return true;
         }
 
+        internal bool TryGetBool(string name, out bool? value, out string? error)
+        {
+            value = null;
+            error = null;
+            if (!this.TryGetValue(name, out string? raw))
+            {
+                return true;
+            }
+
+            if (raw == null ||
+                raw.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("on", StringComparison.OrdinalIgnoreCase))
+            {
+                value = true;
+                return true;
+            }
+
+            if (raw.Length == 0 ||
+                raw.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("no", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("off", StringComparison.OrdinalIgnoreCase))
+            {
+                value = false;
+                return true;
+            }
+
+            if (GitConfigHelper.TryParseInt64(raw, out long number) && number >= int.MinValue && number <= int.MaxValue)
+            {
+                value = number != 0;
+                return true;
+            }
+
+            error = $"Invalid boolean value for '{name}'.";
+            return false;
+        }
+
         internal static string[] GetNames(IEnumerable<GitConfigOptionsRegistration> registrations)
         {
             return registrations.SelectMany(registration => registration.Names)
