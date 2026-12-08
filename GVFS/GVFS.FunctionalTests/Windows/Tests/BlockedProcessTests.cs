@@ -80,8 +80,9 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
             File.ReadAllText(this.Enlistment.GetVirtualPathTo(ProjectedFile)).Length.ShouldBeAtLeast(1);
         }
 
-        [TestCase]
-        public void BlockedRecursiveScanDoesNotCreateFolderPlaceholders()
+        [TestCase(false)]
+        [TestCase(true)]
+        public void BlockedRecursiveScanDoesNotCreateFolderPlaceholders(bool existingChildFolder)
         {
             this.SetBlockedProcesses("cmd.exe");
             string projectedFolder = this.Enlistment.GetVirtualPathTo("GVFS");
@@ -92,6 +93,10 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                 if (existingFolder != 0)
                 {
                     File.GetAttributes(projectedFolder).HasFlag(FileAttributes.Directory).ShouldBeTrue();
+                    if (existingChildFolder)
+                    {
+                        File.GetAttributes(projectedChildFolder).HasFlag(FileAttributes.Directory).ShouldBeTrue();
+                    }
                 }
 
                 this.AssertBlockedScanDoesNotExpandProjection(
@@ -100,9 +105,10 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
                     "cmd.exe", $"/d /c dir /s /b \"{projectedChildFolder}\"");
             }
 
-            long foldersBeforeAllowedAccess = this.GetPlaceholderCount(foldersOnly: true);
             File.GetAttributes(projectedChildFolder).HasFlag(FileAttributes.Directory).ShouldBeTrue();
-            this.GetPlaceholderCount(foldersOnly: true).ShouldBeAtLeast(foldersBeforeAllowedAccess + 1);
+            string childPlaceholder = Path.GetRelativePath(this.Enlistment.RepoRoot, projectedChildFolder) + "\0";
+            this.GetFolderPlaceholderStates().ShouldContain(
+                state => state.StartsWith(childPlaceholder, StringComparison.OrdinalIgnoreCase));
         }
 
         [TestCase]
