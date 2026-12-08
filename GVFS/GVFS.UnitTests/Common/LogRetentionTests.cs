@@ -27,7 +27,6 @@ namespace GVFS.UnitTests.Common
         [TestCase("dehydrate")]
         [TestCase("health")]
         [TestCase("sparse")]
-        [TestCase("service")]
         [TestCase("productupgrade_verb")]
         [TestCase("productupgrade_process")]
         [TestCase("productupgrade_system_installer")]
@@ -42,6 +41,7 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase("gvfs_unknown_20261021_120000.log")]
+        [TestCase("gvfs_service_20261021_120000.log")]
         [TestCase("gvfs_mount_20261021_120000.log")]
         [TestCase("gvfs_mount_process_20261321_120000.log")]
         [TestCase("gvfs_mount_process_20261021_120000_part000000.log")]
@@ -56,32 +56,17 @@ namespace GVFS.UnitTests.Common
             LogRetentionFile.TryParse(name, out LogRetentionFile _).ShouldEqual(false);
         }
 
-        [TestCase(0, 2)]
-        [TestCase(-1, 1)]
-        [TestCase(1, 2)]
-        public void AgeUsesTheExactUtcLastWriteBoundary(int ticks, int remaining)
+        [TestCase]
+        public void AgeAndFileCountDoNotDeleteHistoryWithinTheQuota()
         {
             MemoryDirectory directory = new MemoryDirectory();
-            directory.Add("clone", 1, Now - TimeSpan.FromDays(30) + TimeSpan.FromTicks(ticks));
-            directory.Add("clone", 2, Now);
-            EventMetadata summary = new LogRetentionPolicy().Clean(directory, Now);
-            directory.Count.ShouldEqual(remaining);
-            Convert.ToInt32(summary["RetainedFileCount"]).ShouldEqual(remaining);
-        }
-
-        [TestCase(199, 199)]
-        [TestCase(200, 200)]
-        [TestCase(201, 200)]
-        public void FileCountUsesTheExactBoundary(int count, int remaining)
-        {
-            MemoryDirectory directory = new MemoryDirectory();
-            for (int i = 1; i <= count; i++)
+            for (int i = 1; i <= 201; i++)
             {
-                directory.Add("clone", i, Now);
+                directory.Add("clone", i, Now - TimeSpan.FromDays(365));
             }
 
-            new LogRetentionPolicy().Clean(directory, Now);
-            directory.Count.ShouldEqual(remaining);
+            new LogRetentionPolicy(2010).Clean(directory);
+            directory.Count.ShouldEqual(201);
         }
 
         [TestCase(-1, 2)]
@@ -90,9 +75,10 @@ namespace GVFS.UnitTests.Common
         public void BytesUseTheExactBoundary(long difference, int remaining)
         {
             MemoryDirectory directory = new MemoryDirectory();
-            directory.Add("clone", 1, Now, length: LogRetentionPolicy.MaximumBytes - 1 + difference);
+            const long Quota = 1073741824;
+            directory.Add("clone", 1, Now, length: Quota - 1 + difference);
             directory.Add("clone", 2, Now, length: 1);
-            new LogRetentionPolicy().Clean(directory, Now);
+            new LogRetentionPolicy(Quota).Clean(directory);
             directory.Count.ShouldEqual(remaining);
         }
 
@@ -104,17 +90,17 @@ namespace GVFS.UnitTests.Common
             long encodedBytes = Encoding.UTF8.GetByteCount(record);
             directory.Add("clone", 1, Now, length: encodedBytes);
             directory.Add("clone", 2, Now, length: encodedBytes);
-            new LogRetentionPolicy(maximumBytes: record.Length * 2).Clean(directory, Now);
+            new LogRetentionPolicy(record.Length * 2).Clean(directory);
             directory.Count.ShouldEqual(1);
         }
 
         [TestCase]
-        public void NewestSegmentOfEveryTypeSurvivesAgeAndBudgets()
+        public void NewestSegmentOfEveryTypeSurvivesTheQuota()
         {
             string[] types =
             {
                 "clone", "mount_process", "mount_verb", "mount_repoupgrade", "prefetch", "repair", "dehydrate",
-                "health", "sparse", "service", "productupgrade_verb", "productupgrade_process", "productupgrade_system_installer",
+                "health", "sparse", "productupgrade_verb", "productupgrade_process", "productupgrade_system_installer",
             };
             MemoryDirectory directory = new MemoryDirectory();
             foreach (string type in types)
@@ -123,18 +109,17 @@ namespace GVFS.UnitTests.Common
                 directory.Add(type, 2, Now - TimeSpan.FromDays(90));
             }
 
-            EventMetadata summary = new LogRetentionPolicy(maximumFiles: 1, maximumBytes: 1).Clean(directory, Now);
+            EventMetadata summary = new LogRetentionPolicy(1).Clean(directory);
             directory.Count.ShouldEqual(types.Length);
             directory.Names.All(name => name.EndsWith("_part000002.log", StringComparison.Ordinal)).ShouldEqual(true);
-            Convert.ToInt32(summary["ExcessFileCount"]).ShouldEqual(types.Length - 1);
             Convert.ToInt64(summary["ProtectedBytes"]).ShouldEqual(types.Length * 10L);
             Convert.ToInt64(summary["RetainedBytes"]).ShouldEqual(types.Length * 10L);
             Convert.ToInt64(summary["ExcessBytes"]).ShouldEqual((types.Length * 10L) - 1);
         }
 
-        [TestCase(4, false, true)]
-        [TestCase(3, false, false)]
-        public void OlderSessionsPrecedeClosedCurrentMountSegments(int limit, bool oldRemains, bool currentRemains)
+        [TestCase(40, false, true)]
+        [TestCase(30, false, false)]
+        public void OlderSessionsPrecedeClosedCurrentMountSegments(long limit, bool oldRemains, bool currentRemains)
         {
             MemoryDirectory directory = new MemoryDirectory();
             LogRetentionFile current = directory.Add("mount_process", 1, Now - TimeSpan.FromDays(20));
@@ -142,18 +127,18 @@ namespace GVFS.UnitTests.Common
             LogRetentionFile old = directory.Add("mount_process", 1, Now - TimeSpan.FromDays(1), previousSession: true);
             directory.Add("clone", 1, Now);
             directory.Add("mount_verb", 1, Now);
-            new LogRetentionPolicy(maximumFiles: limit).Clean(directory, Now);
+            new LogRetentionPolicy(limit).Clean(directory);
             directory.Names.Contains(old.Name).ShouldEqual(oldRemains);
             directory.Names.Contains(current.Name).ShouldEqual(currentRemains);
         }
 
         [TestCase]
-        public void OldCurrentMountSegmentsStillExpire()
+        public void ClosedCurrentMountSegmentsCanBeDeletedToMeetTheQuota()
         {
             MemoryDirectory directory = new MemoryDirectory();
             directory.Add("mount_process", 1, Now - TimeSpan.FromDays(31));
             directory.Add("mount_process", 2, Now - TimeSpan.FromDays(31), inUse: true);
-            new LogRetentionPolicy().Clean(directory, Now);
+            new LogRetentionPolicy(10).Clean(directory);
             directory.Count.ShouldEqual(1);
         }
 
@@ -163,14 +148,17 @@ namespace GVFS.UnitTests.Common
             MemoryDirectory directory = new MemoryDirectory();
             LogRetentionFile.TryParse("gvfs_clone_20261021_120000_ffffffffffffffffffffffffffffffff.log", out LogRetentionFile older);
             older.CreationTimeUtc = Now.AddSeconds(-1);
+            older.Length = 10;
             LogRetentionFile.TryParse("gvfs_clone_20261021_120000_00000000000000000000000000000000_part999999.log", out LogRetentionFile lowerPart);
             lowerPart.CreationTimeUtc = Now.AddSeconds(1);
+            lowerPart.Length = 10;
             LogRetentionFile.TryParse("gvfs_clone_20261021_120000_00000000000000000000000000000000_part1000000.log", out LogRetentionFile newest);
             newest.CreationTimeUtc = Now;
+            newest.Length = 10;
             directory.AddFile(older);
             directory.AddFile(lowerPart);
             directory.AddFile(newest);
-            new LogRetentionPolicy(maximumFiles: 1).Clean(directory, Now);
+            new LogRetentionPolicy(10).Clean(directory);
             directory.Names.Single().ShouldEqual(newest.Name);
         }
 
@@ -182,7 +170,7 @@ namespace GVFS.UnitTests.Common
             LogRetentionFile reparse = directory.Add("clone", 2, Now);
             reparse.IsUnsafe = true;
             reparse.IsReparsePoint = true;
-            new LogRetentionPolicy(maximumFiles: 1).Clean(directory, Now);
+            new LogRetentionPolicy(10).Clean(directory);
             directory.Count.ShouldEqual(2);
         }
 
@@ -192,7 +180,7 @@ namespace GVFS.UnitTests.Common
             MemoryDirectory directory = new MemoryDirectory();
             LogRetentionFile usable = directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
             directory.Add("clone", 2, Now).IsCompleteSegment = false;
-            new LogRetentionPolicy(maximumFiles: 1).Clean(directory, Now);
+            new LogRetentionPolicy(10).Clean(directory);
             directory.Names.Single().ShouldEqual(usable.Name);
         }
 
@@ -203,12 +191,12 @@ namespace GVFS.UnitTests.Common
             directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
             LogRetentionFile active = directory.Add("clone", 2, Now, inUse: true);
             active.IsCompleteSegment = false;
-            EventMetadata summary = new LogRetentionPolicy(maximumFiles: 1).Clean(directory, Now);
+            EventMetadata summary = new LogRetentionPolicy(10).Clean(directory);
             directory.Count.ShouldEqual(2);
             Convert.ToInt32(summary["IncompleteSegmentCount"]).ShouldEqual(1);
             active.IsCompleteSegment = true;
             active.IsInUse = false;
-            new LogRetentionPolicy(maximumFiles: 1).Clean(directory, Now);
+            new LogRetentionPolicy(10).Clean(directory);
             directory.Names.Single().ShouldEqual(active.Name);
         }
 
@@ -223,7 +211,7 @@ namespace GVFS.UnitTests.Common
             directory.Add("clone", 5, Now - TimeSpan.FromDays(90));
             directory.Failures[locked.Name] = 32;
             directory.Failures[denied.Name] = 5;
-            EventMetadata summary = new LogRetentionPolicy(maximumFiles: 1, maximumBytes: 1).Clean(directory, Now);
+            EventMetadata summary = new LogRetentionPolicy(1).Clean(directory);
             directory.Count.ShouldEqual(5);
             Convert.ToInt32(summary["DeletionFailureCount"]).ShouldEqual(2);
             Convert.ToInt32(summary["InaccessibleFileCount"]).ShouldEqual(2);
@@ -233,20 +221,20 @@ namespace GVFS.UnitTests.Common
             Convert.ToInt64(summary["ActiveOrLockedBytes"]).ShouldEqual(10L);
             Convert.ToInt64(summary["UnsafeBytes"]).ShouldEqual(10L);
             Convert.ToInt32(summary["RetainedFileCount"]).ShouldEqual(6);
-            Convert.ToInt32(summary["ExcessFileCount"]).ShouldEqual(5);
+            Convert.ToInt64(summary["ExcessBytes"]).ShouldEqual(49L);
         }
 
         [TestCase]
-        public void InaccessibleMetadataStillCountsAgainstTheFileBudget()
+        public void InaccessibleMetadataReportsIncompleteTotalsWithoutInventingBytes()
         {
             MemoryDirectory directory = new MemoryDirectory { InaccessibleFiles = 1 };
             directory.Add("clone", 1, Now);
             directory.Add("clone", 2, Now);
-            EventMetadata summary = new LogRetentionPolicy(maximumFiles: 2).Clean(directory, Now);
-            directory.Count.ShouldEqual(1);
+            EventMetadata summary = new LogRetentionPolicy(20).Clean(directory);
+            directory.Count.ShouldEqual(2);
             Convert.ToInt32(summary["PreCleanupFileCount"]).ShouldEqual(3);
-            Convert.ToInt32(summary["RetainedFileCount"]).ShouldEqual(2);
-            Convert.ToInt32(summary["ExcessFileCount"]).ShouldEqual(0);
+            Convert.ToInt32(summary["RetainedFileCount"]).ShouldEqual(3);
+            Convert.ToInt64(summary["ExcessBytes"]).ShouldEqual(0L);
             ((bool)summary["PreCleanupSizeSummaryComplete"]).ShouldEqual(false);
             ((bool)summary["RetainedSizeSummaryComplete"]).ShouldEqual(false);
         }
@@ -257,7 +245,7 @@ namespace GVFS.UnitTests.Common
             MemoryDirectory directory = new MemoryDirectory { AcquireCleanupLock = false };
             directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
             directory.Add("clone", 2, Now);
-            EventMetadata summary = new LogRetentionPolicy(maximumFiles: 1).Clean(directory, Now);
+            EventMetadata summary = new LogRetentionPolicy(10).Clean(directory);
             ((bool)summary["SkippedConcurrentCleanup"]).ShouldEqual(true);
             directory.ReadCount.ShouldEqual(0);
             directory.Count.ShouldEqual(2);
@@ -271,10 +259,10 @@ namespace GVFS.UnitTests.Common
             directory.Add("clone", 2, Now - TimeSpan.FromDays(90));
             directory.Add("clone", 3, Now);
             directory.Failures[denied.Name] = 5;
-            new LogRetentionPolicy().Clean(directory, Now);
+            new LogRetentionPolicy(10).Clean(directory);
             directory.Count.ShouldEqual(2);
             directory.Failures.Clear();
-            new LogRetentionPolicy().Clean(directory, Now);
+            new LogRetentionPolicy(10).Clean(directory);
             directory.Count.ShouldEqual(1);
         }
 
@@ -284,13 +272,13 @@ namespace GVFS.UnitTests.Common
             MemoryDirectory directory = new MemoryDirectory();
             directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
             directory.Add("clone", 2, Now);
-            directory.OnDelete = () => directory.Add("service", 1, Now, length: 500, inUse: true);
-            EventMetadata summary = new LogRetentionPolicy(maximumBytes: 100).Clean(directory, Now);
+            directory.OnDelete = () => directory.Add("repair", 1, Now, length: 500, inUse: true);
+            EventMetadata summary = new LogRetentionPolicy(10).Clean(directory);
             Convert.ToInt64(summary["PreCleanupBytes"]).ShouldEqual(20L);
             Convert.ToInt64(summary["LargestFileBytes"]).ShouldEqual(10L);
             Convert.ToInt64(summary["DeletedBytes"]).ShouldEqual(10L);
             Convert.ToInt64(summary["RetainedBytes"]).ShouldEqual(510L);
-            Convert.ToInt64(summary["ExcessBytes"]).ShouldEqual(410L);
+            Convert.ToInt64(summary["ExcessBytes"]).ShouldEqual(500L);
         }
 
         [TestCase]
@@ -298,12 +286,12 @@ namespace GVFS.UnitTests.Common
         {
             MockTracer tracer = new MockTracer();
             IDisposable worker = LogRetentionMaintenance.Start(
-                null, tracer, enabled: false,
+                null, tracer, maximumBytes: 0,
                 openDirectory: () => throw new AssertionException("Disabled retention opened a directory."));
             worker.ShouldEqual(null);
             tracer.RelatedEventNames.Count.ShouldEqual(0);
             tracer.RelatedWarningEvents.Count.ShouldEqual(0);
-            GVFSConstants.GitConfig.EnableLogRetentionDefault.ShouldEqual(false);
+            GVFSConstants.GitConfig.LogMaxBytesDefault.ShouldEqual(0L);
         }
 
         [TestCase]
@@ -313,7 +301,7 @@ namespace GVFS.UnitTests.Common
             directory.Add("clone", 2, Now);
             MockTracer tracer = new MockTracer();
             using (IDisposable worker = LogRetentionMaintenance.Start(
-                "mock:\\retention-periodic", tracer, enabled: true, openDirectory: () => directory,
+                "mock:\\retention-periodic", tracer, maximumBytes: 10, openDirectory: () => directory,
                 interval: TimeSpan.FromMilliseconds(10)))
             {
                 directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
@@ -333,9 +321,9 @@ namespace GVFS.UnitTests.Common
             MockTracer first = new MockTracer();
             MockTracer second = new MockTracer();
             IDisposable firstRegistration = LogRetentionMaintenance.Start(
-                "mock:\\retention-shared", first, true, () => directory, interval: TimeSpan.FromMilliseconds(10));
+                "mock:\\retention-shared", first, 10, () => directory, interval: TimeSpan.FromMilliseconds(10));
             using (IDisposable secondRegistration = LogRetentionMaintenance.Start(
-                "mock:\\retention-shared", second, true,
+                "mock:\\retention-shared", second, 10,
                 () => throw new AssertionException("Duplicate worker."), interval: TimeSpan.FromMilliseconds(10)))
             {
                 firstRegistration.Dispose();
@@ -346,6 +334,28 @@ namespace GVFS.UnitTests.Common
 
             firstRegistration.Dispose();
             second.RelatedEventNames.Count.ShouldBeAtLeast(2);
+        }
+
+        [TestCase]
+        public void SharedDirectoryUsesTheSmallestRegisteredQuotaAndReleasesItWithItsOwner()
+        {
+            MemoryDirectory directory = new MemoryDirectory();
+            directory.Add("clone", 1, Now);
+            directory.Add("clone", 2, Now);
+            MockTracer remaining = new MockTracer();
+            using IDisposable first = LogRetentionMaintenance.Start(
+                "mock:\\retention-shared-quota", remaining, 30, () => directory, interval: TimeSpan.FromMilliseconds(10));
+            using (IDisposable stricter = LogRetentionMaintenance.Start(
+                "mock:\\retention-shared-quota", new MockTracer(), 10, () => directory))
+            {
+                directory.Count.ShouldEqual(1);
+            }
+
+            directory.Add("clone", 3, Now);
+            int reads = directory.ReadCount;
+            SpinWait.SpinUntil(() => directory.ReadCount > reads + 2, TimeSpan.FromSeconds(5)).ShouldEqual(true);
+            directory.Count.ShouldEqual(2);
+            Convert.ToInt64(remaining.SnapshotRelatedEvents().Last().Metadata["MaximumBytes"]).ShouldEqual(30L);
         }
 
         [TestCase]
@@ -362,15 +372,15 @@ namespace GVFS.UnitTests.Common
             {
                 directory.ReadCount.ShouldEqual(0);
                 tracer.RelatedEventNames.Count.ShouldEqual(0);
-                options.Set(true);
+                options.Set(10);
                 directory.Count.ShouldEqual(1);
                 int reads = directory.ReadCount;
-                options.Set(true);
+                options.Set(10);
                 directory.ReadCount.ShouldEqual(reads);
-                options.Set(false);
+                options.Set(0);
                 directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
                 directory.ReadCount.ShouldEqual(reads);
-                options.Set(true);
+                options.Set(10);
                 directory.Count.ShouldEqual(1);
                 directory.ReadCount.ShouldEqual(reads + 2);
             }
@@ -380,8 +390,8 @@ namespace GVFS.UnitTests.Common
             }
 
             int finalReads = directory.ReadCount;
-            options.Set(false);
-            options.Set(true);
+            options.Set(0);
+            options.Set(10);
             directory.ReadCount.ShouldEqual(finalReads);
         }
 
@@ -394,10 +404,10 @@ namespace GVFS.UnitTests.Common
             using LogRetentionController controller = new LogRetentionController(
                 "mock:\\retention-live-periodic", new MockTracer(), options, () => directory,
                 interval: TimeSpan.FromMilliseconds(10));
-            options.Set(true);
+            options.Set(10);
             directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
             SpinWait.SpinUntil(() => directory.Count == 1, TimeSpan.FromSeconds(5)).ShouldEqual(true);
-            options.Set(false);
+            options.Set(0);
             int reads = directory.ReadCount;
             directory.Add("clone", 1, Now - TimeSpan.FromDays(90));
             Thread.Sleep(40);
@@ -406,38 +416,38 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
-        public void DelayedNotificationsCannotRestoreAnOlderGateValue()
+        public void DelayedNotificationsCannotRestoreAnOlderQuota()
         {
             MemoryDirectory directory = new MemoryDirectory();
             MutableRetentionOptions options = new MutableRetentionOptions();
             using LogRetentionController controller = new LogRetentionController(
                 "mock:\\retention-live-notifications", new MockTracer(), options, () => directory);
-            options.Set(true);
+            options.Set(10);
             int reads = directory.ReadCount;
-            options.Notify(new LogRetentionOptions(false));
-            options.Set(true);
+            options.Notify(new LogRetentionOptions(0));
+            options.Set(10);
             directory.ReadCount.ShouldEqual(reads);
-            options.Set(false);
-            options.Notify(new LogRetentionOptions(true));
+            options.Set(0);
+            options.Notify(new LogRetentionOptions(10));
             directory.ReadCount.ShouldEqual(reads);
         }
 
         [TestCase]
-        public void SharedSnapshotsRetainTheLastGoodGateAndPublishOtherValidPolicies()
+        public void SharedSnapshotsRetainTheLastGoodQuotaAndPublishOtherValidPolicies()
         {
             MockTracer tracer = new MockTracer();
             int reads = 0;
             bool readSucceeds = true;
             Dictionary<string, string> values = new Dictionary<string, string>
             {
-                { GVFSConstants.GitConfig.EnableLogRetention, "false" },
+                { GVFSConstants.GitConfig.LogMaxBytes, "0" },
             };
             using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                 tracer,
                 GitConfigOptionsProvider.CreateRegistrations(tracer),
                 (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string error) =>
                 {
-                    names.ShouldContain(name => name == GVFSConstants.GitConfig.EnableLogRetention);
+                    names.ShouldContain(name => name == GVFSConstants.GitConfig.LogMaxBytes);
                     reads++;
                     snapshot = readSucceeds ? new GitConfigSnapshot(values) : null;
                     error = readSucceeds ? null : "Expected read failure.";
@@ -456,49 +466,83 @@ namespace GVFS.UnitTests.Common
                 "mock:\\retention-live-provider", tracer, options, () => directory);
             directory.ReadCount.ShouldEqual(0);
 
-            values[GVFSConstants.GitConfig.EnableLogRetention] = "true";
+            values[GVFSConstants.GitConfig.LogMaxBytes] = "10";
             provider.Refresh();
-            options.CurrentValue.Enabled.ShouldEqual(true);
+            options.CurrentValue.MaximumBytes.ShouldEqual(10L);
             directory.Count.ShouldEqual(1);
-            values[GVFSConstants.GitConfig.EnableLogRetention] = "invalid";
+            values[GVFSConstants.GitConfig.LogMaxBytes] = "invalid";
             values[GVFSConstants.GitConfig.MaxRetriesConfig] = "8";
             provider.Refresh();
-            options.CurrentValue.Enabled.ShouldEqual(true);
+            options.CurrentValue.MaximumBytes.ShouldEqual(10L);
             provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(8);
             directory.ReadCount.ShouldEqual(2);
             readSucceeds = false;
-            values[GVFSConstants.GitConfig.EnableLogRetention] = "false";
+            values[GVFSConstants.GitConfig.LogMaxBytes] = "0";
             provider.Refresh();
-            options.CurrentValue.Enabled.ShouldEqual(true);
+            options.CurrentValue.MaximumBytes.ShouldEqual(10L);
             readSucceeds = true;
-            values.Remove(GVFSConstants.GitConfig.EnableLogRetention);
+            values.Remove(GVFSConstants.GitConfig.LogMaxBytes);
             provider.Refresh();
-            options.CurrentValue.Enabled.ShouldEqual(false);
+            options.CurrentValue.MaximumBytes.ShouldEqual(0L);
             directory.ReadCount.ShouldEqual(2);
             reads.ShouldEqual(5);
         }
 
-        [TestCase(true, true, true, 0)]
-        [TestCase(false, true, false, 0)]
-        [TestCase(null, true, false, 0)]
-        [TestCase(null, false, false, 1)]
-        [TestCase(true, false, false, 1)]
-        public void ConfigurationRequiresASuccessfulExplicitOptIn(bool? configured, bool success, bool expected, int warnings)
+        [TestCase("0", 0L)]
+        [TestCase("1024", 1024L)]
+        [TestCase("1k", 1024L)]
+        [TestCase("2M", 2097152L)]
+        [TestCase("1g", 1073741824L)]
+        [TestCase("+0x10", 16L)]
+        [TestCase("010", 8L)]
+        [TestCase("9223372036854775807", long.MaxValue)]
+        public void QuotaParsesGitByteValues(string raw, long expected)
         {
-            MockTracer tracer = new MockTracer();
-            string requestedKey = null;
-            bool enabled = LogRetentionConfiguration.Read(
-                tracer,
-                (string key, out bool? value, out string error) =>
-                {
-                    requestedKey = key;
-                    value = configured;
-                    error = success ? null : "Invalid or inaccessible config.";
-                    return success;
-                });
-            requestedKey.ShouldEqual(GVFSConstants.GitConfig.EnableLogRetention);
-            enabled.ShouldEqual(expected);
-            tracer.RelatedWarningEvents.Count.ShouldEqual(warnings);
+            GitConfigSnapshot snapshot = new GitConfigSnapshot(new Dictionary<string, string>
+            {
+                { GVFSConstants.GitConfig.LogMaxBytes, raw },
+            });
+            LogRetentionOptions.TryParse(snapshot, out LogRetentionOptions options, out string error).ShouldEqual(true, error);
+            options.MaximumBytes.ShouldEqual(expected);
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("true")]
+        [TestCase("-1")]
+        [TestCase("1gb")]
+        [TestCase("9223372036854775808")]
+        [TestCase("8589934592g")]
+        public void InvalidQuotaDoesNotInventADefaultOrExposeItsValue(string raw)
+        {
+            GitConfigSnapshot snapshot = new GitConfigSnapshot(new Dictionary<string, string>
+            {
+                { GVFSConstants.GitConfig.LogMaxBytes, raw },
+            });
+            LogRetentionOptions.TryParse(snapshot, out LogRetentionOptions options, out string error).ShouldEqual(false);
+            options.ShouldEqual(null);
+            error.ShouldEqual("Invalid gvfs.log-max-bytes. Use a nonnegative byte count, optionally with k, m, or g.");
+        }
+
+        [TestCase]
+        public void LiveQuotaChangesReevaluateTheBudgetWithoutAnotherConfigWorker()
+        {
+            MemoryDirectory directory = new MemoryDirectory();
+            directory.Add("clone", 1, Now);
+            directory.Add("clone", 2, Now);
+            directory.Add("clone", 3, Now);
+            MutableRetentionOptions options = new MutableRetentionOptions();
+            using LogRetentionController controller = new LogRetentionController(
+                "mock:\\retention-live-quota", new MockTracer(), options, () => directory);
+            options.Set(30);
+            directory.Count.ShouldEqual(3);
+            options.Set(20);
+            directory.Count.ShouldEqual(2);
+            options.Set(100);
+            directory.Add("clone", 4, Now);
+            directory.Count.ShouldEqual(3);
+            options.Set(10);
+            directory.Count.ShouldEqual(1);
         }
 
         private sealed class MutableRetentionOptions : IOptionsMonitor<LogRetentionOptions>
@@ -515,9 +559,9 @@ namespace GVFS.UnitTests.Common
                 return new Subscription(() => this.changed -= listener);
             }
 
-            public void Set(bool enabled)
+            public void Set(long maximumBytes)
             {
-                this.CurrentValue = new LogRetentionOptions(enabled);
+                this.CurrentValue = new LogRetentionOptions(maximumBytes);
                 this.Notify(this.CurrentValue);
             }
 

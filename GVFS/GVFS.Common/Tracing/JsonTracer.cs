@@ -169,17 +169,17 @@ namespace GVFS.Common.Tracing
             GitProcess git = preRepository
                 ? new GitProcess(enlistment.GitBinPath, workingDirectoryRoot: null)
                 : enlistment.CreateGitProcess(this);
-            this.StartLogRetention(enlistment.GVFSLogsRoot, LogRetentionConfiguration.IsEnabled(this, git));
+            this.StartLogRetention(enlistment.GVFSLogsRoot, LogRetentionConfiguration.ReadMaximumBytes(this, git));
         }
 
-        public void StartLogRetention(string directory, bool enabled)
+        public void StartLogRetention(string directory, long maximumBytes)
         {
             if (this.isDisposed)
             {
                 throw new ObjectDisposedException(nameof(JsonTracer));
             }
 
-            IDisposable registration = LogRetentionMaintenance.Start(directory, this, enabled);
+            IDisposable registration = LogRetentionMaintenance.Start(directory, this, maximumBytes);
             if (registration != null)
             {
                 this.logRetention.Add(registration);

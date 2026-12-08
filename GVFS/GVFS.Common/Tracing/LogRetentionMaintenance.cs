@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Threading;
 
 namespace GVFS.Common.Tracing
@@ -13,18 +14,16 @@ namespace GVFS.Common.Tracing
             new Dictionary<string, LogRetentionMaintenance>(StringComparer.OrdinalIgnoreCase);
 
         private readonly object passLock = new object();
-        private readonly List<ITracer> owners = new List<ITracer>();
+        private readonly List<Registration> owners = new List<Registration>();
         private readonly ManualResetEvent stop = new ManualResetEvent(false);
         private readonly Func<LogRetentionDirectory> openDirectory;
-        private readonly LogRetentionPolicy policy;
         private readonly TimeSpan interval;
         private readonly Thread thread;
         private readonly ITracer failureTracer;
 
-        private LogRetentionMaintenance(Func<LogRetentionDirectory> openDirectory, LogRetentionPolicy policy, TimeSpan interval, ITracer tracer)
+        private LogRetentionMaintenance(Func<LogRetentionDirectory> openDirectory, TimeSpan interval, ITracer tracer)
         {
             this.openDirectory = openDirectory;
-            this.policy = policy;
             this.interval = interval;
             this.failureTracer = tracer;
             this.thread = new Thread(this.Run) { IsBackground = true, Name = nameof(LogRetentionMaintenance) };
@@ -33,12 +32,12 @@ namespace GVFS.Common.Tracing
         public static IDisposable Start(
             string directory,
             ITracer tracer,
-            bool enabled,
+            long maximumBytes,
             Func<LogRetentionDirectory> openDirectory = null,
-            LogRetentionPolicy policy = null,
             TimeSpan? interval = null)
         {
-            if (!enabled)
+            ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
+            if (maximumBytes == 0)
             {
                 return null;
             }
@@ -57,15 +56,15 @@ namespace GVFS.Common.Tracing
                 {
                     worker = new LogRetentionMaintenance(
                         openDirectory ?? (() => GVFSPlatform.Instance.FileSystem.OpenLogRetentionDirectory(key)),
-                        policy ?? new LogRetentionPolicy(),
                         period,
                         tracer);
                     Workers.Add(key, worker);
                 }
 
+                Registration registration = new Registration(key, worker, tracer, maximumBytes);
                 lock (worker.passLock)
                 {
-                    worker.owners.Add(tracer);
+                    worker.owners.Add(registration);
                     worker.Clean(tracer);
                 }
 
@@ -74,7 +73,7 @@ namespace GVFS.Common.Tracing
                     worker.thread.Start();
                 }
 
-                return new Registration(key, worker, tracer);
+                return registration;
             }
         }
 
@@ -96,7 +95,7 @@ namespace GVFS.Common.Tracing
                     {
                         if (this.owners.Count > 0)
                         {
-                            tracer = this.owners[0];
+                            tracer = this.owners[0].Tracer;
                             this.Clean(tracer);
                         }
                     }
@@ -115,7 +114,8 @@ namespace GVFS.Common.Tracing
             {
                 using (LogRetentionDirectory directory = this.openDirectory())
                 {
-                    EventMetadata summary = this.policy.Clean(directory, DateTime.UtcNow);
+                    long maximumBytes = this.owners.Min(owner => owner.MaximumBytes);
+                    EventMetadata summary = new LogRetentionPolicy(maximumBytes).Clean(directory);
                     tracer.RelatedEvent(11413, EventLevel.Informational, "LogRetentionSummary", summary, Keywords.Telemetry);
                 }
             }
@@ -133,15 +133,18 @@ namespace GVFS.Common.Tracing
         {
             private readonly string key;
             private readonly LogRetentionMaintenance worker;
-            private readonly ITracer tracer;
             private bool disposed;
 
-            public Registration(string key, LogRetentionMaintenance worker, ITracer tracer)
+            public Registration(string key, LogRetentionMaintenance worker, ITracer tracer, long maximumBytes)
             {
                 this.key = key;
                 this.worker = worker;
-                this.tracer = tracer;
+                this.Tracer = tracer;
+                this.MaximumBytes = maximumBytes;
             }
+
+            public ITracer Tracer { get; }
+            public long MaximumBytes { get; }
 
             public void Dispose()
             {
@@ -156,7 +159,7 @@ namespace GVFS.Common.Tracing
                     bool last;
                     lock (this.worker.passLock)
                     {
-                        this.worker.owners.Remove(this.tracer);
+                        this.worker.owners.Remove(this);
                         last = this.worker.owners.Count == 0;
                     }
 

@@ -7,7 +7,7 @@ namespace GVFS.Common.Tracing
     public class LogRetentionFile
     {
         private static readonly Regex FileNamePattern = new Regex(
-            @"\Agvfs_(clone|dehydrate|health|mount_verb|mount_process|mount_repoupgrade|prefetch|repair|service|sparse|productupgrade_verb|productupgrade_process|productupgrade_system_installer)_(\d{8}_\d{6})(_[0-9a-fA-F]{32})?(?:_part([0-9]{6,}))?\.log\z",
+            @"\Agvfs_(clone|dehydrate|health|mount_verb|mount_process|mount_repoupgrade|prefetch|repair|sparse|productupgrade_verb|productupgrade_process|productupgrade_system_installer)_(\d{8}_\d{6})(_[0-9a-fA-F]{32})?(?:_part([0-9]{6,}))?\.log\z",
             RegexOptions.CultureInvariant);
 
         public string Name { get; set; }

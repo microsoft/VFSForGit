@@ -77,54 +77,54 @@ see collateral, including code and protocol names, which refer to the previous n
 
 ## Optional log retention
 
-`gvfs.enable-log-retention` is a Boolean switch that is `false` by default.
-It does not set an age or cleanup interval.
-The maximum age is fixed at 30 days.
-Cleanup runs at activation and every hour.
+`gvfs.log-max-bytes` sets a byte budget for recognized GVFS logs in one enlistment.
+It is not a Boolean switch or a duration.
+An unset value or `0` disables cleanup.
+There is no enabled default quota.
 
-To enable retention for one repository, run this command from its `src` directory:
-
-```powershell
-git config --local gvfs.enable-log-retention true
-```
-
-For future clones, use `git config --global gvfs.enable-log-retention true` before `gvfs clone`.
-Repository commands use the effective Git configuration. Clone uses non-repository configuration before the repository exists.
-
-The installed service and console service both use system Git configuration.
-An interactive user's global configuration does not control the installed service.
-From an elevated terminal, enable service retention with:
+To set a 1-GiB log budget for an enlistment, run this command from its `src` directory:
 
 ```powershell
-git config --system gvfs.enable-log-retention true
+git config --local gvfs.log-max-bytes 1g
 ```
 
-Running mounts use the shared Git configuration provider to refresh the gate.
+The value accepts nonnegative Git integers with optional `k`, `m`, or `g` suffixes.
+Each suffix uses powers of 1024. For example, `1g` is 1,073,741,824 bytes.
+Invalid values include negative numbers, Boolean values, and values larger than a signed 64-bit integer.
+This quota covers managed log files, not repository files or the entire enlistment.
+
+Repository commands use effective Git configuration, so a local value overrides a global default.
+Clone uses non-repository configuration before the repository exists.
+A global value supplies a separate budget for each enlistment, not one shared machine budget.
+Service log directories are outside this policy.
+
+Running mounts use the shared Git configuration provider to refresh the quota.
 The provider normally refreshes configuration every 10 seconds.
-An accepted change starts or stops retention without a remount.
+An accepted positive change reevaluates the directory budget without a remount.
 Invalid values and read failures preserve the last accepted mount value.
-Services and other commands read the gate only at startup.
+Other commands read the quota only at startup.
 
-Retention inspects only recognized GVFS text logs in each enlistment or service log directory.
+Cleanup inspects only recognized GVFS text logs in that enlistment's log directory.
 It does not recurse or follow directory junctions or file reparse points.
 It excludes Git reflogs, ETL files, diagnostic archives, and unrelated files.
-Cleanup runs when a process creates its log and at least once each hour while that process runs.
+Cleanup runs at activation, after accepted quota changes, and hourly.
 Enabled retention uses `.gvfs-log-retention.lock` to prevent concurrent cleanup passes across processes.
 It preserves this coordination file and never truncates its contents.
 A concurrent cleanup call skips its directory scan and reports the skipped pass.
 
-Retention first deletes eligible files whose UTC last-write time exceeds 30 days.
-It then deletes eligible files until the directory contains at most 200 managed files and 1 GiB (1,073,741,824 bytes).
-The byte limit is provisional for opt-in use.
-Budget cleanup deletes older-session history before closed segments from the current mount.
-Within each group, cleanup deletes the oldest files first.
+Cleanup deletes eligible files only when managed bytes exceed the configured budget.
+It applies no age limit or file-count limit.
+It preserves history within the budget, regardless of age or file count.
+Cleanup deletes older-session history before closed segments from the current mount.
+Within each group, it deletes the oldest files first, based on UTC last-write time.
 
-Retention preserves active writers and the newest usable segment of each distinct log type, even after 30 days.
+Cleanup preserves active writers and the newest usable segment of each distinct log type.
 An incomplete prepared part cannot replace protection for the newest usable segment.
 Mount-process logs and mount-command logs have separate protection.
-Locked files, inaccessible files, reparse points, and protected files can prevent cleanup from reaching the budgets.
+The budget includes managed active and protected files.
+Locked files, inaccessible files, reparse points, and protected files can keep usage above the budget.
 Retention retries eligible failures on a later pass.
-These limits are not an absolute disk quota.
+This best-effort budget is not an absolute disk quota.
 Retention alone cannot limit a file that an active writer never closes.
 
 Enabled retention emits one aggregate summary for each cleanup pass.
@@ -135,12 +135,11 @@ If file metadata is inaccessible, the summary marks the byte totals as incomplet
 To disable retention for a repository, run:
 
 ```powershell
-git config --local gvfs.enable-log-retention false
+git config --local gvfs.log-max-bytes 0
 ```
 
-For services, use `git config --system gvfs.enable-log-retention false` from an elevated terminal.
-New processes with retention disabled do not scan or delete logs, schedule retention work, or emit retention summaries.
-After a mount accepts `false`, retention stops its worker after any current cleanup pass completes.
+New processes with a zero quota do not scan or delete logs, create coordination files, schedule cleanup, or emit cleanup summaries.
+After a mount accepts `0`, cleanup stops its worker after any current pass completes.
 The shared configuration provider continues its normal refresh work.
 The coordination file remains after disable, without an active cleanup worker.
 Disabled retention does not restore deleted files.

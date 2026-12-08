@@ -49,35 +49,39 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
-        public void GateChangesStartAndStopCleanupWithoutChangingTheMountId()
+        public void QuotaChangesReevaluateCleanupWithoutChangingTheMountId()
         {
             this.Enlistment.UnmountGVFS();
-            this.SetGate(false);
+            this.SetQuota("0");
             this.Enlistment.MountGVFS();
             string mountId = GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim();
             string mountLog = Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "gvfs_mount_process_*.log")
                 .OrderByDescending(File.GetCreationTimeUtc).First();
             string oldLog = Path.Combine(this.Enlistment.GVFSLogsRoot, "gvfs_clone_20000101_000000.log");
-            this.CreateExpiredLog(oldLog);
+            this.CreateOldLog(oldLog);
             int offset = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Length;
-            this.SetGate(true);
+            this.SetQuota("2g");
+            WaitFor(() => HasAcceptedQuotaChange(mountLog, offset), "The mount did not accept the large quota.");
+            File.Exists(oldLog).ShouldEqual(true, "Old history within the quota must stay intact.");
+            offset = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Length;
+            this.SetQuota("1");
             WaitFor(
-                () => !File.Exists(oldLog) && HasAcceptedGateChange(mountLog, offset),
-                "The live gate did not start retention.");
+                () => !File.Exists(oldLog) && HasAcceptedQuotaChange(mountLog, offset),
+                "The smaller live quota did not clean eligible history.");
 
             offset = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Length;
-            this.SetGate(false);
+            this.SetQuota("0");
             WaitFor(
-                () => HasAcceptedGateChange(mountLog, offset),
-                "The mount did not accept the disabled retention gate.");
-            this.CreateExpiredLog(oldLog);
+                () => HasAcceptedQuotaChange(mountLog, offset),
+                "The mount did not disable cleanup at zero.");
+            this.CreateOldLog(oldLog);
             File.Exists(oldLog).ShouldEqual(true);
-            this.SetGate(true);
-            WaitFor(() => !File.Exists(oldLog), "The live gate did not restart retention.");
+            this.SetQuota("1");
+            WaitFor(() => !File.Exists(oldLog), "The positive quota did not restart cleanup.");
             GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
         }
 
-        private static bool HasAcceptedGateChange(string mountLog, int offset)
+        private static bool HasAcceptedQuotaChange(string mountLog, int offset)
         {
             return GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Substring(offset).Split('\n')
                 .Any(line => line.Contains("GitConfigOptionsReloaded") && line.Contains("\"OptionsType\":\"LogRetentionOptions\""));
@@ -99,14 +103,14 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 TimeSpan.FromSeconds(30)).ShouldEqual(true, message);
         }
 
-        private void SetGate(bool enabled)
+        private void SetQuota(string value)
         {
             GitProcess.InvokeProcess(
                 this.Enlistment.RepoRoot,
-                "config --local gvfs.enable-log-retention " + (enabled ? "true" : "false")).ExitCode.ShouldEqual(0);
+                "config --local gvfs.log-max-bytes " + value).ExitCode.ShouldEqual(0);
         }
 
-        private void CreateExpiredLog(string path)
+        private void CreateOldLog(string path)
         {
             File.WriteAllText(path, "old log");
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-31));

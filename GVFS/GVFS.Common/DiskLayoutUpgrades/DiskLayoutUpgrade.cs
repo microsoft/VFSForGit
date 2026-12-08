@@ -384,7 +384,7 @@ namespace GVFS.DiskLayoutUpgrades
                 {
                     tracer.StartLogRetention(
                         Path.Combine(enlistmentRoot, GVFSPlatform.Instance.Constants.DotGVFSRoot, GVFSConstants.DotGVFS.LogName),
-                        LogRetentionConfiguration.IsEnabled(
+                        LogRetentionConfiguration.ReadMaximumBytes(
                             tracer,
                             new GitProcess(git, Path.Combine(enlistmentRoot, GVFSConstants.WorkingDirectoryRootName))));
                 }

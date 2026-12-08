@@ -6,31 +6,20 @@ namespace GVFS.Common.Tracing
 {
     public class LogRetentionPolicy
     {
-        public const int MaximumFiles = 200;
-        public const long MaximumBytes = 1073741824;
-        public static readonly TimeSpan MaximumAge = TimeSpan.FromDays(30);
-
-        private readonly int maximumFiles;
         private readonly long maximumBytes;
-        private readonly TimeSpan maximumAge;
 
-        public LogRetentionPolicy(int maximumFiles = MaximumFiles, long maximumBytes = MaximumBytes, TimeSpan? maximumAge = null)
+        public LogRetentionPolicy(long maximumBytes)
         {
-            if (maximumFiles < 1 || maximumBytes < 1 || maximumAge < TimeSpan.Zero)
-            {
-                throw new ArgumentOutOfRangeException(nameof(maximumFiles));
-            }
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
 
-            this.maximumFiles = maximumFiles;
             this.maximumBytes = maximumBytes;
-            this.maximumAge = maximumAge ?? MaximumAge;
         }
 
-        public EventMetadata Clean(LogRetentionDirectory directory, DateTime utcNow)
+        public EventMetadata Clean(LogRetentionDirectory directory)
         {
             if (!directory.TryAcquireCleanupLock())
             {
-                return new EventMetadata { { "SkippedConcurrentCleanup", true } };
+                return new EventMetadata { { "MaximumBytes", this.maximumBytes }, { "SkippedConcurrentCleanup", true } };
             }
 
             List<LogRetentionFile> files = directory.ReadFiles(out int inaccessibleBefore);
@@ -41,14 +30,12 @@ namespace GVFS.Common.Tracing
                     .Select(file => file.Invocation),
                 StringComparer.Ordinal);
 
-            int count = files.Count + inaccessibleBefore;
             long remainingBytes = bytes;
             long deletedBytes = 0;
             int deletedFiles = 0;
             int failures = 0;
             int lastError = 0;
             HashSet<string> deniedDeletes = new HashSet<string>(StringComparer.Ordinal);
-            HashSet<string> attempted = new HashSet<string>(StringComparer.Ordinal);
             List<LogRetentionFile> eligible = files
                 .Where(file => !file.IsUnsafe && !file.IsInUse && !protectedNames.Contains(file.Name))
                 .OrderBy(file => currentMounts.Contains(file.Invocation) ? 1 : 0)
@@ -58,19 +45,15 @@ namespace GVFS.Common.Tracing
                 .ThenBy(file => file.Part)
                 .ToList();
 
-            // Age expiry takes precedence over the preference for current-mount history.
-            foreach (LogRetentionFile file in eligible.Where(file => utcNow - file.LastWriteTimeUtc > this.maximumAge)
-                .Concat(eligible))
+            foreach (LogRetentionFile file in eligible)
             {
-                bool expired = utcNow - file.LastWriteTimeUtc > this.maximumAge;
-                if ((!expired && count <= this.maximumFiles && remainingBytes <= this.maximumBytes) || !attempted.Add(file.Name))
+                if (remainingBytes <= this.maximumBytes)
                 {
-                    continue;
+                    break;
                 }
 
                 if (directory.TryDelete(file, out int errorCode))
                 {
-                    count--;
                     remainingBytes -= file.Length;
                     deletedFiles++;
                     deletedBytes += file.Length;
@@ -92,6 +75,7 @@ namespace GVFS.Common.Tracing
             long retainedBytes = retained.Sum(file => file.Length);
             return new EventMetadata
             {
+                { "MaximumBytes", this.maximumBytes },
                 { "PreCleanupFileCount", files.Count + inaccessibleBefore },
                 { "PreCleanupBytes", bytes },
                 { "PreCleanupSizeSummaryComplete", inaccessibleBefore == 0 },
@@ -109,9 +93,7 @@ namespace GVFS.Common.Tracing
                 { "RetainedSizeSummaryComplete", inaccessibleAfter == 0 },
                 { "DeletionFailureCount", failures },
                 { "LastDeletionErrorCode", lastError },
-                { "ExcessFileCount", Math.Max(0, retained.Count + inaccessibleAfter - this.maximumFiles) },
                 { "ExcessBytes", Math.Max(0, retainedBytes - this.maximumBytes) },
-                { "RetainedExpiredFileCount", retained.Count(file => utcNow - file.LastWriteTimeUtc > this.maximumAge) },
             };
         }
 

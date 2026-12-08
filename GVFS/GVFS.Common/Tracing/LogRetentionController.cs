@@ -10,19 +10,18 @@ namespace GVFS.Common.Tracing
         private readonly ITracer tracer;
         private readonly IOptionsMonitor<LogRetentionOptions> options;
         private readonly Func<LogRetentionDirectory> openDirectory;
-        private readonly LogRetentionPolicy policy;
         private readonly TimeSpan? interval;
 
         private IDisposable subscription;
         private IDisposable maintenance;
         private bool disposed;
+        private long maximumBytes;
 
         public LogRetentionController(
             string directory,
             ITracer tracer,
             IOptionsMonitor<LogRetentionOptions> options,
             Func<LogRetentionDirectory> openDirectory = null,
-            LogRetentionPolicy policy = null,
             TimeSpan? interval = null)
         {
             ArgumentNullException.ThrowIfNull(tracer);
@@ -31,7 +30,6 @@ namespace GVFS.Common.Tracing
             this.tracer = tracer;
             this.options = options;
             this.openDirectory = openDirectory;
-            this.policy = policy;
             this.interval = interval;
 
             try
@@ -88,23 +86,24 @@ namespace GVFS.Common.Tracing
 
                 // Read the latest value under the same lock as startup and disposal.
                 // A delayed notification must not restore an older configuration.
-                if (this.options.CurrentValue.Enabled)
+                long requestedBytes = this.options.CurrentValue.MaximumBytes;
+                if (requestedBytes == this.maximumBytes)
                 {
-                    if (this.maintenance == null)
-                    {
-                        this.maintenance = LogRetentionMaintenance.Start(
-                            this.directory,
-                            this.tracer,
-                            enabled: true,
-                            this.openDirectory,
-                            this.policy,
-                            this.interval);
-                    }
+                    return;
                 }
-                else
+
+                this.maintenance?.Dispose();
+                this.maintenance = null;
+                this.maximumBytes = 0;
+                if (requestedBytes > 0)
                 {
-                    this.maintenance?.Dispose();
-                    this.maintenance = null;
+                    this.maintenance = LogRetentionMaintenance.Start(
+                        this.directory,
+                        this.tracer,
+                        requestedBytes,
+                        this.openDirectory,
+                        this.interval);
+                    this.maximumBytes = requestedBytes;
                 }
             }
         }
