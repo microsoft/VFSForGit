@@ -41,7 +41,12 @@ namespace GVFS.Service.Updates
 
         public AuthorizedPackage VerifyAndStage(FileStream source, Version expectedVersion)
         {
-            return this.Verify(() => this.staging.Copy(source), expectedVersion);
+            return this.VerifyAndStage(source, expectedVersion, Guid.NewGuid());
+        }
+
+        public AuthorizedPackage VerifyAndStage(FileStream source, Version expectedVersion, Guid packageId)
+        {
+            return this.Verify(() => this.staging.Copy(source, packageId), expectedVersion);
         }
 
         public AuthorizedPackage VerifyStaged(Guid id, Version expectedVersion)

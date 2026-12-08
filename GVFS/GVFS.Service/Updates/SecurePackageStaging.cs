@@ -32,13 +32,22 @@ namespace GVFS.Service.Updates
         /// </summary>
         public StagedPackage Copy(FileStream source)
         {
+            return this.Copy(source, Guid.NewGuid());
+        }
+
+        /// <summary>
+        /// Durable callers record this server-generated ID before the copy.
+        /// Recovery can then discard a partial attempt after process termination.
+        /// </summary>
+        public StagedPackage Copy(FileStream source, Guid id)
+        {
+            ValidateId(id);
             LocalPackageFile.ValidateReadHandle(source);
             ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.rootPath, this.additionalTrustedOwner);
             ProtectedDirectory directory = null;
             StagedPackage package = null;
             try
             {
-                Guid id = Guid.NewGuid();
                 directory = root.CreateChild(GetDirectoryName(id));
                 package = new StagedPackage(id, root, directory, false);
                 using (FileStream destination = directory.OpenFile(

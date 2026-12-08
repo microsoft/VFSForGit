@@ -300,13 +300,29 @@ namespace GVFS.UnitTests.Service
         [Test]
         public void CopyReadFailureDeletesPartialOutput()
         {
+            Guid id = Guid.NewGuid();
             using (FileStream source = new FaultingSource(this.source))
             {
-                Assert.Throws<IOException>(() => this.staging.Copy(source));
+                Assert.Throws<IOException>(() => this.staging.Copy(source, id));
                 Assert.That(source.CanRead, Is.True);
             }
 
+            this.staging.Discard(id);
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
+        }
+
+        [Test]
+        public void RecordedPackageIdCannotOverwriteAnExistingAttempt()
+        {
+            Guid id = Guid.NewGuid();
+            using (FileStream source = LocalPackageFile.OpenRead(this.source))
+            using (StagedPackage staged = this.staging.Copy(source, id))
+            {
+                Assert.That(staged.Id, Is.EqualTo(id));
+                source.Position = 0;
+                Assert.Throws<IOException>(() => this.staging.Copy(source, id));
+                Assert.That(File.ReadAllText(staged.Path), Is.EqualTo("test package"));
+            }
         }
 
         [Test]
