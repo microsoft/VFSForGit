@@ -38,7 +38,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 {
                     "0", "16", "1k", "2M", "1G", "+0x10", "010", "2147483648", "9223372036854775807",
                     "0x7fffffffffffffff", "8589934591g", "-0", "-1", "9223372036854775808", "8589934592g",
-                    "1gb", "true", "", " 2", "2 ", "0x", "09",
+                    "1gb", "true", "", " 2", "2 ", "0x", "09", "-1g", "-9223372036854775808",
                 };
                 long previous = 1073741824;
                 string config = Path.Combine(repo.WorkingDirectory, ".git", "config");
@@ -48,9 +48,9 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     Tools.ProcessResult expected = Tools.GitProcess.InvokeProcess(
                         repo.WorkingDirectory, "config --type=int --get gvfs.log-max-bytes");
                     provider.Refresh();
-                    if (expected.ExitCode == 0 && long.TryParse(expected.Output.Trim(), out long bytes) && bytes >= 0)
+                    if (expected.ExitCode == 0 && long.TryParse(expected.Output.Trim(), out long bytes))
                     {
-                        previous = bytes;
+                        previous = Math.Max(0, bytes);
                     }
 
                     provider.GetLogRetentionOptions().CurrentValue.MaximumBytes.ShouldEqual(previous, "Input: " + value);
@@ -62,55 +62,6 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 File.WriteAllText(config, string.Empty);
                 provider.Refresh();
                 provider.GetLogRetentionOptions().CurrentValue.MaximumBytes.ShouldEqual(0L);
-            });
-        }
-
-        [TestCase("2k", "1g", 2048L)]
-        [TestCase("0", "1g", 0L)]
-        [TestCase("invalid", "1g", 0L)]
-        [TestCase(null, "1g", 1073741824L)]
-        [TestCase("2k", null, 2048L)]
-        public void RepositoryConfigurationOverridesThePreRepositoryValue(string local, string global, long expected)
-        {
-            IsolatedTestProcess.Run(() =>
-            {
-                using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
-                string globalPath = Path.Combine(environment.RootDirectory, "global.config");
-                File.WriteAllText(globalPath, global == null ? string.Empty : "[gvfs]\nlog-max-bytes = " + global + "\n");
-                Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", globalPath);
-
-                string repository = Path.Combine(environment.RootDirectory, "repo");
-                string dotGit = Path.Combine(repository, ".git");
-                Directory.CreateDirectory(Path.Combine(dotGit, "objects"));
-                Directory.CreateDirectory(Path.Combine(dotGit, "refs", "heads"));
-                File.WriteAllText(Path.Combine(dotGit, "HEAD"), "ref: refs/heads/main\n");
-                File.WriteAllText(
-                    Path.Combine(dotGit, "config"),
-                    "[core]\nrepositoryformatversion = 0\nbare = false\n" +
-                    (local == null ? string.Empty : "[gvfs]\nlog-max-bytes = " + local + "\n"));
-
-                using MockTracer tracer = new MockTracer();
-                LogRetentionConfiguration.ReadMaximumBytes(
-                    tracer, new GitProcess(Settings.Default.PathToGit, repository)).ShouldEqual(expected);
-                tracer.RelatedWarningEvents.Count.ShouldEqual(local == "invalid" ? 1 : 0);
-                LogRetentionConfiguration.ReadMaximumBytes(
-                    tracer, new GitProcess(Settings.Default.PathToGit, workingDirectoryRoot: null)).ShouldEqual(global == null ? 0L : 1073741824L);
-            });
-        }
-
-        [TestCase]
-        public void MissingRepositoryMetadataDoesNotApplyTheGlobalQuota()
-        {
-            IsolatedTestProcess.Run(() =>
-            {
-                using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
-                string global = Path.Combine(environment.RootDirectory, "global.config");
-                File.WriteAllText(global, "[gvfs]\nlog-max-bytes = 1g\n");
-                Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", global);
-                using MockTracer tracer = new MockTracer();
-                LogRetentionConfiguration.ReadMaximumBytes(
-                    tracer, new GitProcess(Settings.Default.PathToGit, Path.Combine(environment.RootDirectory, "missing"))).ShouldEqual(0L);
-                tracer.RelatedWarningEvents.Count.ShouldEqual(1);
             });
         }
 
@@ -186,56 +137,6 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             new LogRetentionPolicy(1).Clean(directory);
             File.Exists(previous).ShouldEqual(false);
             File.Exists(part).ShouldEqual(true);
-        }
-
-        [TestCase]
-        public void CleanupPassesSerializeWithoutTruncatingTheCoordinationFile()
-        {
-            using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
-            string logs = Path.Combine(environment.RootDirectory, "logs");
-            Directory.CreateDirectory(logs);
-            string lockPath = Path.Combine(logs, LogRetentionDirectory.CleanupLockFileName);
-            File.WriteAllText(lockPath, "preserve existing contents");
-            string first = Path.Combine(logs, "gvfs_clone_20000101_000000.log");
-            string second = Path.Combine(logs, "gvfs_clone_20000102_000000.log");
-            File.WriteAllText(first, "old");
-            File.WriteAllText(second, "new");
-            using WindowsLogRetentionDirectory owner = new WindowsLogRetentionDirectory(logs);
-            using WindowsLogRetentionDirectory contender = new WindowsLogRetentionDirectory(logs);
-            new LogRetentionPolicy(3).Clean(owner);
-            string copy = Path.Combine(environment.RootDirectory, "copied-lock");
-            File.Copy(lockPath, copy);
-            File.ReadAllText(copy).ShouldEqual("preserve existing contents");
-            EventMetadata skipped = new LogRetentionPolicy(3).Clean(contender);
-            ((bool)skipped["SkippedConcurrentCleanup"]).ShouldEqual(true);
-            File.Exists(second).ShouldEqual(true);
-            owner.Dispose();
-            Assert.Throws<ObjectDisposedException>(() => owner.TryAcquireCleanupLock());
-            EventMetadata resumed = new LogRetentionPolicy(3).Clean(contender);
-            resumed.ContainsKey("SkippedConcurrentCleanup").ShouldEqual(false);
-            Convert.ToInt32(resumed["RetainedFileCount"]).ShouldEqual(1);
-        }
-
-        [TestCase]
-        public void CleanupCoordinationDoesNotFollowReparsePoints()
-        {
-            using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
-            string logs = Path.Combine(environment.RootDirectory, "logs");
-            Directory.CreateDirectory(logs);
-            string target = Path.Combine(environment.RootDirectory, "outside.txt");
-            File.WriteAllText(target, "outside");
-            string link = Path.Combine(logs, LogRetentionDirectory.CleanupLockFileName);
-            File.CreateSymbolicLink(link, target);
-            try
-            {
-                using WindowsLogRetentionDirectory directory = new WindowsLogRetentionDirectory(logs);
-                Assert.Throws<IOException>(() => new LogRetentionPolicy(1).Clean(directory));
-                File.ReadAllText(target).ShouldEqual("outside");
-            }
-            finally
-            {
-                File.Delete(link);
-            }
         }
 
         [TestCase]
@@ -336,13 +237,13 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             }
         }
 
-        [TestCase]
-        public void ZeroQuotaHasNoMaintenanceSideEffects()
+        [TestCase(0)]
+        [TestCase(-1)]
+        public void NonpositiveQuotaHasNoMaintenanceSideEffects(long maximumBytes)
         {
             using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
-            using JsonTracer tracer = new JsonTracer(11416, "test", "NoLogQuota", disableTelemetry: true);
             string logs = Path.Combine(environment.RootDirectory, "logs");
-            tracer.StartLogRetention(logs, maximumBytes: 0);
+            using IDisposable worker = LogRetentionMaintenance.Start(logs, new MockTracer(), maximumBytes);
             Directory.Exists(logs).ShouldEqual(false);
         }
 

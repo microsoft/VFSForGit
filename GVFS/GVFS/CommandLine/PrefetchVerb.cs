@@ -148,7 +148,6 @@ namespace GVFS.CommandLine
                     logFilePath,
                     EventLevel.Informational,
                     Keywords.Any);
-                tracer.StartLogRetention(enlistment);
                 tracer.WriteStartEvent(
                     enlistment.PrimaryEnlistmentRoot,
                     enlistment.RepoUrl,

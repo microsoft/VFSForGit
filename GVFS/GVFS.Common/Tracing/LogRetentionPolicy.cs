@@ -17,11 +17,6 @@ namespace GVFS.Common.Tracing
 
         public EventMetadata Clean(LogRetentionDirectory directory)
         {
-            if (!directory.TryAcquireCleanupLock())
-            {
-                return new EventMetadata { { "MaximumBytes", this.maximumBytes }, { "SkippedConcurrentCleanup", true } };
-            }
-
             List<LogRetentionFile> files = directory.ReadFiles(out int inaccessibleBefore);
             long bytes = files.Sum(file => file.Length);
             HashSet<string> protectedNames = GetProtectedNames(files);

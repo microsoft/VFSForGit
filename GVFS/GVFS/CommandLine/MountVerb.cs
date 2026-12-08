@@ -174,7 +174,6 @@ namespace GVFS.CommandLine
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountVerb),
                     EventLevel.Verbose,
                     Keywords.Any);
-                tracer.StartLogRetention(enlistment);
                 tracer.WriteStartEvent(
                     enlistment.PrimaryEnlistmentRoot,
                     enlistment.RepoUrl,

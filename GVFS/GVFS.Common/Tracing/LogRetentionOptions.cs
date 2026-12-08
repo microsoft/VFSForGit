@@ -12,8 +12,7 @@ namespace GVFS.Common.Tracing
 
         public LogRetentionOptions(long maximumBytes)
         {
-            ArgumentOutOfRangeException.ThrowIfNegative(maximumBytes);
-            this.MaximumBytes = maximumBytes;
+            this.MaximumBytes = Math.Max(0, maximumBytes);
         }
 
         public long MaximumBytes { get; }
@@ -28,9 +27,9 @@ namespace GVFS.Common.Tracing
                 return true;
             }
 
-            if (!GitConfigHelper.TryParseInt64(raw, out long bytes) || bytes < 0)
+            if (!GitConfigHelper.TryParseInt64(raw, out long bytes))
             {
-                error = $"Invalid {GVFSConstants.GitConfig.LogMaxBytes}. Use a nonnegative byte count, optionally with k, m, or g.";
+                error = $"Invalid {GVFSConstants.GitConfig.LogMaxBytes}. Use a byte count, optionally with k, m, or g.";
                 return false;
             }
 

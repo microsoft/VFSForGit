@@ -650,11 +650,9 @@ namespace GVFS.Common.Git
             string pattern,
             CancellationToken cancellation,
             out Dictionary<string, List<string>> entries,
-            out string error,
-            bool allowNonRepository = false)
+            out string error)
         {
-            bool outsideRepository = this.gitDirPath == null && allowNonRepository;
-            if (!outsideRepository && !Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
+            if (!Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
             {
                 entries = null;
                 error = "The Git configuration metadata path is unavailable.";
@@ -665,7 +663,7 @@ namespace GVFS.Common.Git
                 pattern,
                 () => this.GetGitProcess(
                     "config --includes --null --get-regexp -- " + QuoteGitPath(pattern),
-                    outsideRepository ? Environment.SystemDirectory : this.workingDirectoryRoot,
+                    this.workingDirectoryRoot,
                     this.gitDirPath,
                     useReadObjectHook: false,
                     gitObjectsDirectory: null,

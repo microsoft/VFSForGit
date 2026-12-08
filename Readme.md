@@ -79,7 +79,7 @@ see collateral, including code and protocol names, which refer to the previous n
 
 `gvfs.log-max-bytes` sets a byte budget for recognized GVFS logs in one enlistment.
 It is not a Boolean switch or a duration.
-An unset value or `0` disables cleanup.
+An unset or non-positive value disables cleanup.
 There is no enabled default quota.
 
 To set a 1-GiB log budget for an enlistment, run this command from its `src` directory:
@@ -88,13 +88,12 @@ To set a 1-GiB log budget for an enlistment, run this command from its `src` dir
 git config --local gvfs.log-max-bytes 1g
 ```
 
-The value accepts nonnegative Git integers with optional `k`, `m`, or `g` suffixes.
+The value accepts [Git integers](https://git-scm.com/docs/git-config#Documentation/git-config.txt-integer) with optional `k`, `m`, or `g` suffixes.
 Each suffix uses powers of 1024. For example, `1g` is 1,073,741,824 bytes.
-Invalid values include negative numbers, Boolean values, and values larger than a signed 64-bit integer.
+Invalid values include Boolean values and values outside the signed 64-bit integer range.
 This quota covers managed log files, not repository files or the entire enlistment.
 
 Repository commands use effective Git configuration, so a local value overrides a global default.
-Clone uses non-repository configuration before the repository exists.
 A global value supplies a separate budget for each enlistment, not one shared machine budget.
 Service log directories are outside this policy.
 
@@ -102,15 +101,18 @@ Running mounts use the shared Git configuration provider to refresh the quota.
 The provider normally refreshes configuration every 10 seconds.
 An accepted positive change reevaluates the directory budget without a remount.
 Invalid values and read failures preserve the last accepted mount value.
-Other commands read the quota only at startup.
+The mount process is the only cleanup owner.
+It starts cleanup after it acquires the existing enlistment mount lock.
+It stops cleanup before it releases that lock.
+Cleanup creates no separate coordination file.
 
 Cleanup inspects only recognized GVFS text logs in that enlistment's log directory.
 It does not recurse or follow directory junctions or file reparse points.
 It excludes Git reflogs, ETL files, diagnostic archives, and unrelated files.
 Cleanup runs at activation, after accepted quota changes, and hourly.
-Enabled retention uses `.gvfs-log-retention.lock` to prevent concurrent cleanup passes across processes.
-It preserves this coordination file and never truncates its contents.
-A concurrent cleanup call skips its directory scan and reports the skipped pass.
+Logs from other enlistment commands still count toward the quota.
+While the enlistment is unmounted, no cleanup runs.
+Its next mount applies the configured quota.
 
 Cleanup deletes eligible files only when managed bytes exceed the configured budget.
 It applies no age limit or file-count limit.
@@ -138,10 +140,9 @@ To disable retention for a repository, run:
 git config --local gvfs.log-max-bytes 0
 ```
 
-New processes with a zero quota do not scan or delete logs, create coordination files, schedule cleanup, or emit cleanup summaries.
-After a mount accepts `0`, cleanup stops its worker after any current pass completes.
+Mounts with a non-positive quota do not scan or delete logs, schedule cleanup, or emit cleanup summaries.
+After a mount accepts a non-positive value, cleanup stops its worker after any current pass completes.
 The shared configuration provider continues its normal refresh work.
-The coordination file remains after disable, without an active cleanup worker.
 Disabled retention does not restore deleted files.
 
 # Licenses

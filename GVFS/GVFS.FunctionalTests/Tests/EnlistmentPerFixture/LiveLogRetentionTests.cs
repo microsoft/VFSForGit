@@ -52,7 +52,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         public void QuotaChangesReevaluateCleanupWithoutChangingTheMountId()
         {
             this.Enlistment.UnmountGVFS();
-            this.SetQuota("0");
+            this.SetQuota("-1");
             this.Enlistment.MountGVFS();
             string mountId = GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim();
             string mountLog = Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "gvfs_mount_process_*.log")
@@ -70,15 +70,16 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 "The smaller live quota did not clean eligible history.");
 
             offset = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Length;
-            this.SetQuota("0");
+            this.SetQuota("-1g");
             WaitFor(
                 () => HasAcceptedQuotaChange(mountLog, offset),
-                "The mount did not disable cleanup at zero.");
+                "The mount did not disable cleanup for a negative quota.");
             this.CreateOldLog(oldLog);
             File.Exists(oldLog).ShouldEqual(true);
             this.SetQuota("1");
             WaitFor(() => !File.Exists(oldLog), "The positive quota did not restart cleanup.");
             GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
+            File.Exists(Path.Combine(this.Enlistment.GVFSLogsRoot, ".gvfs-log-retention.lock")).ShouldEqual(false);
         }
 
         private static bool HasAcceptedQuotaChange(string mountLog, int offset)

@@ -379,16 +379,6 @@ namespace GVFS.DiskLayoutUpgrades
                     EventLevel.Informational,
                     Keywords.Any);
 
-                string git = GVFSPlatform.Instance.GitInstallation.GetInstalledGitBinPath();
-                if (!string.IsNullOrEmpty(git))
-                {
-                    tracer.StartLogRetention(
-                        Path.Combine(enlistmentRoot, GVFSPlatform.Instance.Constants.DotGVFSRoot, GVFSConstants.DotGVFS.LogName),
-                        LogRetentionConfiguration.ReadMaximumBytes(
-                            tracer,
-                            new GitProcess(git, Path.Combine(enlistmentRoot, GVFSConstants.WorkingDirectoryRootName))));
-                }
-
                 tracer.WriteStartEvent(enlistmentRoot, repoUrl: "N/A", cacheServerUrl: "N/A");
             }
         }

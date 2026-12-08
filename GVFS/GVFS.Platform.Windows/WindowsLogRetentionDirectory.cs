@@ -20,7 +20,6 @@ namespace GVFS.Platform.Windows
 
         private readonly string path;
         private readonly List<SafeFileHandle> directoryHandles = new List<SafeFileHandle>();
-        private SafeFileHandle cleanupLock;
         private bool disposed;
 
         public WindowsLogRetentionDirectory(string path)
@@ -42,52 +41,6 @@ namespace GVFS.Platform.Windows
                 this.Dispose();
                 throw;
             }
-        }
-
-        public override bool TryAcquireCleanupLock()
-        {
-            ObjectDisposedException.ThrowIf(this.disposed, this);
-            if (this.cleanupLock != null)
-            {
-                return true;
-            }
-
-            // Write access excludes competing cleanup handles without changing existing contents.
-            SafeFileHandle handle = CreateFile(
-                Path.Combine(this.path, CleanupLockFileName),
-                ReadFile | 2 /* FILE_WRITE_DATA */,
-                FileShare.Read,
-                IntPtr.Zero,
-                FileMode.OpenOrCreate,
-                OpenReparsePoint,
-                IntPtr.Zero);
-            if (handle.IsInvalid)
-            {
-                int error = Marshal.GetLastWin32Error();
-                handle.Dispose();
-                if (error == SharingViolation || error == LockViolation)
-                {
-                    return false;
-                }
-
-                throw new Win32Exception(error, "Cannot acquire the log cleanup lock.");
-            }
-
-            if (!GetFileInformationByHandle(handle, out FileInformation info))
-            {
-                int error = Marshal.GetLastWin32Error();
-                handle.Dispose();
-                throw new Win32Exception(error, "Cannot inspect the log cleanup lock.");
-            }
-
-            if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
-            {
-                handle.Dispose();
-                throw new IOException("The log cleanup lock must be a regular file.");
-            }
-
-            this.cleanupLock = handle;
-            return true;
         }
 
         public override List<LogRetentionFile> ReadFiles(out int inaccessibleFiles)
@@ -202,8 +155,6 @@ namespace GVFS.Platform.Windows
             }
 
             this.disposed = true;
-            this.cleanupLock?.Dispose();
-            this.cleanupLock = null;
             for (int i = this.directoryHandles.Count - 1; i >= 0; i--)
             {
                 this.directoryHandles[i].Dispose();
