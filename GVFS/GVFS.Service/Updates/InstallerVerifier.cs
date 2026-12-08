@@ -1,0 +1,131 @@
+using GVFS.Platform.Windows;
+using System;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace GVFS.Service.Updates
+{
+    public sealed class InstallerVerifier
+    {
+        private readonly SecurePackageStaging staging;
+        private readonly SecurityFloorStore floors;
+        private readonly PackageAuthorizationPolicy policy;
+        private readonly Func<StagedPackage, PackageIdentity> verifyIdentity;
+
+        public InstallerVerifier()
+            : this(
+                new SecurePackageStaging(),
+                new SecurityFloorStore(),
+                new PackageAuthorizationPolicy(),
+                VerifyIdentity)
+        {
+        }
+
+        internal InstallerVerifier(
+            SecurePackageStaging staging,
+            SecurityFloorStore floors,
+            PackageAuthorizationPolicy policy,
+            Func<StagedPackage, PackageIdentity> verifyIdentity)
+        {
+            ArgumentNullException.ThrowIfNull(staging);
+            ArgumentNullException.ThrowIfNull(floors);
+            ArgumentNullException.ThrowIfNull(policy);
+            ArgumentNullException.ThrowIfNull(verifyIdentity);
+            this.staging = staging;
+            this.floors = floors;
+            this.policy = policy;
+            this.verifyIdentity = verifyIdentity;
+        }
+
+        public AuthorizedPackage VerifyAndStage(string sourcePath, Version expectedVersion)
+        {
+            return this.Verify(() => this.staging.Copy(sourcePath), expectedVersion);
+        }
+
+        public AuthorizedPackage VerifyStaged(Guid id, Version expectedVersion)
+        {
+            return this.Verify(() => this.staging.Open(id), expectedVersion);
+        }
+
+        private AuthorizedPackage Verify(Func<StagedPackage> openPackage, Version expectedVersion)
+        {
+            if (!PackageAuthorizationPolicy.IsPackageVersion(expectedVersion))
+            {
+                throw new ArgumentException("The expected version must be a four-part PE version.", nameof(expectedVersion));
+            }
+
+            Version floor = this.floors.Ratchet(PackageAuthorizationPolicy.CompiledSecurityFloor);
+            StagedPackage package = openPackage();
+            try
+            {
+                PackageIdentity identity = this.verifyIdentity(package);
+                if (!this.policy.TryAuthorize(
+                    identity, expectedVersion, PackageAuthorizationPolicy.GetProcessArchitecture(), floor, out string error))
+                {
+                    throw new InvalidOperationException(error);
+                }
+
+                return new AuthorizedPackage(package, identity);
+            }
+            catch (Exception failure)
+            {
+                try
+                {
+                    package.Dispose();
+                }
+                catch (Exception cleanupFailure)
+                {
+                    throw new AggregateException("Package verification and cleanup both failed.", failure, cleanupFailure);
+                }
+
+                throw;
+            }
+        }
+
+        private static PackageIdentity VerifyIdentity(StagedPackage package)
+        {
+            using (X509Certificate2 certificate = AuthenticodeVerifier.Verify(package.Path, package.File.SafeFileHandle))
+            {
+                if (!AuthenticodeVerifier.IsMicrosoftPublisher(certificate))
+                {
+                    throw new CryptographicException("The verified package publisher is not Microsoft Corporation.");
+                }
+            }
+
+            FileVersionInfo info = FileVersionInfo.GetVersionInfo(package.Path);
+            Version version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
+
+            // Inno 6.4 uses the same bootstrapper PE architecture for
+            // different payloads. Its VERSIONINFO does not identify payload
+            // architecture. Never infer it from the caller or file name.
+            return new PackageIdentity(info.ProductName, version, PackageArchitecture.Unknown);
+        }
+    }
+
+    public sealed class AuthorizedPackage : IDisposable
+    {
+        private readonly StagedPackage package;
+
+        internal AuthorizedPackage(StagedPackage package, PackageIdentity identity)
+        {
+            this.package = package;
+            this.Identity = identity;
+        }
+
+        public string Path => this.package.Path;
+        public string WorkingDirectory => this.package.WorkingDirectory;
+        public Guid Id => this.package.Id;
+        public PackageIdentity Identity { get; }
+
+        public void Retain()
+        {
+            this.package.Retain();
+        }
+
+        public void Dispose()
+        {
+            this.package.Dispose();
+        }
+    }
+}
