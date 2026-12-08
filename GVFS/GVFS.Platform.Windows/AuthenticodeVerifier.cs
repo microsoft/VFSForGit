@@ -84,6 +84,24 @@ namespace GVFS.Platform.Windows
                 }
 
                 VerifyMicrosoftChain(signer.ChainContext);
+                VerifyCounterSignerStatuses(signer.CounterSignerCount, index =>
+                {
+                    IntPtr counterPointer = WTHelperGetProvSignerFromChain(provider, 0, true, index);
+                    if (counterPointer == IntPtr.Zero)
+                    {
+                        throw new AuthenticodeVerificationException(
+                            "The timestamp signer revocation status is unavailable", unchecked((int)0x800B010E));
+                    }
+
+                    ProviderSigner counter = Marshal.PtrToStructure<ProviderSigner>(counterPointer);
+                    if (counter.ChainContext == IntPtr.Zero)
+                    {
+                        throw new AuthenticodeVerificationException(
+                            "The timestamp signer revocation status is unavailable", unchecked((int)0x800B010E));
+                    }
+
+                    return Marshal.PtrToStructure<ChainStatus>(counter.ChainContext).ErrorStatus;
+                });
                 ProviderCertificate providerCertificate = Marshal.PtrToStructure<ProviderCertificate>(signer.Certificates);
                 if (providerCertificate.Certificate == IntPtr.Zero)
                 {
@@ -174,6 +192,15 @@ namespace GVFS.Platform.Windows
                 throw new AuthenticodeVerificationException(
                     "Certificate revocation status is unavailable. Restore access to the revocation service, then retry",
                     unchecked((int)0x800B010E));
+            }
+        }
+
+        internal static void VerifyCounterSignerStatuses(uint count, Func<uint, uint> readStatus)
+        {
+            ArgumentNullException.ThrowIfNull(readStatus);
+            for (uint index = 0; index < count; ++index)
+            {
+                VerifyRevocationStatus(readStatus(index));
             }
         }
 

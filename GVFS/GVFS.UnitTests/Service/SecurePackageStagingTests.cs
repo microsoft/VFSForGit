@@ -496,6 +496,32 @@ namespace GVFS.UnitTests.Service
             Assert.That(error.IsRetryable, Is.False);
         }
 
+        [TestCase(0x40U)]
+        [TestCase(0x01000000U)]
+        public void TimestampWithUnknownOrOfflineStatusFailsWithRetry(uint status)
+        {
+            uint[] statuses = { 0, status };
+            AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() =>
+                AuthenticodeVerifier.VerifyCounterSignerStatuses((uint)statuses.Length, index => statuses[index]));
+            Assert.That(error.TrustError, Is.EqualTo(unchecked((int)0x800B010E)));
+            Assert.That(error.IsRetryable, Is.True);
+        }
+
+        [Test]
+        public void TimestampWithRevokedStatusFailsWithoutRetry()
+        {
+            AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() =>
+                AuthenticodeVerifier.VerifyCounterSignerStatuses(1, _ => 0x4U));
+            Assert.That(error.TrustError, Is.EqualTo(unchecked((int)0x800B010C)));
+            Assert.That(error.IsRetryable, Is.False);
+        }
+
+        [Test]
+        public void KnownTimestampStatusesAreAccepted()
+        {
+            AuthenticodeVerifier.VerifyCounterSignerStatuses(1, _ => 0);
+        }
+
         [Test]
         public void SignatureVerificationUsesTheRetainedHandleNotAnotherPath()
         {
