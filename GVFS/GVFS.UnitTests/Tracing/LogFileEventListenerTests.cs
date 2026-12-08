@@ -590,30 +590,40 @@ namespace GVFS.UnitTests.Tracing
             }
         }
 
-        [TestCase(null, false)]
-        [TestCase("false", false)]
-        [TestCase("true", false)]
-        [TestCase("true", true)]
-        [TestCase("invalid", false)]
-        public void TracerActivationPropagatesTheGateScopeAndLocalWarning(string value, bool systemOnly)
+        [TestCase(false)]
+        [TestCase(true)]
+        public void TracerActivatesRotationOnlyThroughTheSharedMountOptions(bool enabled)
         {
             MemoryLogFiles files = new MemoryLogFiles();
             using (TestJsonTracer tracer = new TestJsonTracer(files))
             {
-                CapturingListener capture = new CapturingListener();
-                tracer.AddEventListener(capture);
-                LogRotationConfigTests.TestGitProcess git = value == null
-                    ? null
-                    : new LogRotationConfigTests.TestGitProcess(new GitProcess.Result(
-                        value + "\r\n", value == "invalid" ? "invalid boolean" : string.Empty, value == "invalid" ? 128 : 0));
-                tracer.AddLogFileEventListener(LogPath, EventLevel.Verbose, Keywords.Any, git, systemOnly);
+                Moq.Mock<Microsoft.Extensions.Options.IOptionsMonitor<LogRotationOptions>> options =
+                    new Moq.Mock<Microsoft.Extensions.Options.IOptionsMonitor<LogRotationOptions>>();
+                options.SetupGet(monitor => monitor.CurrentValue).Returns(new LogRotationOptions(enabled));
+                tracer.AddLogFileEventListener(LogPath, EventLevel.Verbose, Keywords.Any);
+                Assert.That(files.Files[LogPath].GetText(), Is.Empty);
+                tracer.SetLogRotationOptions(options.Object);
                 tracer.WriteStartEvent((EventMetadata)null, Keywords.Any);
-                Assert.That(files.Files[LogPath].GetText().Contains("LogSegmentContext"), Is.EqualTo(value == "true"));
-                Assert.That(capture.Messages.Any(message => message.TracepointId == 11400), Is.EqualTo(value == "invalid"));
-                if (git != null)
+                Assert.That(files.Files[LogPath].GetText().Contains("LogSegmentContext"), Is.EqualTo(enabled));
+            }
+        }
+
+        [TestCase]
+        public void TracersWithoutMountOptionsKeepAppendingBeyondTheSegmentLimit()
+        {
+            MemoryLogFiles files = new MemoryLogFiles();
+            using (TestJsonTracer tracer = new TestJsonTracer(files))
+            {
+                tracer.AddLogFileEventListener(LogPath, EventLevel.Verbose, Keywords.Any);
+                for (int i = 0; i < 100; ++i)
                 {
-                    Assert.That(git.Scope, Is.EqualTo(systemOnly ? GitConfigBoolScope.System : GitConfigBoolScope.Merged));
+                    tracer.WriteStartEvent((EventMetadata)null, Keywords.Any);
                 }
+
+                Assert.That(files.Files.Count, Is.EqualTo(1));
+                Assert.That(files.Files[LogPath].Length, Is.GreaterThan(2048));
+                Assert.That(files.Files[LogPath].GetText(), Does.Not.Contain("LogSegmentContext"));
+                Assert.That(files.Files[LogPath].GetText(), Does.Not.Contain("LogRotation"));
             }
         }
 
@@ -769,9 +779,9 @@ namespace GVFS.UnitTests.Tracing
                 this.files = files;
             }
 
-            protected override LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter, bool enableRotation)
+            protected override LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter)
             {
-                return CreateListener(this.files, this, enabled: enableRotation);
+                return CreateListener(this.files, this, enabled: false);
             }
         }
 

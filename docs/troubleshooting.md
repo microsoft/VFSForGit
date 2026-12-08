@@ -311,10 +311,11 @@ enlistment. The original partial directory can now be deleted.
 Optional log rotation
 ---------------------
 
-Log rotation is off by default. The `gvfs.log-rotation` Git configuration
-controls rotation. An active mount uses the shared configuration refresh,
-which normally checks for changes every ten seconds.
-Other commands and both service modes keep their startup configuration.
+Log rotation is off by default. The Boolean `gvfs.log-rotation` Git
+configuration controls rotation for mount-process logs only.
+An active mount uses the shared configuration refresh, which normally
+checks for changes every ten seconds.
+Service logs and one-shot command logs keep their existing append behavior.
 
 For an existing repository, enable rotation from its `src` directory:
 
@@ -322,25 +323,16 @@ For an existing repository, enable rotation from its `src` directory:
 git config gvfs.log-rotation true
 ```
 
-Before a clone, enable rotation in your global configuration:
+To enable mount-process rotation in your global configuration, run:
 
 ```powershell
 git config --global gvfs.log-rotation true
 ```
 
-Repository processes use the effective repository configuration.
-Before the repository exists, clone uses the non-repository configuration.
-Invalid values and configuration access failures produce a warning and
-leave startup rotation off. During a mount, invalid values and read failures
-retain the last accepted value. Key removal restores the false default.
-
-Both service modes use only the Git system configuration. The installed
-service does not use your interactive user's global configuration.
-For the next service start, enable rotation from an elevated terminal:
-
-```powershell
-git config --system gvfs.log-rotation true
-```
+Mount processes use the effective repository configuration.
+Invalid values and configuration access failures produce a warning.
+During a mount, invalid values and read failures retain the last accepted
+value. Key removal restores the false default.
 
 The first file keeps its timestamped name. Later segments use
 `<basename>_part000001.log`, then larger part numbers in the same directory.
@@ -366,7 +358,7 @@ ordinary events. The `gvfs log` command selects the latest segment.
 The `gvfs diagnose` command collects all available segments.
 Discovery ignores incomplete or header-only replacement parts.
 
-Rotation does not delete files or limit the total directory size.
+Rotation does not delete retained history or limit the total directory size.
 The separate retention feature owns deletion. Rotation does not enable
 retention, and rotation alone can accumulate closed segments.
 
@@ -381,9 +373,8 @@ It continues to append to its current segment.
 Enabling rotation again resumes rollover without a remount or event replay.
 If the current file already contains legacy records, activation preserves them
 and adds context to subsequent segments.
-For global or service configuration, use the same command with `--global`
-or `--system`, respectively. Other commands and both service modes require
-a new process. Existing segments remain unchanged.
+For global configuration, use the same command with `--global`.
+Existing segments remain unchanged.
 
 Diagnosing Issues
 -----------------

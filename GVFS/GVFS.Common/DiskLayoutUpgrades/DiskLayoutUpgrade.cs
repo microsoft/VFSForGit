@@ -377,8 +377,7 @@ namespace GVFS.DiskLayoutUpgrades
                         Path.Combine(enlistmentRoot, GVFSPlatform.Instance.Constants.DotGVFSRoot, GVFSConstants.DotGVFS.LogName),
                         GVFSConstants.LogFileTypes.MountUpgrade),
                     EventLevel.Informational,
-                    Keywords.Any,
-                    logRotationRepositoryPath: Path.Combine(enlistmentRoot, GVFSConstants.WorkingDirectoryRootName));
+                    Keywords.Any);
 
                 tracer.WriteStartEvent(enlistmentRoot, repoUrl: "N/A", cacheServerUrl: "N/A");
             }

@@ -170,8 +170,7 @@ namespace GVFS.CommandLine
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Sparse),
                     EventLevel.Informational,
-                    Keywords.Any,
-                    logRotationConfig: enlistment.CreateGitProcess());
+                    Keywords.Any);
 
                 EventMetadata metadata = new EventMetadata();
                 metadata.Add(nameof(this.Set), this.Set);

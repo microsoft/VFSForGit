@@ -1,5 +1,4 @@
-﻿using GVFS.Common.Git;
-using Microsoft.Extensions.Options;
+﻿using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -162,28 +161,14 @@ namespace GVFS.Common.Tracing
         public void AddLogFileEventListener(
             string logFilePath,
             EventLevel maxVerbosity,
-            Keywords keywordFilter,
-            GitProcess logRotationConfig = null,
-            bool useSystemLogRotationConfig = false,
-            string logRotationRepositoryPath = null)
+            Keywords keywordFilter)
         {
-            bool enableRotation = false;
-            string configError = null;
-            if (logRotationConfig != null || useSystemLogRotationConfig || logRotationRepositoryPath != null)
-            {
-                enableRotation = LogRotationConfig.ReadEnabled(logRotationConfig, useSystemLogRotationConfig, out configError, logRotationRepositoryPath);
-            }
-
-            this.AddEventListener(this.CreateLogFileEventListener(logFilePath, maxVerbosity, keywordFilter, enableRotation));
-            if (configError != null)
-            {
-                this.RelatedWarning(11400, configError);
-            }
+            this.AddEventListener(this.CreateLogFileEventListener(logFilePath, maxVerbosity, keywordFilter));
         }
 
-        protected virtual LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter, bool enableRotation)
+        protected virtual LogFileEventListener CreateLogFileEventListener(string logFilePath, EventLevel maxVerbosity, Keywords keywordFilter)
         {
-            return new LogFileEventListener(11402, logFilePath, maxVerbosity, keywordFilter, this, enableRotation);
+            return new LogFileEventListener(11402, logFilePath, maxVerbosity, keywordFilter, this);
         }
 
         public void SetLogRotationOptions(IOptionsMonitor<LogRotationOptions> options)

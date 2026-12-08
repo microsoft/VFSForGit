@@ -719,7 +719,7 @@ namespace GVFS.Common.Git
         /// Reads a boolean with Git within one deadline for all attempts and retry delays.
         /// Returns null for an unset key and reports read errors without choosing a default.
         /// </summary>
-        public virtual bool TryGetBoolFromConfig(
+        public bool TryGetBoolFromConfig(
             string settingName,
             GitConfigBoolScope scope,
             TimeSpan timeout,

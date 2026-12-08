@@ -241,8 +241,7 @@ namespace GVFS.Service
             this.tracer.AddLogFileEventListener(
                 GVFSEnlistment.GetNewGVFSLogFileName(serviceLogsDirectoryPath, GVFSConstants.LogFileTypes.Service),
                 EventLevel.Verbose,
-                Keywords.Any,
-                useSystemLogRotationConfig: true);
+                Keywords.Any);
 
             try
             {
@@ -292,8 +291,7 @@ namespace GVFS.Service
             this.tracer.AddLogFileEventListener(
                 GVFSEnlistment.GetNewGVFSLogFileName(serviceLogsDirectoryPath, GVFSConstants.LogFileTypes.Service),
                 EventLevel.Verbose,
-                Keywords.Any,
-                useSystemLogRotationConfig: true);
+                Keywords.Any);
 
             try
             {

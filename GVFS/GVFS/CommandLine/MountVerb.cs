@@ -173,8 +173,7 @@ namespace GVFS.CommandLine
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.MountVerb),
                     EventLevel.Verbose,
-                    Keywords.Any,
-                    logRotationConfig: enlistment.CreateGitProcess());
+                    Keywords.Any);
                 tracer.WriteStartEvent(
                     enlistment.PrimaryEnlistmentRoot,
                     enlistment.RepoUrl,

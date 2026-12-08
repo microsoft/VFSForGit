@@ -128,8 +128,7 @@ To actually execute any necessary repair(s), run 'gvfs repair --confirm'
                 tracer.AddLogFileEventListener(
                     GVFSEnlistment.GetNewGVFSLogFileName(enlistment.GVFSLogsRoot, GVFSConstants.LogFileTypes.Repair),
                     EventLevel.Verbose,
-                    Keywords.Any,
-                    logRotationConfig: enlistment.CreateGitProcess());
+                    Keywords.Any);
                 tracer.WriteStartEvent(
                     enlistment.PrimaryEnlistmentRoot,
                     enlistment.RepoUrl,
