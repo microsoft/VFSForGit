@@ -27,8 +27,9 @@ namespace GVFS.UnitTests.Service
             this.source = Path.Combine(this.parent, "download.exe");
             File.WriteAllText(this.source, "test signed bytes");
             SecurityIdentifier owner = WindowsIdentity.GetCurrent().User;
-            this.staging = new SecurePackageStaging(this.root, owner);
-            this.floors = new SecurityFloorStore(this.root, owner);
+            string installRoot = Path.Combine(this.parent, "installed-product");
+            this.staging = new SecurePackageStaging(this.root, owner, installRoot);
+            this.floors = new SecurityFloorStore(this.root, owner, installRoot);
         }
 
         [TearDown]
@@ -138,12 +139,14 @@ namespace GVFS.UnitTests.Service
                 this.floors.Ratchet(new Version(2, 1, 300, 1));
                 return this.Identity(Candidate);
             });
-            Assert.Throws<InvalidOperationException>(() =>
+            InvalidOperationException error = Assert.Throws<InvalidOperationException>(() =>
             {
                 using (AuthorizedPackage package = this.VerifySource(verifier))
                 {
                 }
             });
+            Assert.That(error.Message, Does.Contain("security floor"));
+            Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
         }
 
         [Test]
@@ -168,7 +171,7 @@ namespace GVFS.UnitTests.Service
         [Test]
         public void ProductionVerifierRejectsUnsignedBytesAndCleansThePrivateCopy()
         {
-            File.Copy(Environment.ProcessPath, this.source, true);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "GVFS.UnitTests.exe"), this.source, true);
             InstallerVerifier verifier = this.CreateVerifier(InstallerVerifier.VerifyIdentity);
             AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() => this.VerifySource(verifier));
             Assert.That(error.TrustError, Is.EqualTo(unchecked((int)0x800B0100)));

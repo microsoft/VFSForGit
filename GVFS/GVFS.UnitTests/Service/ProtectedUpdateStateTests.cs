@@ -26,7 +26,7 @@ namespace GVFS.UnitTests.Service
             this.parent = Path.Combine(Path.GetTempPath(), "GVFS.PackageTests", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(this.parent);
             this.root = Path.Combine(this.parent, "broker");
-            this.store = new SecurityFloorStore(this.root, this.owner);
+            this.store = new SecurityFloorStore(this.root, this.owner, Path.Combine(this.parent, "installed-product"));
         }
 
         [TearDown]
@@ -41,7 +41,7 @@ namespace GVFS.UnitTests.Service
             Version high = new Version(2, 1, 500, 1);
             Version low = new Version(2, 1, 100, 1);
             Assert.That(this.store.Ratchet(high), Is.EqualTo(high));
-            SecurityFloorStore restartedBroker = new SecurityFloorStore(this.root, this.owner);
+            SecurityFloorStore restartedBroker = new SecurityFloorStore(this.root, this.owner, Path.Combine(this.parent, "installed-product"));
             Assert.That(restartedBroker.Ratchet(low), Is.EqualTo(high));
             Assert.That(File.ReadAllText(Path.Combine(this.root, SecurityFloorStore.FloorFileName)), Is.EqualTo(high.ToString()));
             Assert.That(restartedBroker.Ratchet(new Version(2, 1, 600, 1)), Is.EqualTo(new Version(2, 1, 600, 1)));
@@ -222,9 +222,11 @@ namespace GVFS.UnitTests.Service
         }
 
         [TestCase("WD")]
-        [TestCase("DC")]
+        [TestCase("SD")]
         [TestCase("DT")]
         [TestCase("DC")]
+        [TestCase("LC")]
+        [TestCase("RP")]
         [TestCase("CR")]
         [TestCase("WO")]
         [TestCase("GW")]
@@ -260,6 +262,55 @@ namespace GVFS.UnitTests.Service
             DirectorySecurity empty = new DirectorySecurity();
             empty.SetSecurityDescriptorSddlForm("O:SYD:P");
             Assert.That(ProtectedDirectory.HasSafeAccess(empty, true, out _), Is.False);
+        }
+
+        [Test]
+        public void InstallerInheritedReadAndAppContainerRulesAreAcceptedOnAncestors()
+        {
+            DirectorySecurity security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm(
+                "O:BAD:PAI(A;OICIID;FA;;;BA)(A;OICIID;FA;;;SY)(A;OICIID;0x1200a9;;;BU)" +
+                "(A;OICIID;0x1200a9;;;AC)(A;OICIID;0x1200a9;;;S-1-15-2-2)");
+            Assert.That(ProtectedDirectory.HasSafeAccess(security, false, out string error), Is.True, error);
+        }
+
+        [TestCase("equal")]
+        [TestCase("state-inside")]
+        [TestCase("install-inside")]
+        public void OverlappingStateIsRejectedBeforeStartupStageOrReopen(string relation)
+        {
+            string install = Path.Combine(this.parent, "install");
+            string root = relation == "equal" ? install :
+                relation == "state-inside" ? Path.Combine(install, "state") : Path.Combine(this.parent, "state");
+            if (relation == "install-inside")
+            {
+                install = Path.Combine(root, "product");
+            }
+
+            SecurityFloorStore floors = new SecurityFloorStore(root, this.owner, install);
+            InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => floors.Ratchet(new Version(0, 0, 0, 0)));
+            Assert.That(error.Message, Does.Contain("Run the installer directly as an administrator"));
+            SecurePackageStaging staging = new SecurePackageStaging(root, this.owner, install);
+            string sourcePath = Path.Combine(this.parent, "source.exe");
+            File.WriteAllText(sourcePath, "bytes");
+            using (FileStream source = LocalPackageFile.OpenRead(sourcePath))
+            {
+                Assert.Throws<InvalidOperationException>(() => staging.Copy(source));
+            }
+
+            Assert.Throws<InvalidOperationException>(() => staging.Open(Guid.NewGuid()));
+            Assert.That(Directory.Exists(root), Is.False);
+        }
+
+        [Test]
+        public void DefaultDisjointLayoutAndSiblingPrefixesDoNotOverlap()
+        {
+            SecurePackageStaging.ValidateRootForInstall(
+                Path.Combine(this.parent, "GVFS", "ProgramData", "UpdateBroker"),
+                Path.Combine(this.parent, "VFS for Git"), this.owner);
+            SecurePackageStaging.ValidateRootForInstall(
+                Path.Combine(this.parent, "GVFS.state"),
+                Path.Combine(this.parent, "GVFS"), this.owner);
         }
 
         [Test]

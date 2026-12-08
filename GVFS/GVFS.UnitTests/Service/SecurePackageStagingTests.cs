@@ -27,7 +27,8 @@ namespace GVFS.UnitTests.Service
             File.WriteAllText(this.source, "test package");
             File.WriteAllText(Path.Combine(this.parent, "untrusted.dll"), "do not stage");
             this.root = Path.Combine(this.parent, "broker");
-            this.staging = new SecurePackageStaging(this.root, WindowsIdentity.GetCurrent().User);
+            this.staging = new SecurePackageStaging(
+                this.root, WindowsIdentity.GetCurrent().User, Path.Combine(this.parent, "installed-product"));
         }
 
         [TearDown]
@@ -160,7 +161,7 @@ namespace GVFS.UnitTests.Service
         [Test]
         public void UnsignedFileFailsRealAuthenticodeVerification()
         {
-            File.Copy(Environment.ProcessPath, this.source, true);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "GVFS.UnitTests.exe"), this.source, true);
             using (StagedPackage staged = this.CopySource(this.source))
             {
                 AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() =>
@@ -224,7 +225,6 @@ namespace GVFS.UnitTests.Service
                     Assert.That(AuthenticodeVerifier.IsMicrosoftPublisher(certificate), Is.EqualTo(expected));
                 }
             }
-
         }
 
         [TestCase(@"\\?\C:\packages\setup.exe", true)]
@@ -307,6 +307,7 @@ namespace GVFS.UnitTests.Service
                 Assert.That(source.CanRead, Is.True);
             }
 
+            Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
             this.staging.Discard(id);
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
         }
@@ -322,6 +323,68 @@ namespace GVFS.UnitTests.Service
                 source.Position = 0;
                 Assert.Throws<IOException>(() => this.staging.Copy(source, id));
                 Assert.That(File.ReadAllText(staged.Path), Is.EqualTo("test package"));
+            }
+        }
+
+        [Test]
+        public void RecordedPackageIdCannotOverwriteARetainedAttemptWithoutAnOwner()
+        {
+            Guid id = Guid.NewGuid();
+            string path;
+            using (FileStream source = LocalPackageFile.OpenRead(this.source))
+            {
+                using (StagedPackage staged = this.staging.Copy(source, id))
+                {
+                    path = staged.Path;
+                    staged.Retain();
+                }
+
+                source.Position = 0;
+                Assert.Throws<IOException>(() => this.staging.Copy(source, id));
+            }
+
+            Assert.That(File.ReadAllText(path), Is.EqualTo("test package"));
+            this.staging.Discard(id);
+        }
+
+        [Test]
+        public void CopyOverflowDeletesPartialOutputBeforeRecordCleanup()
+        {
+            using (FileStream source = LocalPackageFile.OpenRead(this.source))
+            {
+                Assert.Throws<InvalidDataException>(() => this.staging.Copy(source, Guid.NewGuid(), 8));
+            }
+
+            Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
+        }
+
+        [Test]
+        public void AProtectedChildBelowAMutableSourceAncestorStillGetsAPin()
+        {
+            const string ProtectedChildName = "emulated-protected-child";
+            string child = Path.Combine(this.parent, ProtectedChildName);
+            string destination = Path.Combine(this.parent, "move-target");
+            Directory.CreateDirectory(child);
+            Directory.CreateDirectory(destination);
+            string sourcePath = Path.Combine(child, "setup.exe");
+            File.WriteAllText(sourcePath, "bytes");
+            bool checkedChild = false;
+            using (FileStream source = LocalPackageFile.OpenRead(
+                sourcePath,
+                (handle, volumeRoot) =>
+                    string.Equals(Path.GetFileName(LocalPackageFile.GetFinalPath(handle)), ProtectedChildName, StringComparison.Ordinal) ||
+                    ProtectedDirectory.IsProtectedAncestor(handle, volumeRoot),
+                directory =>
+                {
+                    if (string.Equals(directory, child, StringComparison.OrdinalIgnoreCase))
+                    {
+                        checkedChild = true;
+                        Assert.Throws<IOException>(() => Directory.Move(child, Path.Combine(destination, "moved")));
+                    }
+                }))
+            {
+                Assert.That(checkedChild, Is.True);
+                Assert.That(source.ReadByte(), Is.EqualTo((int)'b'));
             }
         }
 
@@ -439,7 +502,7 @@ namespace GVFS.UnitTests.Service
             File.Copy(typeof(object).Assembly.Location, this.source, true);
             using (StagedPackage signed = this.CopySource(this.source))
             {
-                File.Copy(Environment.ProcessPath, this.source, true);
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "GVFS.UnitTests.exe"), this.source, true);
                 using (StagedPackage unsigned = this.CopySource(this.source))
                 {
                     using (X509Certificate2 certificate = AuthenticodeVerifier.Verify(unsigned.Path, signed.File.SafeFileHandle))

@@ -17,16 +17,25 @@ namespace GVFS.Service.Updates
         private const int MaximumFloorBytes = 64;
         private readonly string rootPath;
         private readonly SecurityIdentifier additionalTrustedOwner;
+        private readonly string installRoot;
 
         public SecurityFloorStore()
-            : this(SecurePackageStaging.MachineRootPath, null)
+            : this(SecurePackageStaging.MachineRootPath, null, SecurePackageStaging.GetCurrentInstallRoot())
         {
         }
 
-        internal SecurityFloorStore(string rootPath, SecurityIdentifier additionalTrustedOwner)
+        public SecurityFloorStore(string installRoot)
+            : this(SecurePackageStaging.MachineRootPath, null, installRoot)
         {
+        }
+
+        internal SecurityFloorStore(string rootPath, SecurityIdentifier additionalTrustedOwner, string installRoot)
+        {
+            ArgumentNullException.ThrowIfNull(rootPath);
+            ArgumentNullException.ThrowIfNull(installRoot);
             this.rootPath = rootPath;
             this.additionalTrustedOwner = additionalTrustedOwner;
+            this.installRoot = installRoot;
         }
 
         /// <summary>
@@ -50,6 +59,7 @@ namespace GVFS.Service.Updates
                 throw new ArgumentException("The security floor must be a four-part PE version.", nameof(compiledFloor));
             }
 
+            SecurePackageStaging.ValidateRootForInstall(this.rootPath, this.installRoot, this.additionalTrustedOwner);
             using (ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.rootPath, this.additionalTrustedOwner))
             using (FileStream gate = root.OpenFile(LockFileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             {

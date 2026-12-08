@@ -15,9 +15,14 @@ namespace GVFS.Service.Updates
         private readonly Func<StagedPackage, PackageIdentity> verifyIdentity;
 
         public InstallerVerifier()
+            : this(SecurePackageStaging.GetCurrentInstallRoot())
+        {
+        }
+
+        public InstallerVerifier(string installRoot)
             : this(
-                new SecurePackageStaging(),
-                new SecurityFloorStore(),
+                new SecurePackageStaging(installRoot),
+                new SecurityFloorStore(installRoot),
                 new PackageAuthorizationPolicy(),
                 VerifyIdentity)
         {
@@ -54,6 +59,11 @@ namespace GVFS.Service.Updates
             return this.Verify(() => this.staging.Open(id), expectedVersion);
         }
 
+        public Version InitializeSecurityFloor()
+        {
+            return this.floors.Ratchet(PackageAuthorizationPolicy.CompiledSecurityFloor);
+        }
+
         private AuthorizedPackage Verify(Func<StagedPackage> openPackage, Version expectedVersion)
         {
             if (!PackageAuthorizationPolicy.IsPackageVersion(expectedVersion))
@@ -61,7 +71,8 @@ namespace GVFS.Service.Updates
                 throw new ArgumentException("The expected version must be a four-part PE version.", nameof(expectedVersion));
             }
 
-            this.floors.Ratchet(PackageAuthorizationPolicy.CompiledSecurityFloor);
+            // Fail on unsafe state before the copy or online trust work.
+            this.InitializeSecurityFloor();
             StagedPackage package = openPackage();
             try
             {

@@ -1,3 +1,4 @@
+using GVFS.Common;
 using GVFS.Platform.Windows;
 using System;
 using System.IO;
@@ -8,18 +9,28 @@ namespace GVFS.Service.Updates
     public sealed class SecurePackageStaging
     {
         public const long MaximumPackageBytes = 512L * 1024 * 1024;
+        private const int CopyBufferBytes = 81920;
         private readonly string rootPath;
         private readonly SecurityIdentifier additionalTrustedOwner;
+        private readonly string installRoot;
 
         public SecurePackageStaging()
-            : this(MachineRootPath, null)
+            : this(MachineRootPath, null, GetCurrentInstallRoot())
         {
         }
 
-        internal SecurePackageStaging(string rootPath, SecurityIdentifier additionalTrustedOwner)
+        public SecurePackageStaging(string installRoot)
+            : this(MachineRootPath, null, installRoot)
         {
+        }
+
+        internal SecurePackageStaging(string rootPath, SecurityIdentifier additionalTrustedOwner, string installRoot)
+        {
+            ArgumentNullException.ThrowIfNull(rootPath);
+            ArgumentNullException.ThrowIfNull(installRoot);
             this.rootPath = rootPath;
             this.additionalTrustedOwner = additionalTrustedOwner;
+            this.installRoot = installRoot;
         }
 
         public static string MachineRootPath => Path.Combine(
@@ -41,7 +52,13 @@ namespace GVFS.Service.Updates
         /// </summary>
         public StagedPackage Copy(FileStream source, Guid id)
         {
+            return this.Copy(source, id, MaximumPackageBytes);
+        }
+
+        internal StagedPackage Copy(FileStream source, Guid id, long maximumBytes)
+        {
             ValidateId(id);
+            ValidateRootForInstall(this.rootPath, this.installRoot, this.additionalTrustedOwner);
             LocalPackageFile.ValidateReadHandle(source);
             ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.rootPath, this.additionalTrustedOwner);
             ProtectedDirectory directory = null;
@@ -53,7 +70,7 @@ namespace GVFS.Service.Updates
                 using (FileStream destination = directory.OpenFile(
                     StagedPackage.InstallerFileName, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    CopyBounded(source, destination, MaximumPackageBytes);
+                    CopyBounded(source, destination, maximumBytes);
                     destination.Flush(true);
                 }
 
@@ -86,6 +103,7 @@ namespace GVFS.Service.Updates
         public StagedPackage Open(Guid id)
         {
             ValidateId(id);
+            ValidateRootForInstall(this.rootPath, this.installRoot, this.additionalTrustedOwner);
             ProtectedDirectory root = ProtectedDirectory.OpenExisting(this.rootPath, this.additionalTrustedOwner);
             ProtectedDirectory directory = null;
             StagedPackage package = null;
@@ -157,9 +175,10 @@ namespace GVFS.Service.Updates
 
         internal static void CopyBounded(Stream source, Stream destination, long maximumBytes)
         {
-            byte[] buffer = new byte[81920];
+            byte[] buffer = new byte[CopyBufferBytes];
             long copied = 0;
             int read;
+            // Read one extra byte to detect overflow without trusting Length.
             while ((read = source.Read(buffer, 0, (int)Math.Min(buffer.Length, maximumBytes - copied + 1))) != 0)
             {
                 if (read > maximumBytes - copied)
@@ -169,6 +188,25 @@ namespace GVFS.Service.Updates
 
                 destination.Write(buffer, 0, read);
                 copied += read;
+            }
+        }
+
+        internal static string GetCurrentInstallRoot()
+        {
+            return InstallLayout.GetInstallRoot(ProcessHelper.GetCurrentProcessLocation());
+        }
+
+        internal static void ValidateRootForInstall(string root, string installRoot, SecurityIdentifier additionalTrustedOwner)
+        {
+            string canonicalRoot = ProtectedDirectory.GetCanonicalPath(root, additionalTrustedOwner);
+            string canonicalInstall = ProtectedDirectory.GetCanonicalPath(installRoot, additionalTrustedOwner);
+            if (string.Equals(canonicalRoot, canonicalInstall, StringComparison.OrdinalIgnoreCase) ||
+                canonicalRoot.StartsWith(canonicalInstall + "\\", StringComparison.OrdinalIgnoreCase) ||
+                canonicalInstall.StartsWith(canonicalRoot + "\\", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Broker state '{root}' overlaps install directory '{installRoot}'. " +
+                    "Run the installer directly as an administrator.");
             }
         }
 
@@ -279,6 +317,7 @@ namespace GVFS.Service.Updates
         {
             try
             {
+                // Verify the exact file's ACL and reparse status before deletion.
                 using (FileStream existing = directory.OpenFile(InstallerFileName, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                 }

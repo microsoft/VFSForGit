@@ -58,6 +58,15 @@ namespace GVFS.Platform.Windows
 
         public static FileStream OpenRead(string path)
         {
+            return OpenRead(path, ProtectedDirectory.IsProtectedAncestor, null);
+        }
+
+        internal static FileStream OpenRead(
+            string path,
+            Func<SafeFileHandle, bool, bool> isProtectedAncestor,
+            Action<string> afterDirectoryPin)
+        {
+            ArgumentNullException.ThrowIfNull(isProtectedAncestor);
             if (!IsLocalPathSyntax(path) || new DriveInfo(path.Substring(0, 3)).DriveType != DriveType.Fixed)
             {
                 throw new IOException("The package path must name a file on a fixed local drive.");
@@ -68,6 +77,7 @@ namespace GVFS.Platform.Windows
             {
                 string current = path.Substring(0, 3);
                 string[] components = path.Substring(3).Split('\\');
+                bool mutableAncestor = false;
                 for (int i = 0; i < components.Length; ++i)
                 {
                     SafeFileHandle parent = CreateFileW(
@@ -78,7 +88,8 @@ namespace GVFS.Platform.Windows
                         IntPtr.Zero);
                     parents.Add(parent);
                     RejectInvalidOrReparse(parent, current);
-                    if (!ProtectedDirectory.IsProtectedAncestor(parent, i == 0))
+                    mutableAncestor = mutableAncestor || !isProtectedAncestor(parent, i == 0);
+                    if (mutableAncestor)
                     {
                         SafeFileHandle pin = CreateFileW(
                             current,
@@ -90,6 +101,7 @@ namespace GVFS.Platform.Windows
                         RejectInvalidOrReparse(pin, current);
                     }
 
+                    afterDirectoryPin?.Invoke(current);
                     current = Path.Combine(current, components[i]);
                 }
 
@@ -162,13 +174,13 @@ namespace GVFS.Platform.Windows
             }
         }
 
-        private static string GetFinalPath(SafeFileHandle file)
+        internal static string GetFinalPath(SafeFileHandle file, uint volumeName = 0)
         {
             StringBuilder buffer = new StringBuilder(32768);
-            uint result = GetFinalPathNameByHandleW(file, buffer, (uint)buffer.Capacity, 0);
+            uint result = GetFinalPathNameByHandleW(file, buffer, (uint)buffer.Capacity, volumeName);
             if (result == 0 || result >= buffer.Capacity)
             {
-                throw new IOException("Could not resolve the package handle.", new Win32Exception(Marshal.GetLastPInvokeError()));
+                throw new IOException("Could not resolve the local file handle.", new Win32Exception(Marshal.GetLastPInvokeError()));
             }
 
             return buffer.ToString();

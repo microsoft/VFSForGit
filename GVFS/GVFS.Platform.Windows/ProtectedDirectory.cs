@@ -20,6 +20,11 @@ namespace GVFS.Platform.Windows
         private const uint GenericAll = 0x10000000;
         private const uint GenericWrite = 0x40000000;
         private const int ErrorInsufficientBuffer = 122;
+        private const int ErrorFileNotFound = 2;
+        private const int ErrorPathNotFound = 3;
+        private const int ErrorSharingViolation = 32;
+        private const int ErrorLockViolation = 33;
+        private const uint VolumeNameGuid = 1;
         private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         private static readonly SecurityIdentifier AdminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         private static readonly SecurityIdentifier TrustedInstallerSid = new SecurityIdentifier(
@@ -71,7 +76,7 @@ namespace GVFS.Platform.Windows
                 desiredAccess |= (uint)NativeMethods.FileAccess.GENERIC_WRITE;
             }
 
-            uint disposition = mode == FileMode.CreateNew ? 1U : mode == FileMode.Open ? 3U : 4U;
+            uint disposition = (uint)mode;
             SafeFileHandle handle = CreateFileW(
                 path, desiredAccess, (uint)share, IntPtr.Zero, disposition,
                 (uint)(NativeMethods.FileAttributes.FILE_FLAG_OPEN_REPARSE_POINT | NativeMethods.FileAttributes.FILE_FLAG_WRITE_THROUGH),
@@ -286,6 +291,50 @@ namespace GVFS.Platform.Windows
             return HasSafeAccess(ReadSecurity(handle, true), false, null, out _, volumeRoot);
         }
 
+        internal static string GetCanonicalPath(string path, SecurityIdentifier additionalTrustedOwner)
+        {
+            ArgumentNullException.ThrowIfNull(path);
+            string full = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
+            string volume = System.IO.Path.GetPathRoot(full);
+            if (!System.IO.Path.IsPathFullyQualified(path) ||
+                new DriveInfo(volume).DriveType != DriveType.Fixed ||
+                (full != volume && !LocalPackageFile.IsLocalPathSyntax(full)))
+            {
+                throw new IOException("The protected path must name a fixed local drive.");
+            }
+
+            using (ProtectedDirectory inspected = new ProtectedDirectory(full, additionalTrustedOwner))
+            {
+                inspected.PinAndCheck(volume, false);
+                string[] components = full.Substring(volume.Length).Split('\\', StringSplitOptions.RemoveEmptyEntries);
+                string current = volume;
+                int missing = components.Length;
+                SafeFileHandle lastExisting = inspected.directories[0];
+                for (int i = 0; i < components.Length; ++i)
+                {
+                    current = System.IO.Path.Combine(current, components[i]);
+                    try
+                    {
+                        inspected.PinAndCheck(current, false);
+                        lastExisting = inspected.directories[inspected.directories.Count - 1];
+                    }
+                    catch (DirectoryNotFoundException)
+                    {
+                        missing = i;
+                        break;
+                    }
+                }
+
+                string canonical = LocalPackageFile.GetFinalPath(lastExisting, VolumeNameGuid);
+                for (int i = missing; i < components.Length; ++i)
+                {
+                    canonical = System.IO.Path.Combine(canonical, components[i]);
+                }
+
+                return canonical.TrimEnd('\\');
+            }
+        }
+
         private void PinAndCheck(string path, bool privateDirectory)
         {
             // Only private directories need share reservations. A user can hold
@@ -304,7 +353,13 @@ namespace GVFS.Platform.Windows
                 IntPtr.Zero);
             this.directories.Add(handle);
             ThrowIfInvalid(handle, path, true);
-            if ((File.GetAttributes(handle) & FileAttributes.ReparsePoint) != 0)
+            FileAttributes attributes = File.GetAttributes(handle);
+            if ((attributes & FileAttributes.Directory) == 0)
+            {
+                throw new IOException($"Protected path '{path}' is not a directory.");
+            }
+
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
                 throw new IOException($"Protected directory '{path}' is a reparse point.");
             }
@@ -344,9 +399,9 @@ namespace GVFS.Platform.Windows
             }
 
             int error = Marshal.GetLastPInvokeError();
-            if (error == 2 || error == 3)
+            if (error == ErrorFileNotFound || error == ErrorPathNotFound)
             {
-                if (directory || error == 3)
+                if (directory || error == ErrorPathNotFound)
                 {
                     throw new DirectoryNotFoundException($"Protected directory '{path}' is missing.");
                 }
@@ -355,7 +410,7 @@ namespace GVFS.Platform.Windows
             }
 
             Win32Exception cause = new Win32Exception(error);
-            if (error == 32 || error == 33)
+            if (error == ErrorSharingViolation || error == ErrorLockViolation)
             {
                 throw new ProtectedStateBusyException(path, cause);
             }
