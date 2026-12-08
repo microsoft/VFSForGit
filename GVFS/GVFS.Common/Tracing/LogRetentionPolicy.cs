@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
+using System.Threading;
 
 namespace GVFS.Common.Tracing
 {
@@ -15,18 +17,18 @@ namespace GVFS.Common.Tracing
             this.maximumBytes = maximumBytes;
         }
 
-        public EventMetadata Clean(LogRetentionDirectory directory)
+        public EventMetadata Clean(LogRetentionDirectory directory, CancellationToken cancellation = default)
         {
-            List<LogRetentionFile> files = directory.ReadFiles(out int inaccessibleBefore);
-            long bytes = files.Sum(file => file.Length);
+            List<LogRetentionFile> files = directory.ReadFiles(out int inaccessibleBefore, cancellation);
+            BigInteger bytes = SumBytes(files);
             HashSet<string> protectedNames = GetProtectedNames(files);
             HashSet<string> currentMounts = new HashSet<string>(
                 files.Where(file => file.LogType == GVFSConstants.LogFileTypes.MountProcess && file.IsInUse)
                     .Select(file => file.Invocation),
                 StringComparer.Ordinal);
 
-            long remainingBytes = bytes;
-            long deletedBytes = 0;
+            BigInteger remainingBytes = bytes;
+            BigInteger deletedBytes = 0;
             int deletedFiles = 0;
             int failures = 0;
             int lastError = 0;
@@ -42,6 +44,11 @@ namespace GVFS.Common.Tracing
 
             foreach (LogRetentionFile file in eligible)
             {
+                if (cancellation.IsCancellationRequested)
+                {
+                    return this.CanceledSummary(files.Count + inaccessibleBefore, bytes, deletedFiles, deletedBytes);
+                }
+
                 if (remainingBytes <= this.maximumBytes)
                 {
                     break;
@@ -65,30 +72,70 @@ namespace GVFS.Common.Tracing
             }
 
             // Writers and other processes can change the directory during cleanup.
-            List<LogRetentionFile> retained = directory.ReadFiles(out int inaccessibleAfter);
+            List<LogRetentionFile> retained;
+            int inaccessibleAfter;
+            try
+            {
+                cancellation.ThrowIfCancellationRequested();
+                retained = directory.ReadFiles(out inaccessibleAfter, cancellation);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                return this.CanceledSummary(files.Count + inaccessibleBefore, bytes, deletedFiles, deletedBytes);
+            }
+
             HashSet<string> retainedProtected = GetProtectedNames(retained);
-            long retainedBytes = retained.Sum(file => file.Length);
+            BigInteger retainedBytes = SumBytes(retained);
             return new EventMetadata
             {
                 { "MaximumBytes", this.maximumBytes },
                 { "PreCleanupFileCount", files.Count + inaccessibleBefore },
-                { "PreCleanupBytes", bytes },
-                { "PreCleanupSizeSummaryComplete", inaccessibleBefore == 0 },
+                { "PreCleanupBytes", ReportBytes(bytes) },
+                { "PreCleanupSizeSummaryComplete", inaccessibleBefore == 0 && bytes <= long.MaxValue },
                 { "LargestFileBytes", files.Count == 0 ? 0 : files.Max(file => file.Length) },
                 { "DeletedFileCount", deletedFiles },
-                { "DeletedBytes", deletedBytes },
+                { "DeletedBytes", ReportBytes(deletedBytes) },
                 { "RetainedFileCount", retained.Count + inaccessibleAfter },
-                { "RetainedBytes", retainedBytes },
-                { "ProtectedBytes", retained.Where(file => retainedProtected.Contains(file.Name)).Sum(file => file.Length) },
-                { "ActiveOrLockedBytes", retained.Where(file => file.IsInUse).Sum(file => file.Length) },
-                { "UnsafeBytes", retained.Where(file => file.IsUnsafe).Sum(file => file.Length) },
+                { "RetainedBytes", ReportBytes(retainedBytes) },
+                { "ProtectedBytes", ReportBytes(SumBytes(retained.Where(file => retainedProtected.Contains(file.Name)))) },
+                { "ActiveOrLockedBytes", ReportBytes(SumBytes(retained.Where(file => file.IsInUse))) },
+                { "UnsafeBytes", ReportBytes(SumBytes(retained.Where(file => file.IsUnsafe))) },
                 { "IncompleteSegmentCount", retained.Count(file => !file.IsCompleteSegment) },
                 { "InaccessibleFileCount", inaccessibleAfter + retained.Count(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)) },
-                { "InaccessibleBytes", retained.Where(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)).Sum(file => file.Length) },
-                { "RetainedSizeSummaryComplete", inaccessibleAfter == 0 },
+                { "InaccessibleBytes", ReportBytes(SumBytes(retained.Where(file => file.IsInaccessible || deniedDeletes.Contains(file.Name)))) },
+                { "RetainedSizeSummaryComplete", inaccessibleAfter == 0 && retainedBytes <= long.MaxValue },
+                { "ByteCountOverflow", bytes > long.MaxValue || retainedBytes > long.MaxValue || deletedBytes > long.MaxValue },
                 { "DeletionFailureCount", failures },
                 { "LastDeletionErrorCode", lastError },
-                { "ExcessBytes", Math.Max(0, retainedBytes - this.maximumBytes) },
+                { "ExcessBytes", ReportBytes(BigInteger.Max(0, retainedBytes - this.maximumBytes)) },
+            };
+        }
+
+        private static BigInteger SumBytes(IEnumerable<LogRetentionFile> files)
+        {
+            BigInteger total = 0;
+            foreach (LogRetentionFile file in files)
+            {
+                total += file.Length;
+            }
+
+            return total;
+        }
+
+        private static long ReportBytes(BigInteger bytes) => (long)BigInteger.Min(bytes, long.MaxValue);
+
+        private EventMetadata CanceledSummary(int beforeCount, BigInteger beforeBytes, int deletedFiles, BigInteger deletedBytes)
+        {
+            return new EventMetadata
+            {
+                { "MaximumBytes", this.maximumBytes },
+                { "Canceled", true },
+                { "PreCleanupFileCount", beforeCount },
+                { "PreCleanupBytes", ReportBytes(beforeBytes) },
+                { "DeletedFileCount", deletedFiles },
+                { "DeletedBytes", ReportBytes(deletedBytes) },
+                { "ByteCountOverflow", beforeBytes > long.MaxValue || deletedBytes > long.MaxValue },
+                { "RetainedSizeSummaryComplete", false },
             };
         }
 
@@ -97,8 +144,8 @@ namespace GVFS.Common.Tracing
             return new HashSet<string>(
                 files.Where(file => file.IsCompleteSegment && !file.IsReparsePoint && !file.IsDirectory).GroupBy(file => file.LogType)
                     .Select(group => group.GroupBy(file => file.Invocation)
-                        .OrderByDescending(invocation => invocation.First().StartTime)
-                        .ThenByDescending(invocation => invocation.Max(file => file.CreationTimeUtc))
+                        .OrderByDescending(invocation => invocation.Max(file => file.CreationTimeUtc))
+                        .ThenByDescending(invocation => invocation.First().StartTime)
                         .ThenByDescending(invocation => invocation.Key, StringComparer.Ordinal)
                         .First()
                         .OrderByDescending(file => file.Part).First().Name),

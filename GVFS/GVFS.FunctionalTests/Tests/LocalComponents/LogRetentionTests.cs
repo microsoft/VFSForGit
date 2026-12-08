@@ -6,11 +6,13 @@ using GVFS.Platform.Windows;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.Git;
+using Microsoft.Win32.SafeHandles;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -44,6 +46,10 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 string config = Path.Combine(repo.WorkingDirectory, ".git", "config");
                 foreach (string value in values)
                 {
+                    File.WriteAllText(config, "[gvfs]\nlog-max-bytes = 17\n");
+                    provider.Refresh();
+                    provider.GetLogRetentionOptions().CurrentValue.MaximumBytes.ShouldEqual(17L);
+                    previous = 17;
                     File.WriteAllText(config, "[gvfs]\nlog-max-bytes = \"" + value + "\"\n");
                     Tools.ProcessResult expected = Tools.GitProcess.InvokeProcess(
                         repo.WorkingDirectory, "config --type=int --get gvfs.log-max-bytes");
@@ -237,6 +243,38 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             }
         }
 
+        [TestCase]
+        public void PinnedLogDirectoryCannotBeRenamedDuringCleanup()
+        {
+            using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
+            string logs = Path.Combine(environment.RootDirectory, "logs");
+            Directory.CreateDirectory(logs);
+            using WindowsLogRetentionDirectory directory = new WindowsLogRetentionDirectory(logs);
+            Assert.Throws<IOException>(() => Directory.Move(logs, Path.Combine(environment.RootDirectory, "renamed")));
+        }
+
+        [TestCase]
+        public void InvalidNativeTimestampRemainsIntactAndMarksTheSummaryIncomplete()
+        {
+            using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
+            string path = Path.Combine(environment.RootDirectory, "gvfs_clone_20000101_000000.log");
+            File.WriteAllText(path, "old");
+            File.WriteAllText(Path.Combine(environment.RootDirectory, "gvfs_clone_20000102_000000.log"), "new");
+            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read))
+            {
+                long outOfRangeTime = DateTime.MaxValue.Ticks;
+                SetFileTime(stream.SafeFileHandle, IntPtr.Zero, IntPtr.Zero, ref outOfRangeTime)
+                    .ShouldEqual(true, "SetFileTime failed: " + Marshal.GetLastWin32Error());
+            }
+
+            using WindowsLogRetentionDirectory directory = new WindowsLogRetentionDirectory(environment.RootDirectory);
+            EventMetadata summary = new LogRetentionPolicy(1).Clean(directory);
+            Convert.ToInt32(summary["InaccessibleFileCount"]).ShouldEqual(1);
+            ((bool)summary["RetainedSizeSummaryComplete"]).ShouldEqual(false);
+            Assert.That(directory.FirstFailure, Is.TypeOf<InvalidDataException>());
+            File.Exists(path).ShouldEqual(true);
+        }
+
         [TestCase(0)]
         [TestCase(-1)]
         public void NonpositiveQuotaHasNoMaintenanceSideEffects(long maximumBytes)
@@ -261,5 +299,9 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             public override string LocalObjectsRoot { get; protected set; }
             public override string GitPackRoot { get; protected set; }
         }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetFileTime(SafeFileHandle file, IntPtr creationTime, IntPtr accessTime, ref long writeTime);
     }
 }

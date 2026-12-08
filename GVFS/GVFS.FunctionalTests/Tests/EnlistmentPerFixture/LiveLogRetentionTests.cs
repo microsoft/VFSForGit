@@ -49,6 +49,21 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
+        public void PositiveQuotaStartsAtMountAndUnmountedCommandsLeaveHistoryIntact()
+        {
+            this.Enlistment.UnmountGVFS();
+            this.SetQuota("1");
+            string oldLog = Path.Combine(this.Enlistment.GVFSLogsRoot, "gvfs_clone_20000101_000000.log");
+            this.CreateOldLog(oldLog);
+            this.Enlistment.Health(statusOnly: true);
+            File.Exists(oldLog).ShouldEqual(true);
+            this.Enlistment.MountGVFS();
+            WaitFor(() => !File.Exists(oldLog), "The positive startup quota did not clean eligible history.");
+            Directory.GetFiles(this.Enlistment.GVFSLogsRoot).All(path => path.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+                .ShouldEqual(true, "Cleanup created a coordination file.");
+        }
+
+        [TestCase]
         public void QuotaChangesReevaluateCleanupWithoutChangingTheMountId()
         {
             this.Enlistment.UnmountGVFS();
@@ -114,7 +129,9 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         private void CreateOldLog(string path)
         {
             File.WriteAllText(path, "old log");
-            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-31));
+            DateTime oldTime = DateTime.UtcNow.AddDays(-31);
+            File.SetCreationTimeUtc(path, oldTime);
+            File.SetLastWriteTimeUtc(path, oldTime);
         }
     }
 }

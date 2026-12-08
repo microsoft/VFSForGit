@@ -8,23 +8,26 @@ namespace GVFS.Common.Tracing
     public sealed class LogRetentionMaintenance : IDisposable
     {
         private readonly ManualResetEvent stop = new ManualResetEvent(false);
+        private readonly AutoResetEvent changed = new AutoResetEvent(false);
+        private readonly object gate = new object();
         private readonly Func<LogRetentionDirectory> openDirectory;
-        private readonly LogRetentionPolicy policy;
         private readonly TimeSpan interval;
         private readonly Thread thread;
         private readonly ITracer tracer;
-        private int disposed;
+        private long maximumBytes;
+        private CancellationTokenSource passCancellation;
+        private bool disposed;
 
         private LogRetentionMaintenance(Func<LogRetentionDirectory> openDirectory, long maximumBytes, TimeSpan interval, ITracer tracer)
         {
             this.openDirectory = openDirectory;
-            this.policy = new LogRetentionPolicy(maximumBytes);
+            this.maximumBytes = maximumBytes;
             this.interval = interval;
             this.tracer = tracer;
             this.thread = new Thread(this.Run) { IsBackground = true, Name = nameof(LogRetentionMaintenance) };
         }
 
-        public static IDisposable Start(
+        public static LogRetentionMaintenance Start(
             string directory,
             ITracer tracer,
             long maximumBytes,
@@ -50,63 +53,143 @@ namespace GVFS.Common.Tracing
                 tracer);
             try
             {
-                worker.Clean();
                 worker.thread.Start();
                 return worker;
             }
             catch
             {
                 worker.stop.Dispose();
+                worker.changed.Dispose();
                 throw;
+            }
+        }
+
+        public void UpdateQuota(long maximumBytes)
+        {
+            lock (this.gate)
+            {
+                ObjectDisposedException.ThrowIf(this.disposed, this);
+                this.maximumBytes = Math.Max(0, maximumBytes);
+                this.passCancellation?.Cancel();
+                this.changed.Set();
             }
         }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref this.disposed, 1) != 0)
+            lock (this.gate)
             {
-                return;
+                if (this.disposed)
+                {
+                    return;
+                }
+
+                this.disposed = true;
+                this.passCancellation?.Cancel();
+                this.stop.Set();
             }
 
-            this.stop.Set();
             this.thread.Join();
             this.stop.Dispose();
+            this.changed.Dispose();
+        }
+
+        internal static void ReportUnexpectedFailure(ITracer tracer, Exception error)
+        {
+            tracer.RelatedEvent(
+                11412,
+                EventLevel.Error,
+                "LogRetentionWorkerFailure",
+                new EventMetadata { { "Exception", error.ToString() } },
+                Keywords.None);
         }
 
         private void Run()
         {
             try
             {
-                while (!this.stop.WaitOne(this.interval))
+                WaitHandle[] signals = { this.stop, this.changed };
+                while (!this.stop.WaitOne(0))
                 {
-                    this.Clean();
+                    long quota;
+                    CancellationTokenSource pass = null;
+                    lock (this.gate)
+                    {
+                        if (this.disposed)
+                        {
+                            return;
+                        }
+
+                        quota = this.maximumBytes;
+                        if (quota > 0)
+                        {
+                            this.passCancellation = pass = new CancellationTokenSource();
+                        }
+                    }
+
+                    if (pass != null)
+                    {
+                        try
+                        {
+                            this.Clean(quota, pass.Token);
+                        }
+                        catch (OperationCanceledException) when (pass.IsCancellationRequested)
+                        {
+                        }
+                        finally
+                        {
+                            lock (this.gate)
+                            {
+                                this.passCancellation = null;
+                                pass.Dispose();
+                            }
+                        }
+                    }
+
+                    WaitHandle.WaitAny(signals, quota > 0 ? this.interval : Timeout.InfiniteTimeSpan);
                 }
             }
             catch (Exception e)
             {
-                this.tracer.RelatedError(11412, new EventMetadata { { "Exception", e.ToString() } }, "Log retention worker failed.");
-                Environment.Exit(1);
+                try
+                {
+                    ReportUnexpectedFailure(this.tracer, e);
+                }
+                finally
+                {
+                    Environment.Exit(1);
+                }
             }
         }
 
-        private void Clean()
+        private void Clean(long maximumBytes, CancellationToken cancellation)
         {
+            cancellation.ThrowIfCancellationRequested();
             try
             {
                 using (LogRetentionDirectory directory = this.openDirectory())
                 {
-                    EventMetadata summary = this.policy.Clean(directory);
+                    EventMetadata summary = new LogRetentionPolicy(maximumBytes).Clean(directory, cancellation);
+                    if (directory.FirstFailure != null)
+                    {
+                        this.ReportFailure(directory.FirstFailure);
+                    }
+
                     this.tracer.RelatedEvent(11413, EventLevel.Informational, "LogRetentionSummary", summary, Keywords.Telemetry);
                 }
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is Win32Exception)
             {
-                // One warning per pass; paths and exception text stay out of aggregate telemetry.
-                this.tracer.RelatedWarning(
-                    11414,
-                    new EventMetadata { { "Exception", e.ToString() } },
-                    "Log retention could not inspect the log directory. The next pass will retry.");
+                this.ReportFailure(e);
             }
+        }
+
+        private void ReportFailure(Exception error)
+        {
+            this.tracer.RelatedWarning(
+                11414,
+                new EventMetadata { { "Exception", error.ToString() } },
+                "Log retention could not inspect all log files. The next pass will retry.");
         }
     }
 }

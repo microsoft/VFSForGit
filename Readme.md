@@ -92,6 +92,7 @@ The value accepts [Git integers](https://git-scm.com/docs/git-config#Documentati
 Each suffix uses powers of 1024. For example, `1g` is 1,073,741,824 bytes.
 Invalid values include Boolean values and values outside the signed 64-bit integer range.
 This quota covers managed log files, not repository files or the entire enlistment.
+It counts logical file lengths, not allocated disk blocks.
 
 Repository commands use effective Git configuration, so a local value overrides a global default.
 A global value supplies a separate budget for each enlistment, not one shared machine budget.
@@ -108,8 +109,10 @@ Cleanup creates no separate coordination file.
 
 Cleanup inspects only recognized GVFS text logs in that enlistment's log directory.
 It does not recurse or follow directory junctions or file reparse points.
+If the log directory or an ancestor is a reparse point, cleanup skips the directory and records a local warning.
 It excludes Git reflogs, ETL files, diagnostic archives, and unrelated files.
-Cleanup runs at activation, after accepted quota changes, and hourly.
+The maintenance worker runs cleanup at activation, after accepted quota changes, and hourly.
+Mount startup and configuration notifications do not perform directory scans.
 Logs from other enlistment commands still count toward the quota.
 While the enlistment is unmounted, no cleanup runs.
 Its next mount applies the configured quota.
@@ -129,10 +132,13 @@ Retention retries eligible failures on a later pass.
 This best-effort budget is not an absolute disk quota.
 Retention alone cannot limit a file that an active writer never closes.
 
-Enabled retention emits one aggregate summary for each cleanup pass.
+Enabled retention emits one aggregate summary for each completed cleanup pass.
+An interrupted pass can report deleted bytes without a retained-byte estimate.
 These summaries include file counts, byte counts, the largest file, deleted bytes, protected bytes, and budget excess.
 They contain no file contents, paths, or usernames.
 If file metadata is inaccessible, the summary marks the byte totals as incomplete.
+Byte totals larger than a signed 64-bit integer remain exact for cleanup decisions.
+Their reported values stop at the signed 64-bit maximum, with an explicit overflow indicator.
 
 To disable retention for a repository, run:
 
@@ -140,8 +146,11 @@ To disable retention for a repository, run:
 git config --local gvfs.log-max-bytes 0
 ```
 
-Mounts with a non-positive quota do not scan or delete logs, schedule cleanup, or emit cleanup summaries.
-After a mount accepts a non-positive value, cleanup stops its worker after any current pass completes.
+Mounts that start with a non-positive quota do not scan or delete logs, schedule cleanup, or emit cleanup summaries.
+After a mount accepts a non-positive value, cleanup cancels between file operations and pauses its worker.
+An in-flight file operation can finish.
+The interrupted pass can emit a final canceled summary.
+Permanent unmount joins the worker before it releases the enlistment mount lock.
 The shared configuration provider continues its normal refresh work.
 Disabled retention does not restore deleted files.
 

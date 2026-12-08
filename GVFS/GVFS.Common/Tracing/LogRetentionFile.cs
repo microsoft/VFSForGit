@@ -24,8 +24,8 @@ namespace GVFS.Common.Tracing
         public bool IsDirectory { get; set; }
         public bool IsInaccessible { get; set; }
         public bool IsCompleteSegment { get; set; } = true;
-        public ulong FileId { get; set; }
-        public uint VolumeId { get; set; }
+        public Guid FileId { get; set; }
+        public ulong VolumeId { get; set; }
 
         public static bool TryParse(string name, out LogRetentionFile file)
         {

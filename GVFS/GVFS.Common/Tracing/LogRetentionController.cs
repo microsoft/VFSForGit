@@ -13,7 +13,7 @@ namespace GVFS.Common.Tracing
         private readonly TimeSpan? interval;
 
         private IDisposable subscription;
-        private IDisposable maintenance;
+        private LogRetentionMaintenance maintenance;
         private bool disposed;
         private long maximumBytes;
 
@@ -92,10 +92,11 @@ namespace GVFS.Common.Tracing
                     return;
                 }
 
-                this.maintenance?.Dispose();
-                this.maintenance = null;
-                this.maximumBytes = 0;
-                if (requestedBytes > 0)
+                if (this.maintenance != null)
+                {
+                    this.maintenance.UpdateQuota(requestedBytes);
+                }
+                else if (requestedBytes > 0)
                 {
                     this.maintenance = LogRetentionMaintenance.Start(
                         this.directory,
@@ -103,8 +104,9 @@ namespace GVFS.Common.Tracing
                         requestedBytes,
                         this.openDirectory,
                         this.interval);
-                    this.maximumBytes = requestedBytes;
                 }
+
+                this.maximumBytes = requestedBytes;
             }
         }
     }

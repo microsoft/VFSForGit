@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 
 namespace GVFS.Platform.Windows
 {
@@ -17,8 +19,11 @@ namespace GVFS.Platform.Windows
         private const uint BackupSemantics = 0x2000000;
         private const int SharingViolation = 32;
         private const int LockViolation = 33;
+        private const int InvalidData = 13;
+        private static readonly long MaximumFileTime = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc).ToFileTimeUtc();
 
         private readonly string path;
+        private readonly string finalDirectoryPath;
         private readonly List<SafeFileHandle> directoryHandles = new List<SafeFileHandle>();
         private bool disposed;
 
@@ -30,11 +35,23 @@ namespace GVFS.Platform.Windows
                 // Pin each ancestor against rename/replacement before inspecting its child.
                 string current = Path.GetPathRoot(this.path);
                 this.PinDirectory(current);
+                string finalParent = GetFinalPath(this.directoryHandles[this.directoryHandles.Count - 1]).TrimEnd('\\');
                 foreach (string component in this.path.Substring(current.Length).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
                 {
                     current = Path.Combine(current, component);
                     this.PinDirectory(current);
+                    string finalChild = GetFinalPath(this.directoryHandles[this.directoryHandles.Count - 1]).TrimEnd('\\');
+                    int separator = finalChild.LastIndexOf('\\');
+                    if (separator < 0 || !string.Equals(
+                        finalChild.Substring(0, separator), finalParent, StringComparison.Ordinal))
+                    {
+                        throw new IOException("A log directory ancestor changed during inspection.");
+                    }
+
+                    finalParent = finalChild;
                 }
+
+                this.finalDirectoryPath = finalParent;
             }
             catch
             {
@@ -43,13 +60,15 @@ namespace GVFS.Platform.Windows
             }
         }
 
-        public override List<LogRetentionFile> ReadFiles(out int inaccessibleFiles)
+        public override List<LogRetentionFile> ReadFiles(out int inaccessibleFiles, CancellationToken cancellation = default)
         {
             ObjectDisposedException.ThrowIf(this.disposed, this);
+            cancellation.ThrowIfCancellationRequested();
             inaccessibleFiles = 0;
             List<LogRetentionFile> files = new List<LogRetentionFile>();
             foreach (string name in Directory.EnumerateFiles(this.path, "*", SearchOption.TopDirectoryOnly))
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (!LogRetentionFile.TryParse(Path.GetFileName(name), out LogRetentionFile file))
                 {
                     continue;
@@ -60,7 +79,7 @@ namespace GVFS.Platform.Windows
                     int error = Marshal.GetLastWin32Error();
                     if (!handle.IsInvalid)
                     {
-                        if (TryReadInformation(handle, file, readReadiness: true))
+                        if (this.TryReadInformation(handle, file, readReadiness: true))
                         {
                             if (!file.IsDirectory)
                             {
@@ -76,11 +95,15 @@ namespace GVFS.Platform.Windows
                     }
 
                     file.IsInUse = error == SharingViolation || error == LockViolation;
+                    if (!file.IsInUse && error != 2 && error != 3)
+                    {
+                        this.FirstFailure ??= new Win32Exception(error, "Cannot open a managed log file exclusively.");
+                    }
                 }
 
                 using (SafeFileHandle handle = Open(name, ReadFile, FileShare.ReadWrite | FileShare.Delete))
                 {
-                    if (!handle.IsInvalid && TryReadInformation(handle, file, readReadiness: true))
+                    if (!handle.IsInvalid && this.TryReadInformation(handle, file, readReadiness: true))
                     {
                         // A non-sharing failure still makes this file ineligible for deletion.
                         file.IsUnsafe |= !file.IsInUse;
@@ -96,6 +119,10 @@ namespace GVFS.Platform.Windows
                         if (error != 2 && error != 3)
                         {
                             inaccessibleFiles++;
+                            if (error != SharingViolation && error != LockViolation)
+                            {
+                                this.FirstFailure ??= new Win32Exception(error, "Cannot read managed log metadata.");
+                            }
                         }
                     }
                 }
@@ -122,7 +149,7 @@ namespace GVFS.Platform.Windows
                     return false;
                 }
 
-                if (!TryReadInformation(handle, current))
+                if (!this.TryReadInformation(handle, current))
                 {
                     errorCode = Marshal.GetLastWin32Error();
                     return false;
@@ -168,10 +195,27 @@ namespace GVFS.Platform.Windows
             return CreateFile(path, access, share, IntPtr.Zero, FileMode.Open, OpenReparsePoint | (directory ? BackupSemantics : 0), IntPtr.Zero);
         }
 
-        private static bool TryReadInformation(SafeFileHandle handle, LogRetentionFile file, bool readReadiness = false)
+        private bool TryReadInformation(SafeFileHandle handle, LogRetentionFile file, bool readReadiness = false)
         {
             if (!GetFileInformationByHandle(handle, out FileInformation info))
             {
+                this.FirstFailure ??= new Win32Exception(Marshal.GetLastWin32Error(), "Cannot inspect a managed log file.");
+                return false;
+            }
+
+            if (info.LastWriteTime < 0 || info.LastWriteTime > MaximumFileTime ||
+                info.CreationTime < 0 || info.CreationTime > MaximumFileTime ||
+                (info.SizeHigh & 0x80000000) != 0)
+            {
+                this.FirstFailure ??= new InvalidDataException(
+                    $"Log '{file.Name}' has invalid native metadata: LastWriteTime={info.LastWriteTime}, CreationTime={info.CreationTime}, SizeHigh={info.SizeHigh}.");
+                Marshal.SetLastPInvokeError(InvalidData);
+                return false;
+            }
+
+            if (!GetFileInformationByHandleEx(handle, 18 /* FileIdInfo */, out FileIdInformation identity, Marshal.SizeOf<FileIdInformation>()))
+            {
+                this.FirstFailure ??= new Win32Exception(Marshal.GetLastWin32Error(), "Cannot read a managed log file identity.");
                 return false;
             }
 
@@ -181,8 +225,30 @@ namespace GVFS.Platform.Windows
             file.Length = ((long)info.SizeHigh << 32) | info.SizeLow;
             file.LastWriteTimeUtc = DateTime.FromFileTimeUtc(info.LastWriteTime);
             file.CreationTimeUtc = DateTime.FromFileTimeUtc(info.CreationTime);
-            file.FileId = ((ulong)info.IndexHigh << 32) | info.IndexLow;
-            file.VolumeId = info.Volume;
+            file.FileId = identity.Id;
+            file.VolumeId = identity.Volume;
+            if (!file.IsDirectory && !file.IsReparsePoint)
+            {
+                try
+                {
+                    string finalPath = GetFinalPath(handle);
+                    int separator = finalPath.LastIndexOf('\\');
+                    if (separator < 0 || !string.Equals(
+                        finalPath.Substring(0, separator), this.finalDirectoryPath, StringComparison.Ordinal))
+                    {
+                        this.FirstFailure ??= new IOException("A managed log file resolved outside the approved log directory.");
+                        Marshal.SetLastPInvokeError(InvalidData);
+                        return false;
+                    }
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is Win32Exception)
+                {
+                    this.FirstFailure ??= e;
+                    Marshal.SetLastPInvokeError(e is Win32Exception native ? native.NativeErrorCode : InvalidData);
+                    return false;
+                }
+            }
+
             if (readReadiness && file.Part > 0 && !file.IsDirectory && !file.IsReparsePoint)
             {
                 try
@@ -192,6 +258,7 @@ namespace GVFS.Platform.Windows
                 }
                 catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
                 {
+                    this.FirstFailure ??= new IOException($"Cannot inspect segment '{file.Name}'.", e);
                     file.IsCompleteSegment = false;
                     file.IsUnsafe = true;
                     file.IsInaccessible = true;
@@ -203,7 +270,7 @@ namespace GVFS.Platform.Windows
 
         private void PinDirectory(string path)
         {
-            SafeFileHandle handle = Open(path, ReadAttributes, FileShare.Read, directory: true);
+            SafeFileHandle handle = Open(path, ReadFile, FileShare.ReadWrite, directory: true);
             if (handle.IsInvalid)
             {
                 int error = Marshal.GetLastWin32Error();
@@ -223,6 +290,32 @@ namespace GVFS.Platform.Windows
             }
         }
 
+        private static string GetFinalPath(SafeFileHandle handle)
+        {
+            StringBuilder buffer = new StringBuilder(512);
+            uint length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 2 /* VOLUME_NAME_NT */);
+            if (length >= buffer.Capacity && length <= 32768)
+            {
+                buffer = new StringBuilder((int)length + 1);
+                length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 2);
+            }
+
+            if (length == 0)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot resolve a managed log handle.");
+            }
+
+            if (length >= buffer.Capacity)
+            {
+                throw new IOException("The resolved log path exceeds the supported path length.");
+            }
+
+            return buffer.ToString();
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle CreateFile(
             string name,
@@ -236,6 +329,10 @@ namespace GVFS.Platform.Windows
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out FileInformation information);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int informationClass, out FileIdInformation information, int size);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -254,6 +351,13 @@ namespace GVFS.Platform.Windows
             public uint Links;
             public uint IndexHigh;
             public uint IndexLow;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileIdInformation
+        {
+            public ulong Volume;
+            public Guid Id;
         }
     }
 }
