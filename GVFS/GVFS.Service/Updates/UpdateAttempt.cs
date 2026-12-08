@@ -17,7 +17,13 @@ namespace GVFS.Service.Updates
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed class UpdateAttempt
     {
-        public int SchemaVersion { get; set; } = 1;
+        internal const int MaximumDiagnosticCharacters = 4096;
+        internal const int CurrentSchemaVersion = 1;
+
+        [JsonRequired]
+        public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+        [JsonRequired]
+        public bool WasStaged { get; set; }
         public Guid AttemptId { get; set; }
         public Guid PackageId { get; set; }
         public long Revision { get; set; }
@@ -37,9 +43,12 @@ namespace GVFS.Service.Updates
 
     public sealed class UpdateConflictException : InvalidOperationException
     {
-        public UpdateConflictException(string message)
-            : base(message)
+        public UpdateConflictException(string message, UpdateAttempt activeAttempt = null, Exception cause = null)
+            : base(message, cause)
         {
+            this.ActiveAttempt = activeAttempt;
         }
+
+        public UpdateAttempt ActiveAttempt { get; }
     }
 }

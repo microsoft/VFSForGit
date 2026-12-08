@@ -10,6 +10,7 @@ namespace GVFS.Service.Updates
     {
         internal const string ActiveFileName = "active-update.json";
         internal const string GateFileName = "update-record.lock";
+        internal const string LastFailureFileName = "last-stage-failure.json";
         private const int MaximumRecordBytes = 32768;
         private readonly string rootPath;
         private readonly string installRoot;
@@ -47,11 +48,24 @@ namespace GVFS.Service.Updates
             DateTimeOffset? helperStartTimeUtc = null,
             int? installerExitCode = null)
         {
+            if (nextState == UpdateAttemptState.Staged || nextState == UpdateAttemptState.Staging)
+            {
+                throw new UpdateConflictException("Only verified broker staging can publish a Staged attempt.");
+            }
+
             using (Session session = this.Acquire())
             {
                 return session.Transition(
                     attemptId, expectedRevision, nextState, DateTimeOffset.UtcNow,
                     resultMessage, helperProcessId, helperStartTimeUtc, installerExitCode);
+            }
+        }
+
+        public UpdateAttempt ReadCurrent()
+        {
+            using (Session session = this.Acquire())
+            {
+                return session.ReadActive() ?? session.ReadLastFailure();
             }
         }
 
@@ -106,15 +120,19 @@ namespace GVFS.Service.Updates
 
         private void Validate(UpdateAttempt record)
         {
-            if (record == null || record.SchemaVersion != 1 || record.AttemptId == Guid.Empty ||
+            if (record == null || record.SchemaVersion != UpdateAttempt.CurrentSchemaVersion || record.AttemptId == Guid.Empty ||
                 record.PackageId == Guid.Empty || record.Revision < 1 || !Enum.IsDefined(record.State) ||
                 record.CreatedUtc == default || record.CreatedUtc.Offset != TimeSpan.Zero ||
                 record.UpdatedUtc < record.CreatedUtc || record.UpdatedUtc.Offset != TimeSpan.Zero ||
                 (IsTerminal(record.State) != record.CompletedUtc.HasValue) ||
+                (record.State != UpdateAttemptState.Staging && record.State != UpdateAttemptState.Failed && !record.WasStaged) ||
+                (record.State == UpdateAttemptState.Staging && record.WasStaged) ||
+                (record.CompletedUtc.HasValue && (record.CompletedUtc.Value.Offset != TimeSpan.Zero || record.CompletedUtc.Value < record.CreatedUtc)) ||
+                (record.HelperStartTimeUtc.HasValue && (record.HelperStartTimeUtc.Value.Offset != TimeSpan.Zero || record.HelperStartTimeUtc.Value == default)) ||
                 (record.CleanupComplete && !IsTerminal(record.State)) ||
                 (record.HelperProcessId.HasValue != record.HelperStartTimeUtc.HasValue) ||
                 record.HelperProcessId <= 0 ||
-                record.ResultMessage?.Length > 4096 ||
+                record.ResultMessage?.Length > UpdateAttempt.MaximumDiagnosticCharacters ||
                 !string.Equals(record.StagedInstallerPath, this.staging.GetInstallerPath(record.PackageId), StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(record.InstallerLogPath, this.GetLogPath(record.AttemptId), StringComparison.OrdinalIgnoreCase))
             {
@@ -153,6 +171,17 @@ namespace GVFS.Service.Updates
                 return this.ReadFile(ActiveFileName, true);
             }
 
+            internal UpdateAttempt ReadLastFailure()
+            {
+                UpdateAttempt record = this.ReadFile(LastFailureFileName, true);
+                if (record != null && (record.WasStaged || record.State != UpdateAttemptState.Failed || !record.CleanupComplete))
+                {
+                    throw new InvalidDataException("The bounded staging-failure record is not a completed staging failure.");
+                }
+
+                return record;
+            }
+
             internal UpdateAttempt Read(Guid id)
             {
                 ValidateId(id);
@@ -162,7 +191,16 @@ namespace GVFS.Service.Updates
                     return active;
                 }
 
-                UpdateAttempt archived = this.ReadFile(GetArchiveName(id), false);
+                UpdateAttempt archived = this.ReadFile(GetArchiveName(id), true);
+                if (archived == null)
+                {
+                    archived = this.ReadLastFailure();
+                    if (archived?.AttemptId != id)
+                    {
+                        throw new FileNotFoundException($"Update attempt {id:N} was not found.");
+                    }
+                }
+
                 if (archived.AttemptId != id || !archived.CleanupComplete)
                 {
                     throw new InvalidDataException("The archived update record does not match the requested attempt.");
@@ -228,9 +266,13 @@ namespace GVFS.Service.Updates
                 }
 
                 record.State = next;
+                record.WasStaged |= next == UpdateAttemptState.Staged;
                 record.Revision = checked(record.Revision + 1);
                 record.UpdatedUtc = now > record.UpdatedUtc ? now : record.UpdatedUtc;
-                record.ResultMessage = message;
+                const string TruncatedSuffix = " [truncated]";
+                record.ResultMessage = message?.Length > UpdateAttempt.MaximumDiagnosticCharacters
+                    ? message.Substring(0, UpdateAttempt.MaximumDiagnosticCharacters - TruncatedSuffix.Length) + TruncatedSuffix
+                    : message;
                 record.HelperProcessId = helperProcessId ?? record.HelperProcessId;
                 record.HelperStartTimeUtc = helperStartTimeUtc ?? record.HelperStartTimeUtc;
                 record.InstallerExitCode = installerExitCode ?? record.InstallerExitCode;
@@ -261,7 +303,7 @@ namespace GVFS.Service.Updates
 
                 // Archive before release. A crash at any earlier point leaves
                 // the active record as a retryable cleanup journal.
-                this.WriteFile(GetArchiveName(id), record);
+                this.WriteFile(record.WasStaged ? GetArchiveName(id) : LastFailureFileName, record);
                 UpdateAttempt active = this.ReadActive();
                 if (active?.AttemptId == id)
                 {
@@ -287,9 +329,30 @@ namespace GVFS.Service.Updates
                             throw new InvalidDataException("The protected update record is too large.");
                         }
 
-                        UpdateAttempt record = JsonSerializer.Deserialize(file, ServiceJsonContext.Default.UpdateAttempt);
-                        this.store.Validate(record);
-                        return record;
+                        try
+                        {
+                            using JsonDocument document = JsonDocument.Parse(file);
+                            if (document.RootElement.ValueKind == JsonValueKind.Object &&
+                                document.RootElement.TryGetProperty(nameof(UpdateAttempt.SchemaVersion), out JsonElement schema) &&
+                                schema.ValueKind == JsonValueKind.Number &&
+                                schema.TryGetInt32(out int version) && version > UpdateAttempt.CurrentSchemaVersion)
+                            {
+                                throw new UpdateConflictException(
+                                    $"Protected update record '{this.root.GetChildPath(name)}' requires broker schema {version}. " +
+                                    "Complete or recover this attempt with the matching broker before another update.");
+                            }
+
+                            UpdateAttempt record = JsonSerializer.Deserialize(document.RootElement, ServiceJsonContext.Default.UpdateAttempt);
+                            this.store.Validate(record);
+                            return record;
+                        }
+                        catch (Exception error) when (error is JsonException || error is InvalidDataException)
+                        {
+                            throw new InvalidDataException(
+                                $"Protected update record '{this.root.GetChildPath(name)}' cannot be read: {error.Message} " +
+                                "An administrator must restore the record with the matching broker version before another update.",
+                                error);
+                        }
                     }
                 }
                 catch (FileNotFoundException) when (allowMissing)

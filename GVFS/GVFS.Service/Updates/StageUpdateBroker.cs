@@ -1,10 +1,12 @@
 using GVFS.Platform.Windows;
+using GVFS.Common.Tracing;
 using System;
 using System.ComponentModel;
 using System.IO;
 using System.Security;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Threading;
 
 namespace GVFS.Service.Updates
 {
@@ -16,6 +18,9 @@ namespace GVFS.Service.Updates
         private readonly InstallerVerifier verifier;
         private readonly SecurityIdentifier additionalTrustedOwner;
         private readonly Func<DateTimeOffset> utcNow;
+        private readonly object lifetimeLock = new object();
+        private bool stopping;
+        private int activeStages;
 
         public StageUpdateBroker()
             : this(SecurePackageStaging.GetCurrentInstallRoot())
@@ -46,29 +51,95 @@ namespace GVFS.Service.Updates
             this.verifier.InitializeSecurityFloor();
         }
 
-        internal UpdateAttempt Stage(Version version, FileStream openedAsCaller, Func<bool> isCancelled)
+        internal UpdateAttempt ReadStatus(Guid? attemptId)
+        {
+            return attemptId.HasValue ? this.records.Read(attemptId.Value) : this.records.ReadCurrent();
+        }
+
+        internal bool IsStopping => Volatile.Read(ref this.stopping);
+
+        public void Stop(Action<TimeSpan> reportPending = null)
+        {
+            lock (this.lifetimeLock)
+            {
+                this.stopping = true;
+                int hintSeconds = 30;
+                while (this.activeStages != 0)
+                {
+                    if (reportPending == null)
+                    {
+                        Monitor.Wait(this.lifetimeLock);
+                    }
+                    else
+                    {
+                        reportPending(TimeSpan.FromSeconds(hintSeconds));
+                        // Refresh SCM progress, not a deadline for native trust.
+                        Monitor.Wait(this.lifetimeLock, TimeSpan.FromSeconds(10));
+                        hintSeconds = Math.Min(300, hintSeconds + 10);
+                    }
+                }
+            }
+        }
+
+        internal UpdateAttempt Stage(Version version, FileStream openedAsCaller, Func<bool> isCancelled, ITracer tracer = null)
+        {
+            lock (this.lifetimeLock)
+            {
+                this.ThrowIfCancelled(isCancelled);
+                ++this.activeStages;
+            }
+
+            try
+            {
+                return this.StageCore(version, openedAsCaller, isCancelled, tracer);
+            }
+            finally
+            {
+                lock (this.lifetimeLock)
+                {
+                    --this.activeStages;
+                    Monitor.PulseAll(this.lifetimeLock);
+                }
+            }
+        }
+
+        private UpdateAttempt StageCore(Version version, FileStream openedAsCaller, Func<bool> isCancelled, ITracer tracer)
         {
             this.EnsureVersionAbsent(version);
-            this.Initialize();
             // This is the record gate, NOT the installer's mutex. Keep it
             // through staging so a new owner can recover Staging after a crash.
             using (UpdateRecordStore.Session session = this.records.Acquire())
             {
+                this.Initialize();
                 DateTimeOffset now = this.utcNow();
                 UpdateAttempt active = session.ReadActive();
                 if (active?.State == UpdateAttemptState.Staging ||
-                    (active?.State == UpdateAttemptState.Staged && now - active.CreatedUtc >= StagedLifetime))
+                    (active?.State == UpdateAttemptState.Staged && now - active.UpdatedUtc >= StagedLifetime))
                 {
+                    string eventName = active.State == UpdateAttemptState.Staging ? "StageUpdateRecovery" : "StageUpdateExpiry";
                     active = session.Transition(
                         active.AttemptId, active.Revision, UpdateAttemptState.Failed, now,
                         active.State == UpdateAttemptState.Staging
                             ? "Staging stopped before it completed."
                             : "The staged update expired after 24 hours without a run request.");
+                    Trace(tracer, eventName, active);
                 }
 
                 if (active != null && UpdateRecordStore.IsTerminal(active.State))
                 {
-                    session.CleanupTerminal(active.AttemptId);
+                    try
+                    {
+                        session.CleanupTerminal(active.AttemptId);
+                    }
+                    catch (Exception error) when (IsOperationFailure(error))
+                    {
+                        throw new UpdateConflictException(
+                            $"Update attempt {active.AttemptId:N} for version {active.ExpectedVersion} is {active.State}: " +
+                            $"{active.ResultMessage} Package cleanup is incomplete: {error.Message}",
+                            active, error);
+                    }
+
+                    Trace(tracer, "StageUpdateCleanup", active);
                     active = null;
                 }
 
@@ -76,20 +147,24 @@ namespace GVFS.Service.Updates
                 {
                     throw new UpdateConflictException(
                         $"Update attempt {active.AttemptId:N} for version {active.ExpectedVersion} is active ({active.State}). " +
-                        "A second package cannot be staged.");
+                        $"A second package cannot be staged. {active.ResultMessage}",
+                        active);
                 }
 
-                ThrowIfCancelled(isCancelled);
+                this.ThrowIfCancelled(isCancelled);
                 this.EnsureVersionAbsent(version);
                 UpdateAttempt attempt = session.Reserve(version, now);
+                Trace(tracer, "StageUpdateStarted", attempt);
                 try
                 {
                     using (AuthorizedPackage package = this.verifier.VerifyAndStage(openedAsCaller, version, attempt.PackageId))
                     {
-                        ThrowIfCancelled(isCancelled);
+                        this.ThrowIfCancelled(isCancelled);
                         this.EnsureVersionAbsent(version);
                         package.Retain();
-                        return session.Transition(attempt.AttemptId, attempt.Revision, UpdateAttemptState.Staged, this.utcNow());
+                        UpdateAttempt staged = session.Transition(attempt.AttemptId, attempt.Revision, UpdateAttemptState.Staged, this.utcNow());
+                        Trace(tracer, "StageUpdateStaged", staged);
+                        return staged;
                     }
                 }
                 catch (Exception failure) when (IsOperationFailure(failure))
@@ -98,8 +173,9 @@ namespace GVFS.Service.Updates
                     {
                         session.Transition(
                             attempt.AttemptId, attempt.Revision, UpdateAttemptState.Failed, this.utcNow(),
-                            "Package staging failed: " + LimitDiagnostic(failure.Message));
-                        session.CleanupTerminal(attempt.AttemptId);
+                            "Package staging failed: " + failure.Message);
+                        UpdateAttempt cleaned = session.CleanupTerminal(attempt.AttemptId);
+                        Trace(tracer, "StageUpdateFailureCleanup", cleaned);
                     }
                     catch (Exception cleanupFailure) when (IsOperationFailure(cleanupFailure))
                     {
@@ -118,16 +194,24 @@ namespace GVFS.Service.Updates
                 error is AggregateException || error is OperationCanceledException;
         }
 
-        private static string LimitDiagnostic(string text)
+        private static void Trace(ITracer tracer, string name, UpdateAttempt attempt)
         {
-            return text.Length <= 4000 ? text : text.Substring(0, 4000);
+            tracer?.RelatedEvent(
+                EventLevel.Informational, name,
+                new EventMetadata
+                {
+                    { "AttemptId", attempt.AttemptId.ToString("N") },
+                    { "PackageId", attempt.PackageId.ToString("N") },
+                    { "ExpectedVersion", attempt.ExpectedVersion },
+                    { "State", attempt.State.ToString() }
+                });
         }
 
-        private static void ThrowIfCancelled(Func<bool> isCancelled)
+        private void ThrowIfCancelled(Func<bool> isCancelled)
         {
-            if (isCancelled())
+            if (this.IsStopping || isCancelled())
             {
-                throw new OperationCanceledException("The update request stopped before staging completed.");
+                throw new OperationCanceledException("The service stopped before staging completed. Retry after the service starts.");
             }
         }
 

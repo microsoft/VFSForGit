@@ -137,7 +137,7 @@ namespace GVFS.Service
             }
         }
 
-        public void StopRunning()
+        public void StopRunning(Action<TimeSpan> reportPending = null)
         {
             if (this.serviceStopped == null)
             {
@@ -150,6 +150,8 @@ namespace GVFS.Service
                 {
                     this.tracer.RelatedInfo("Stopping");
                 }
+
+                this.requestHandler?.StopUpdateBroker(reportPending);
 
                 if (this.telemetryAttacher != null)
                 {
@@ -305,7 +307,7 @@ namespace GVFS.Service
         {
             try
             {
-                this.StopRunning();
+                this.StopRunning(waitHint => this.RequestAdditionalTime(waitHint));
             }
             catch (Exception e)
             {
