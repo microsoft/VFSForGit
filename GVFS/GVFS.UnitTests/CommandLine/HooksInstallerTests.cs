@@ -16,7 +16,7 @@ namespace GVFS.UnitTests.CommandLine
     {
         private const string Filename = "hooksfile";
         private readonly string expectedAbsoluteGvfsHookPath =
-            $"\"{Path.Combine(Path.GetDirectoryName(Environment.ProcessPath), GVFSPlatform.Instance.Constants.GVFSHooksExecutableName)}\"";
+            $"\"{Path.Combine(ProcessHelper.GetCurrentProcessLocation(), GVFSPlatform.Instance.Constants.GVFSHooksExecutableName)}\"";
 
         [TestCase]
         [Category(CategoryConstants.ExceptionExpected)]

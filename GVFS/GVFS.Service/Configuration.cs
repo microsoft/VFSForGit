@@ -6,13 +6,6 @@ namespace GVFS.Service
 {
     public class Configuration
     {
-        /// <summary>
-        /// Subdirectory name for the junction that points to the active version.
-        /// When a versioned install layout is present, <c>{app}\Current</c> is a
-        /// junction pointing to <c>{app}\Versions\{version}</c>.
-        /// </summary>
-        public const string CurrentVersionDirName = "Current";
-
         private static readonly Lazy<string> assemblyPath =
             new Lazy<string>(ProcessHelper.GetCurrentProcessLocation);
 
@@ -31,38 +24,45 @@ namespace GVFS.Service
         }
 
         /// <summary>
-        /// The directory containing <c>GVFS.Service.exe</c> (the install root).
+        /// The directory the running <c>GVFS.Service.exe</c> was loaded from.
+        /// Under the versioned layout that is a version directory, not the install
+        /// root; use <see cref="InstallLayout.GetInstallRoot(string)"/> to get the
+        /// root.
         /// </summary>
         public static string AssemblyPath => assemblyPath.Value;
 
         /// <summary>
-        /// The directory containing the current version's binaries.
-        /// With versioned layout this resolves through the <c>Current</c> junction
-        /// (e.g. <c>{app}\Current</c> → <c>{app}\Versions\1.0.X</c>).
-        /// Falls back to <see cref="AssemblyPath"/> when no <c>Current</c>
-        /// junction exists (flat/legacy layout).
-        /// Evaluated on each access so that junction re-targeting is picked up
-        /// without restarting the service.
+        /// Resolves the directory containing the active version's binaries; see
+        /// <see cref="InstallLayout.TryGetActivePayloadDirectory"/>. The service
+        /// runs from its own version directory, which is not necessarily the
+        /// active one, so it launches GVFS binaries through this path instead.
+        /// Resolved on each call so that junction retargeting is picked up without
+        /// restarting the service.
+        ///
+        /// A broken install fails the individual request rather than the process.
+        /// The service also owns repo registration and diagnostics, and an
+        /// unhandled exception here would take all of that down — along with the
+        /// log entry that explains why.
         /// </summary>
-        public static string CurrentVersionPath
+        public static bool TryGetCurrentVersionPath(out string currentVersionPath, out string errorMessage)
         {
-            get
-            {
-                string currentDir = Path.Combine(AssemblyPath, CurrentVersionDirName);
-                if (Directory.Exists(currentDir))
-                {
-                    return currentDir;
-                }
-
-                // Legacy flat layout — binaries are siblings of the service.
-                return AssemblyPath;
-            }
+            return InstallLayout.TryGetActivePayloadDirectory(AssemblyPath, out currentVersionPath, out errorMessage);
         }
 
         /// <summary>
         /// Full path to the current version's <c>GVFS.exe</c>. Resolved
-        /// dynamically so that junction re-targeting takes effect immediately.
+        /// dynamically so that junction retargeting takes effect immediately.
         /// </summary>
-        public string GVFSLocation => Path.Combine(CurrentVersionPath, GVFSPlatform.Instance.Constants.GVFSExecutableName);
+        public bool TryGetGVFSLocation(out string gvfsLocation, out string errorMessage)
+        {
+            if (!TryGetCurrentVersionPath(out string currentVersionPath, out errorMessage))
+            {
+                gvfsLocation = null;
+                return false;
+            }
+
+            gvfsLocation = Path.Combine(currentVersionPath, GVFSPlatform.Instance.Constants.GVFSExecutableName);
+            return true;
+        }
     }
 }

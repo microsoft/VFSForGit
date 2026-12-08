@@ -104,9 +104,17 @@ namespace GVFS.Service
 
         private bool TryCallGVFSMount(string repoRoot, CurrentUser currentUser, out SafeProcessHandle processHandle, out int processId)
         {
+            if (!Configuration.Instance.TryGetGVFSLocation(out string gvfsLocation, out string errorMessage))
+            {
+                this.tracer.RelatedError($"{nameof(this.TryCallGVFSMount)}: {errorMessage}");
+                processHandle = null;
+                processId = 0;
+                return false;
+            }
+
             InternalVerbParameters mountInternal = new InternalVerbParameters(startedByService: true);
             return currentUser.TryRunAs(
-                Configuration.Instance.GVFSLocation,
+                gvfsLocation,
                 new[]
                 {
                     "mount",
