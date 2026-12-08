@@ -32,6 +32,7 @@ namespace GVFS.UnitTests.Service
         private DateTimeOffset now;
         private Func<StagedPackage, PackageIdentity> verify;
         private Func<string, FileStream> openSource;
+        private Func<IdentityReferenceCollection> callerGroups;
         private int sourceOpens;
         private MockTracer tracer;
 
@@ -56,6 +57,13 @@ namespace GVFS.UnitTests.Service
             this.now = DateTimeOffset.UtcNow;
             this.broker = new StageUpdateBroker(this.installRoot, this.records, this.verifier, owner, () => this.now);
             this.openSource = LocalPackageFile.OpenRead;
+            this.callerGroups = () =>
+            {
+                using (WindowsIdentity caller = WindowsIdentity.GetCurrent(true))
+                {
+                    return caller?.Groups;
+                }
+            };
             this.sourceOpens = 0;
             this.tracer = new MockTracer();
         }
@@ -327,7 +335,7 @@ namespace GVFS.UnitTests.Service
             string archivePath = Path.Combine(this.root, "attempt-" + record.AttemptId.ToString("N") + ".json");
             using (FileStream blocker = new FileStream(archivePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read))
             {
-                Assert.Throws<IOException>(() => this.records.CleanupTerminal(record.AttemptId));
+                Assert.Throws<ProtectedStateBusyException>(() => this.records.CleanupTerminal(record.AttemptId));
                 Assert.That(File.Exists(record.StagedInstallerPath), Is.False);
                 UpdateAttempt pending = this.records.Read(record.AttemptId);
                 Assert.That(pending.CleanupComplete, Is.True);
@@ -500,23 +508,39 @@ namespace GVFS.UnitTests.Service
             Assert.That(Directory.Exists(this.root), Is.False);
         }
 
-        [TestCase(true)]
-        [TestCase(false)]
-        public void StageCallerPolicyRejectsNetworkLogons(bool network)
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public async Task BothUpdateHandlersRejectNetworkOrMissingCallerGroupsBeforeStateAccess(bool status, bool missing)
         {
-            IdentityReferenceCollection groups = new IdentityReferenceCollection
+            bool impersonated = false;
+            this.callerGroups = () =>
             {
-                new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null)
+                using (WindowsIdentity caller = WindowsIdentity.GetCurrent(true))
+                {
+                    impersonated = caller != null;
+                }
+
+                return missing ? null : new IdentityReferenceCollection
+                {
+                    new SecurityIdentifier(WellKnownSidType.NetworkSid, null)
+                };
             };
-            if (network)
+            NamedPipeMessages.Message request = status
+                ? new NamedPipeMessages.GetUpdateStatusRequest().ToMessage()
+                : new NamedPipeMessages.StageUpdateRequest { InstallerPath = this.source, ExpectedVersion = Candidate.ToString() }.ToMessage();
+            NamedPipeMessages.Message response = await this.SendRaw(request);
+            Assert.That(response.Header, Is.EqualTo(status ? "GetUpdateStatusRequestResponse" : "StageUpdateRequestResponse"));
+            using (JsonDocument body = JsonDocument.Parse(response.Body))
             {
-                groups.Add(new SecurityIdentifier(WellKnownSidType.NetworkSid, null));
-                Assert.Throws<UnauthorizedAccessException>(() => StageUpdateHandler.EnsureLocalCaller(groups));
+                Assert.That(body.RootElement.GetProperty("State").GetInt32(), Is.EqualTo(2));
             }
-            else
-            {
-                Assert.DoesNotThrow(() => StageUpdateHandler.EnsureLocalCaller(groups));
-            }
+
+            Assert.That(response.Body, Does.Contain("local Windows caller"));
+            Assert.That(impersonated, Is.True);
+            Assert.That(this.sourceOpens, Is.Zero);
+            Assert.That(Directory.Exists(this.root), Is.False);
         }
 
         [Test]
@@ -611,12 +635,20 @@ namespace GVFS.UnitTests.Service
 
         [TestCase("SchemaVersion")]
         [TestCase("WasStaged")]
-        public void MissingRequiredRecordContractFailsClosed(string property)
+        [TestCase("Revision")]
+        public void InvalidRequiredRecordContractFailsClosed(string property)
         {
             this.Stage();
             string path = Path.Combine(this.root, UpdateRecordStore.ActiveFileName);
             JsonObject json = JsonNode.Parse(File.ReadAllText(path)).AsObject();
-            json.Remove(property);
+            if (property == "Revision")
+            {
+                json[property] = long.MaxValue;
+            }
+            else
+            {
+                json.Remove(property);
+            }
             File.WriteAllText(path, json.ToJsonString());
             InvalidDataException failure = Assert.Throws<InvalidDataException>(() => this.records.ReadCurrent());
             Assert.That(failure.Message, Does.Contain(path));
@@ -721,6 +753,8 @@ namespace GVFS.UnitTests.Service
         public async Task DisconnectedCallerCanRecoverDurableStageThroughStatus()
         {
             string name = "GVFS.StageDisconnect." + Guid.NewGuid().ToString("N");
+            bool probeFailed = false;
+            bool cachedBroken = false;
             using (NamedPipeServerStream server = new NamedPipeServerStream(
                 name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096))
             using (NamedPipeClientStream client = new NamedPipeClientStream(name))
@@ -736,16 +770,25 @@ namespace GVFS.UnitTests.Service
                 }.ToMessage().ToString());
                 NamedPipeServer.Connection connection = new NamedPipeServer.Connection(server, this.tracer, () => false);
                 NamedPipeMessages.Message request = connection.ReadMessage();
-                client.Dispose();
-                new StageUpdateHandler(this.broker).Run(this.tracer, request, connection);
+                new StageUpdateHandler(this.broker, path =>
+                {
+                    FileStream opened = LocalPackageFile.OpenRead(path);
+                    client.Dispose();
+                    probeFailed = !connection.TrySendResponse("disconnect probe");
+                    cachedBroken = !connection.IsConnected;
+                    return opened;
+                }).Run(this.tracer, request, connection);
             }
 
+            Assert.That(probeFailed, Is.True);
+            Assert.That(cachedBroken, Is.True);
             NamedPipeMessages.GetUpdateStatusRequest.Response response = await this.SendStatus();
             Assert.That(response.State, Is.EqualTo(NamedPipeMessages.CompletionState.Success));
             Assert.That(response.AttemptState, Is.EqualTo("Staged"));
             Assert.That(response.ExpectedVersion, Is.EqualTo(Candidate.ToString()));
             Assert.That(response.AttemptId, Is.Not.Empty);
             Assert.That(this.tracer.RelatedErrorEvents, Is.Empty);
+            Assert.That(this.tracer.RelatedWarningEvents, Has.Some.Contains("query update status"));
         }
 
         [Test]
@@ -794,6 +837,9 @@ namespace GVFS.UnitTests.Service
             Assert.That(response.ExpectedVersion, Is.EqualTo(Candidate.ToString()));
             Assert.That(response.CleanupComplete, Is.True);
             Assert.That(this.sourceOpens, Is.Zero);
+            NamedPipeMessages.GetUpdateStatusRequest.Response exact = await this.SendStatus(Guid.ParseExact(response.AttemptId, "N"));
+            Assert.That(exact.AttemptId, Is.EqualTo(response.AttemptId));
+            Assert.That(exact.AttemptState, Is.EqualTo("Failed"));
         }
 
         [Test]
@@ -817,6 +863,173 @@ namespace GVFS.UnitTests.Service
             Assert.That(response.AttemptState, Is.Null);
             Assert.That(response.ErrorMessage, Does.Contain("administrator"));
             Assert.That(response.ErrorMessage, Does.Not.Contain(this.root));
+        }
+
+        [Test]
+        public async Task StatusReadsAndClaimedStageConflictsDoNotAcquireTheWriterGate()
+        {
+            UpdateAttempt attempt = this.Stage();
+            attempt = this.records.Transition(attempt.AttemptId, attempt.Revision, UpdateAttemptState.Launching);
+            using (UpdateRecordStore.Session writer = this.records.Acquire())
+            {
+                NamedPipeMessages.GetUpdateStatusRequest.Response status = await this.SendStatus(attempt.AttemptId);
+                Assert.That(status.State, Is.EqualTo(NamedPipeMessages.CompletionState.Success));
+                Assert.That(status.AttemptState, Is.EqualTo("Launching"));
+                NamedPipeMessages.StageUpdateRequest.Response conflict = await this.SendOverPipe(new NamedPipeMessages.StageUpdateRequest
+                {
+                    InstallerPath = this.source,
+                    ExpectedVersion = Candidate.ToString()
+                }.ToMessage());
+                Assert.That(conflict.AttemptState, Is.EqualTo("Launching"));
+                Assert.That(conflict.Retryable, Is.False);
+            }
+        }
+
+        [Test]
+        public async Task SnapshotFileHandleAllowsAtomicWriterReplacement()
+        {
+            UpdateAttempt attempt = this.Stage();
+            using (ManualResetEventSlim opened = new ManualResetEventSlim())
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            {
+                UpdateRecordStore reader = new UpdateRecordStore(
+                    this.root, WindowsIdentity.GetCurrent().User, this.installRoot, () =>
+                    {
+                        opened.Set();
+                        if (!release.Wait(TimeSpan.FromSeconds(10)))
+                        {
+                            throw new IOException("snapshot test timed out");
+                        }
+                    });
+                Task<UpdateAttempt> snapshot = Task.Run(() => reader.Read(attempt.AttemptId));
+                IOException writeError = null;
+                try
+                {
+                    Assert.That(opened.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                    UpdateAttempt claimed = this.records.Transition(attempt.AttemptId, attempt.Revision, UpdateAttemptState.Launching);
+                    Assert.That(claimed.State, Is.EqualTo(UpdateAttemptState.Launching));
+                }
+                catch (IOException error)
+                {
+                    writeError = error;
+                }
+                finally
+                {
+                    release.Set();
+                }
+
+                Assert.That((await snapshot.WaitAsync(TimeSpan.FromSeconds(10))).State, Is.EqualTo(UpdateAttemptState.Staged));
+                Assert.That(
+                    writeError, Is.Null,
+                    writeError?.InnerException is System.ComponentModel.Win32Exception native ? $"Win32 error: {native.NativeErrorCode}" : null);
+                Assert.That(this.records.Read(attempt.AttemptId).State, Is.EqualTo(UpdateAttemptState.Launching));
+            }
+        }
+
+        [Test]
+        public async Task LatestCompletedAttemptSupersedesAnOlderPreStageFailure()
+        {
+            this.verify = _ => throw new CryptographicException("old failed source");
+            Assert.Throws<CryptographicException>(() => this.Stage());
+            this.verify = _ => this.Identity();
+            UpdateAttempt first = this.Stage();
+            this.records.Transition(first.AttemptId, first.Revision, UpdateAttemptState.Failed, "first staged outcome");
+            this.records.CleanupTerminal(first.AttemptId);
+            UpdateAttempt latest = this.Stage();
+            this.records.Transition(latest.AttemptId, latest.Revision, UpdateAttemptState.Failed, "latest staged outcome");
+            this.records.CleanupTerminal(latest.AttemptId);
+            this.records.CleanupTerminal(first.AttemptId);
+            NamedPipeMessages.GetUpdateStatusRequest.Response status = await this.SendStatus();
+            Assert.That(status.AttemptId, Is.EqualTo(latest.AttemptId.ToString("N")));
+            Assert.That(status.AttemptState, Is.EqualTo("Failed"));
+            Assert.That(status.CleanupComplete, Is.True);
+        }
+
+        [Test]
+        public async Task UnknownStatusIdReturnsExplicitNotFound()
+        {
+            NamedPipeMessages.GetUpdateStatusRequest.Response response = await this.SendStatus(Guid.NewGuid());
+            Assert.That(response.State, Is.EqualTo(NamedPipeMessages.CompletionState.Failure));
+            Assert.That(response.ErrorMessage, Is.EqualTo("The requested update attempt was not found."));
+            Assert.That(response.AttemptId, Is.Null);
+        }
+
+        [Test]
+        public async Task InvalidBoundedFailureCannotAppearAsAValidExactStatus()
+        {
+            this.verify = _ => throw new CryptographicException("bad digest");
+            Assert.Throws<CryptographicException>(() => this.Stage());
+            UpdateAttempt record = this.records.ReadCurrent();
+            string path = Path.Combine(this.root, UpdateRecordStore.LastFailureFileName);
+            JsonObject json = JsonNode.Parse(File.ReadAllText(path)).AsObject();
+            json["CleanupComplete"] = false;
+            File.WriteAllText(path, json.ToJsonString());
+            NamedPipeMessages.GetUpdateStatusRequest.Response response = await this.SendStatus(record.AttemptId);
+            Assert.That(response.State, Is.EqualTo(NamedPipeMessages.CompletionState.Failure));
+            Assert.That(response.AttemptState, Is.Null);
+        }
+
+        [TestCase(1)]
+        [TestCase(50)]
+        [TestCase(87)]
+        public void UnsupportedAtomicReplacementIsExplicitAndNeverFallsBack(int error)
+        {
+            using (ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.root, WindowsIdentity.GetCurrent().User))
+            {
+                File.WriteAllText(root.GetChildPath("source"), "new state");
+                File.WriteAllText(root.GetChildPath("target"), "old state");
+                int calls = 0;
+                IOException failure = Assert.Throws<IOException>(() => root.CommitFileWithReaders("source", "target", (handle, kind, bytes) =>
+                {
+                    ++calls;
+                    return error;
+                }));
+                Assert.That(calls, Is.EqualTo(1));
+                Assert.That(failure.Message, Does.Contain("No legacy fallback"));
+                Assert.That(File.ReadAllText(root.GetChildPath("target")), Is.EqualTo("old state"));
+                Assert.That(File.ReadAllText(root.GetChildPath("source")), Is.EqualTo("new state"));
+            }
+        }
+
+        [Test]
+        public void AtomicReplacementSharingRetryIsBoundedAndPreservesBothFiles()
+        {
+            using (ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.root, WindowsIdentity.GetCurrent().User))
+            {
+                File.WriteAllText(root.GetChildPath("source"), "new state");
+                File.WriteAllText(root.GetChildPath("target"), "old state");
+                int calls = 0;
+                ProtectedStateBusyException failure = Assert.Throws<ProtectedStateBusyException>(() =>
+                    root.CommitFileWithReaders("source", "target", (handle, kind, bytes) =>
+                    {
+                        ++calls;
+                        return 32;
+                    }));
+                Assert.That(calls, Is.EqualTo(5));
+                Assert.That(failure.Message, Does.Contain("after 5"));
+                Assert.That(File.ReadAllText(root.GetChildPath("target")), Is.EqualTo("old state"));
+                Assert.That(File.ReadAllText(root.GetChildPath("source")), Is.EqualTo("new state"));
+            }
+        }
+
+        [Test]
+        public void PosixSlotDeletionReleasesNameWhileSnapshotHandleRemainsOpen()
+        {
+            using (ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.root, WindowsIdentity.GetCurrent().User))
+            {
+                File.WriteAllText(root.GetChildPath("slot"), "old state");
+                using (FileStream reader = root.OpenFile("slot", FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    root.DeleteFileWithReaders("slot");
+                    using (FileStream next = root.OpenFile("slot", FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        next.WriteByte((byte)'n');
+                    }
+
+                    Assert.That(reader.ReadByte(), Is.EqualTo((byte)'o'));
+                    Assert.That(File.ReadAllText(root.GetChildPath("slot")), Is.EqualTo("n"));
+                }
+            }
         }
 
         private UpdateAttempt Stage()
@@ -855,7 +1068,7 @@ namespace GVFS.UnitTests.Service
             {
                 ++this.sourceOpens;
                 return this.openSource(path);
-            });
+            }, () => this.callerGroups());
             using (MockTracer tracer = new MockTracer())
             using (NamedPipeServerStream server = new NamedPipeServerStream(
                 name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096))

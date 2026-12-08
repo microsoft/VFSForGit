@@ -11,29 +11,33 @@ namespace GVFS.Service.Updates
         internal const string ActiveFileName = "active-update.json";
         internal const string GateFileName = "update-record.lock";
         internal const string LastFailureFileName = "last-stage-failure.json";
+        internal const string LatestFileName = "latest-update.json";
         private const int MaximumRecordBytes = 32768;
         private readonly string rootPath;
         private readonly string installRoot;
         private readonly SecurityIdentifier additionalTrustedOwner;
         private readonly SecurePackageStaging staging;
+        private readonly Action afterSnapshotOpen;
 
         public UpdateRecordStore(string installRoot)
             : this(SecurePackageStaging.MachineRootPath, null, installRoot)
         {
         }
 
-        internal UpdateRecordStore(string rootPath, SecurityIdentifier additionalTrustedOwner, string installRoot)
+        internal UpdateRecordStore(
+            string rootPath, SecurityIdentifier additionalTrustedOwner, string installRoot, Action afterSnapshotOpen = null)
         {
             this.rootPath = rootPath;
             this.installRoot = installRoot;
             this.additionalTrustedOwner = additionalTrustedOwner;
             this.staging = new SecurePackageStaging(rootPath, additionalTrustedOwner, installRoot);
+            this.afterSnapshotOpen = afterSnapshotOpen;
         }
 
         public UpdateAttempt Read(Guid attemptId)
         {
             ValidateId(attemptId);
-            using (Session session = this.Acquire())
+            using (Session session = this.OpenSnapshot())
             {
                 return session.Read(attemptId);
             }
@@ -63,9 +67,17 @@ namespace GVFS.Service.Updates
 
         public UpdateAttempt ReadCurrent()
         {
-            using (Session session = this.Acquire())
+            using (Session session = this.OpenSnapshot())
             {
-                return session.ReadActive() ?? session.ReadLastFailure();
+                return session.ReadActive() ?? session.ReadLatest() ?? session.ReadLastFailure();
+            }
+        }
+
+        internal UpdateAttempt ReadActiveSnapshot()
+        {
+            using (Session session = this.OpenSnapshot())
+            {
+                return session.ReadActive();
             }
         }
 
@@ -79,8 +91,7 @@ namespace GVFS.Service.Updates
 
         internal Session Acquire()
         {
-            SecurePackageStaging.ValidateRootForInstall(this.rootPath, this.installRoot, this.additionalTrustedOwner);
-            ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.rootPath, this.additionalTrustedOwner);
+            ProtectedDirectory root = this.OpenRoot();
             try
             {
                 return new Session(this, root, root.OpenFile(GateFileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
@@ -90,6 +101,17 @@ namespace GVFS.Service.Updates
                 root.Dispose();
                 throw;
             }
+        }
+
+        private Session OpenSnapshot()
+        {
+            return new Session(this, this.OpenRoot(), null);
+        }
+
+        private ProtectedDirectory OpenRoot()
+        {
+            SecurePackageStaging.ValidateRootForInstall(this.rootPath, this.installRoot, this.additionalTrustedOwner);
+            return ProtectedDirectory.OpenOrCreate(this.rootPath, this.additionalTrustedOwner);
         }
 
         internal static bool IsTerminal(UpdateAttemptState state)
@@ -121,7 +143,7 @@ namespace GVFS.Service.Updates
         private void Validate(UpdateAttempt record)
         {
             if (record == null || record.SchemaVersion != UpdateAttempt.CurrentSchemaVersion || record.AttemptId == Guid.Empty ||
-                record.PackageId == Guid.Empty || record.Revision < 1 || !Enum.IsDefined(record.State) ||
+                record.PackageId == Guid.Empty || record.Revision < 1 || record.Revision == long.MaxValue || !Enum.IsDefined(record.State) ||
                 record.CreatedUtc == default || record.CreatedUtc.Offset != TimeSpan.Zero ||
                 record.UpdatedUtc < record.CreatedUtc || record.UpdatedUtc.Offset != TimeSpan.Zero ||
                 (IsTerminal(record.State) != record.CompletedUtc.HasValue) ||
@@ -162,7 +184,7 @@ namespace GVFS.Service.Updates
 
             public void Dispose()
             {
-                this.gate.Dispose();
+                this.gate?.Dispose();
                 this.root.Dispose();
             }
 
@@ -176,7 +198,20 @@ namespace GVFS.Service.Updates
                 UpdateAttempt record = this.ReadFile(LastFailureFileName, true);
                 if (record != null && (record.WasStaged || record.State != UpdateAttemptState.Failed || !record.CleanupComplete))
                 {
-                    throw new InvalidDataException("The bounded staging-failure record is not a completed staging failure.");
+                    throw new InvalidDataException(
+                        $"Protected record '{this.root.GetChildPath(LastFailureFileName)}' is not a completed staging failure.");
+                }
+
+                return record;
+            }
+
+            internal UpdateAttempt ReadLatest()
+            {
+                UpdateAttempt record = this.ReadFile(LatestFileName, true);
+                if (record != null && (!IsTerminal(record.State) || !record.CleanupComplete))
+                {
+                    throw new InvalidDataException(
+                        $"Protected record '{this.root.GetChildPath(LatestFileName)}' is not a completed update.");
                 }
 
                 return record;
@@ -307,7 +342,8 @@ namespace GVFS.Service.Updates
                 UpdateAttempt active = this.ReadActive();
                 if (active?.AttemptId == id)
                 {
-                    File.Delete(this.root.GetChildPath(ActiveFileName));
+                    this.WriteFile(LatestFileName, record);
+                    this.root.DeleteFileWithReaders(ActiveFileName);
                 }
 
                 return record;
@@ -322,11 +358,18 @@ namespace GVFS.Service.Updates
             {
                 try
                 {
-                    using (FileStream file = this.root.OpenFile(name, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (FileStream file = this.root.OpenFile(name, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
                     {
+                        if (this.gate == null)
+                        {
+                            this.store.afterSnapshotOpen?.Invoke();
+                        }
+
                         if (file.Length > MaximumRecordBytes)
                         {
-                            throw new InvalidDataException("The protected update record is too large.");
+                            throw new InvalidDataException(
+                                $"Protected update record '{this.root.GetChildPath(name)}' exceeds this broker's supported size. " +
+                                "An administrator must inspect it with the matching broker.");
                         }
 
                         try
@@ -339,7 +382,7 @@ namespace GVFS.Service.Updates
                             {
                                 throw new UpdateConflictException(
                                     $"Protected update record '{this.root.GetChildPath(name)}' requires broker schema {version}. " +
-                                    "Complete or recover this attempt with the matching broker before another update.");
+                                    "An administrator must use the matching broker to read or recover this record.");
                             }
 
                             UpdateAttempt record = JsonSerializer.Deserialize(document.RootElement, ServiceJsonContext.Default.UpdateAttempt);
@@ -350,7 +393,7 @@ namespace GVFS.Service.Updates
                         {
                             throw new InvalidDataException(
                                 $"Protected update record '{this.root.GetChildPath(name)}' cannot be read: {error.Message} " +
-                                "An administrator must restore the record with the matching broker version before another update.",
+                                "An administrator must use the matching broker to read or recover this record.",
                                 error);
                         }
                     }
@@ -379,7 +422,7 @@ namespace GVFS.Service.Updates
                     file.Flush(true);
                 }
 
-                this.root.CommitFile(TemporaryName, name);
+                this.root.CommitFileWithReaders(TemporaryName, name);
             }
         }
     }

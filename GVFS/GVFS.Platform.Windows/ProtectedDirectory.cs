@@ -1,12 +1,14 @@
 using GVFS.Common;
 using Microsoft.Win32.SafeHandles;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading;
 
 namespace GVFS.Platform.Windows
 {
@@ -25,6 +27,10 @@ namespace GVFS.Platform.Windows
         private const int ErrorSharingViolation = 32;
         private const int ErrorLockViolation = 33;
         private const uint VolumeNameGuid = 1;
+        private const int FileDispositionInfoEx = 21;
+        private const int FileRenameInfoEx = 22;
+        private const int MaximumAtomicAttempts = 5;
+        private const uint ReplaceOrDeleteWithPosixSemantics = 0x3;
         private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         private static readonly SecurityIdentifier AdminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         private static readonly SecurityIdentifier TrustedInstallerSid = new SecurityIdentifier(
@@ -58,6 +64,11 @@ namespace GVFS.Platform.Windows
 
         public FileStream OpenFile(string name, FileMode mode, FileAccess access, FileShare share)
         {
+            return this.OpenFile(name, mode, access, share, 0);
+        }
+
+        private FileStream OpenFile(string name, FileMode mode, FileAccess access, FileShare share, uint additionalAccess)
+        {
             ObjectDisposedException.ThrowIf(this.disposed, this);
             if (mode != FileMode.Open && mode != FileMode.OpenOrCreate && mode != FileMode.CreateNew)
             {
@@ -65,7 +76,7 @@ namespace GVFS.Platform.Windows
             }
 
             string path = this.GetChildPath(name);
-            uint desiredAccess = (uint)NativeMethods.FileAccess.READ_CONTROL;
+            uint desiredAccess = (uint)NativeMethods.FileAccess.READ_CONTROL | additionalAccess;
             if ((access & FileAccess.Read) != 0)
             {
                 desiredAccess |= (uint)NativeMethods.FileAccess.GENERIC_READ;
@@ -137,6 +148,97 @@ namespace GVFS.Platform.Windows
             catch (Win32Exception error)
             {
                 throw new IOException($"Could not commit protected state '{destination}'.", error);
+            }
+        }
+
+        public void CommitFileWithReaders(string temporaryName, string destinationName)
+        {
+            this.CommitFileWithReaders(temporaryName, destinationName, SetFileInformation);
+        }
+
+        internal void CommitFileWithReaders(
+            string temporaryName, string destinationName, Func<SafeFileHandle, int, byte[], int> setInformation)
+        {
+            string destination = this.GetChildPath(destinationName);
+            byte[] name = MemoryMarshal.AsBytes(destination.AsSpan()).ToArray();
+            // FILE_RENAME_INFO aligns RootDirectory to the native pointer size.
+            int lengthOffset = 2 * IntPtr.Size;
+            int nameOffset = lengthOffset + sizeof(uint);
+            int headerSize = (nameOffset + sizeof(char) + IntPtr.Size - 1) & ~(IntPtr.Size - 1);
+            byte[] information = new byte[checked(headerSize + name.Length)];
+            BinaryPrimitives.WriteUInt32LittleEndian(information, ReplaceOrDeleteWithPosixSemantics);
+            BinaryPrimitives.WriteInt32LittleEndian(information.AsSpan(lengthOffset), name.Length);
+            name.CopyTo(information, nameOffset);
+            this.SetAtomicInformation(temporaryName, destination, FileRenameInfoEx, information, setInformation);
+        }
+
+        public void DeleteFileWithReaders(string name)
+        {
+            byte[] information = new byte[sizeof(uint)];
+            BinaryPrimitives.WriteUInt32LittleEndian(information, ReplaceOrDeleteWithPosixSemantics);
+            this.SetAtomicInformation(name, this.GetChildPath(name), FileDispositionInfoEx, information, SetFileInformation);
+        }
+
+        private static int SetFileInformation(SafeFileHandle file, int informationClass, byte[] information)
+        {
+            return SetFileInformationByHandle(file, informationClass, information, (uint)information.Length)
+                ? 0 : Marshal.GetLastPInvokeError();
+        }
+
+        private void SetAtomicInformation(
+            string sourceName,
+            string destination,
+            int informationClass,
+            byte[] information,
+            Func<SafeFileHandle, int, byte[], int> setInformation)
+        {
+            ArgumentNullException.ThrowIfNull(setInformation);
+            if (!string.Equals(new DriveInfo(System.IO.Path.GetPathRoot(this.Path)).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException("Protected update records require NTFS atomic replacement support. Run the installer directly as an administrator.");
+            }
+
+            FileAccess access = informationClass == FileDispositionInfoEx ? FileAccess.Read : FileAccess.ReadWrite;
+            for (int attempt = 1; ; ++attempt)
+            {
+                int error;
+                try
+                {
+                    using (FileStream source = this.OpenFile(
+                        sourceName, FileMode.Open, access, FileShare.Read | FileShare.Delete, (uint)NativeMethods.FileAccess.DELETE))
+                    {
+                        error = setInformation(source.SafeFileHandle, informationClass, information);
+                        if (error == 0)
+                        {
+                            source.Flush(true);
+                            return;
+                        }
+                    }
+                }
+                catch (ProtectedStateBusyException busy)
+                {
+                    if (busy.InnerException is not Win32Exception cause)
+                    {
+                        throw;
+                    }
+
+                    error = cause.NativeErrorCode;
+                }
+
+                Win32Exception failure = new Win32Exception(error);
+                if (error != ErrorSharingViolation && error != ErrorLockViolation)
+                {
+                    throw new IOException(
+                        $"Atomic protected-state operation for '{destination}' failed (Win32 {error}). " +
+                        "NTFS and supported POSIX file-information operations are required. No legacy fallback is used.", failure);
+                }
+
+                if (attempt == MaximumAtomicAttempts)
+                {
+                    throw new ProtectedStateBusyException(destination, failure, attempt);
+                }
+
+                Thread.Sleep(10 << (attempt - 1));
             }
         }
 
@@ -422,6 +524,10 @@ namespace GVFS.Platform.Windows
         private static extern SafeFileHandle CreateFileW(
             string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, byte[] information, uint length);
+
         [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetKernelObjectSecurity(
@@ -430,8 +536,10 @@ namespace GVFS.Platform.Windows
 
     public sealed class ProtectedStateBusyException : IOException
     {
-        internal ProtectedStateBusyException(string path, Exception cause)
-            : base($"Protected state '{path}' is in use. Retry the request after the active operation ends.", cause)
+        internal ProtectedStateBusyException(string path, Exception cause, int attempts = 0)
+            : base(attempts == 0
+                ? $"Protected state '{path}' is in use. Retry the request after the active operation ends."
+                : $"Protected state '{path}' is still in use after {attempts} atomic-replacement attempts. Retry the operation.", cause)
         {
         }
     }

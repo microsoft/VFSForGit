@@ -15,6 +15,7 @@ namespace GVFS.Service.Handlers
         private static readonly SecurityIdentifier NetworkSid = new SecurityIdentifier(WellKnownSidType.NetworkSid, null);
         private readonly StageUpdateBroker broker;
         private readonly Func<string, FileStream> openSource;
+        private readonly Func<IdentityReferenceCollection> callerGroups;
 
         public StageUpdateHandler(StageUpdateBroker broker)
             : this(broker, LocalPackageFile.OpenRead)
@@ -22,11 +23,19 @@ namespace GVFS.Service.Handlers
         }
 
         internal StageUpdateHandler(StageUpdateBroker broker, Func<string, FileStream> openSource)
+            : this(broker, openSource, GetCallerGroups)
+        {
+        }
+
+        internal StageUpdateHandler(
+            StageUpdateBroker broker, Func<string, FileStream> openSource, Func<IdentityReferenceCollection> callerGroups)
         {
             ArgumentNullException.ThrowIfNull(broker);
             ArgumentNullException.ThrowIfNull(openSource);
+            ArgumentNullException.ThrowIfNull(callerGroups);
             this.broker = broker;
             this.openSource = openSource;
+            this.callerGroups = callerGroups;
         }
 
         public void Run(ITracer tracer, NamedPipeMessages.Message message, NamedPipeServer.Connection connection)
@@ -54,7 +63,7 @@ namespace GVFS.Service.Handlers
                 // and protected-state access run after RunAsClient reverts.
                 connection.RunAsClient(() =>
                 {
-                    EnsureLocalCaller();
+                    EnsureLocalCaller(this.callerGroups());
                     source = this.openSource(request.InstallerPath);
                 });
                 // An accepted stage survives caller disconnect. Only service
@@ -123,7 +132,7 @@ namespace GVFS.Service.Handlers
                     id = parsed;
                 }
 
-                connection.RunAsClient(EnsureLocalCaller);
+                connection.RunAsClient(() => EnsureLocalCaller(this.callerGroups()));
                 readingProtectedState = true;
                 UpdateAttempt record = this.broker.ReadStatus(id);
                 response.AttemptId = record?.AttemptId.ToString("N");
@@ -160,11 +169,11 @@ namespace GVFS.Service.Handlers
             }
         }
 
-        private static void EnsureLocalCaller()
+        private static IdentityReferenceCollection GetCallerGroups()
         {
             using (WindowsIdentity caller = WindowsIdentity.GetCurrent(true))
             {
-                EnsureLocalCaller(caller?.Groups);
+                return caller?.Groups;
             }
         }
 

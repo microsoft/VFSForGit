@@ -106,12 +106,20 @@ namespace GVFS.Service.Updates
         private UpdateAttempt StageCore(Version version, FileStream openedAsCaller, Func<bool> isCancelled, ITracer tracer)
         {
             this.EnsureVersionAbsent(version);
+            DateTimeOffset now = this.utcNow();
+            UpdateAttempt observed = this.records.ReadActiveSnapshot();
+            if (observed != null && observed.State != UpdateAttemptState.Staging && !UpdateRecordStore.IsTerminal(observed.State) &&
+                (observed.State != UpdateAttemptState.Staged || now - observed.UpdatedUtc < StagedLifetime))
+            {
+                throw ActiveConflict(observed);
+            }
+
             // This is the record gate, NOT the installer's mutex. Keep it
             // through staging so a new owner can recover Staging after a crash.
             using (UpdateRecordStore.Session session = this.records.Acquire())
             {
                 this.Initialize();
-                DateTimeOffset now = this.utcNow();
+                now = this.utcNow();
                 UpdateAttempt active = session.ReadActive();
                 if (active?.State == UpdateAttemptState.Staging ||
                     (active?.State == UpdateAttemptState.Staged && now - active.UpdatedUtc >= StagedLifetime))
@@ -145,10 +153,7 @@ namespace GVFS.Service.Updates
 
                 if (active != null)
                 {
-                    throw new UpdateConflictException(
-                        $"Update attempt {active.AttemptId:N} for version {active.ExpectedVersion} is active ({active.State}). " +
-                        $"A second package cannot be staged. {active.ResultMessage}",
-                        active);
+                    throw ActiveConflict(active);
                 }
 
                 this.ThrowIfCancelled(isCancelled);
@@ -192,6 +197,13 @@ namespace GVFS.Service.Updates
             return error is IOException || error is InvalidDataException || error is UnauthorizedAccessException || error is SecurityException ||
                 error is CryptographicException || error is InvalidOperationException || error is Win32Exception ||
                 error is AggregateException || error is OperationCanceledException;
+        }
+
+        private static UpdateConflictException ActiveConflict(UpdateAttempt active)
+        {
+            return new UpdateConflictException(
+                $"Update attempt {active.AttemptId:N} for version {active.ExpectedVersion} is active ({active.State}). " +
+                $"A second package cannot be staged. {active.ResultMessage}", active);
         }
 
         private static void Trace(ITracer tracer, string name, UpdateAttempt attempt)
