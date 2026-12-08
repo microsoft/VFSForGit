@@ -59,20 +59,28 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 .OrderByDescending(File.GetCreationTimeUtc).First();
             string oldLog = Path.Combine(this.Enlistment.GVFSLogsRoot, "gvfs_clone_20000101_000000.log");
             this.CreateExpiredLog(oldLog);
-            this.SetGate(true);
-            WaitFor(() => !File.Exists(oldLog), "The live gate did not start retention.");
-
             int offset = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Length;
+            this.SetGate(true);
+            WaitFor(
+                () => !File.Exists(oldLog) && HasAcceptedGateChange(mountLog, offset),
+                "The live gate did not start retention.");
+
+            offset = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Length;
             this.SetGate(false);
             WaitFor(
-                () => GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Substring(offset).Split('\n')
-                    .Any(line => line.Contains("GitConfigOptionsReloaded") && line.Contains("\"OptionsType\":\"LogRetentionOptions\"")),
+                () => HasAcceptedGateChange(mountLog, offset),
                 "The mount did not accept the disabled retention gate.");
             this.CreateExpiredLog(oldLog);
             File.Exists(oldLog).ShouldEqual(true);
             this.SetGate(true);
             WaitFor(() => !File.Exists(oldLog), "The live gate did not restart retention.");
             GitProcess.Invoke(this.Enlistment.RepoRoot, "config gvfs.mount-id").Trim().ShouldEqual(mountId);
+        }
+
+        private static bool HasAcceptedGateChange(string mountLog, int offset)
+        {
+            return GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog).Substring(offset).Split('\n')
+                .Any(line => line.Contains("GitConfigOptionsReloaded") && line.Contains("\"OptionsType\":\"LogRetentionOptions\""));
         }
 
         private static void WaitFor(Func<bool> condition, string message)
@@ -95,7 +103,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         {
             GitProcess.InvokeProcess(
                 this.Enlistment.RepoRoot,
-                "config --local gvfs.log-retention " + (enabled ? "true" : "false")).ExitCode.ShouldEqual(0);
+                "config --local gvfs.enable-log-retention " + (enabled ? "true" : "false")).ExitCode.ShouldEqual(0);
         }
 
         private void CreateExpiredLog(string path)

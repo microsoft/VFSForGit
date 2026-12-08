@@ -18,7 +18,7 @@ namespace GVFS.Common.Tracing
             string git = GVFSPlatform.Instance.GitInstallation.GetInstalledGitBinPath();
             if (string.IsNullOrEmpty(git))
             {
-                tracer.RelatedWarning(11410, "Cannot read gvfs.log-retention without Git. Log retention remains disabled.");
+                tracer.RelatedWarning(11410, "Cannot read gvfs.enable-log-retention without Git. Log retention remains disabled.");
                 return false;
             }
 
@@ -27,12 +27,12 @@ namespace GVFS.Common.Tracing
 
         internal static bool Read(ITracer tracer, LibGit2Repo.TryReadConfigBoolWithGit read)
         {
-            if (read(GVFSConstants.GitConfig.LogRetention, out bool? enabled, out string error))
+            if (read(GVFSConstants.GitConfig.EnableLogRetention, out bool? enabled, out string error))
             {
-                return enabled ?? GVFSConstants.GitConfig.LogRetentionDefault;
+                return enabled ?? GVFSConstants.GitConfig.EnableLogRetentionDefault;
             }
 
-            tracer.RelatedWarning(11411, "Cannot read gvfs.log-retention. Log retention remains disabled. " + error);
+            tracer.RelatedWarning(11411, "Cannot read gvfs.enable-log-retention. Log retention remains disabled. " + error);
             return false;
         }
     }

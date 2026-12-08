@@ -24,7 +24,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             {
                 using IsolatedGitEnvironment environment = new IsolatedGitEnvironment();
                 string globalPath = Path.Combine(environment.RootDirectory, "global.config");
-                File.WriteAllText(globalPath, "[gvfs]\nlog-retention = " + global + "\n");
+                File.WriteAllText(globalPath, "[gvfs]\nenable-log-retention = " + global + "\n");
                 Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", globalPath);
 
                 string repository = Path.Combine(environment.RootDirectory, "repo");
@@ -34,7 +34,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 File.WriteAllText(Path.Combine(dotGit, "HEAD"), "ref: refs/heads/main\n");
                 File.WriteAllText(
                     Path.Combine(dotGit, "config"),
-                    "[core]\nrepositoryformatversion = 0\nbare = false\n[gvfs]\nlog-retention = " + local + "\n");
+                    "[core]\nrepositoryformatversion = 0\nbare = false\n[gvfs]\nenable-log-retention = " + local + "\n");
 
                 using MockTracer tracer = new MockTracer();
                 LogRetentionConfiguration.IsEnabled(

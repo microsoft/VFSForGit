@@ -77,13 +77,18 @@ see collateral, including code and protocol names, which refer to the previous n
 
 ## Optional log retention
 
-Log retention is off by default. To enable retention for one repository, run this command from its `src` directory:
+`gvfs.enable-log-retention` is a Boolean switch that is `false` by default.
+It does not set an age or cleanup interval.
+The maximum age is fixed at 30 days.
+Cleanup runs at activation and every hour.
+
+To enable retention for one repository, run this command from its `src` directory:
 
 ```powershell
-git config --local gvfs.log-retention true
+git config --local gvfs.enable-log-retention true
 ```
 
-For future clones, use `git config --global gvfs.log-retention true` before `gvfs clone`.
+For future clones, use `git config --global gvfs.enable-log-retention true` before `gvfs clone`.
 Repository commands use the effective Git configuration. Clone uses non-repository configuration before the repository exists.
 
 The installed service and console service both use system Git configuration.
@@ -91,7 +96,7 @@ An interactive user's global configuration does not control the installed servic
 From an elevated terminal, enable service retention with:
 
 ```powershell
-git config --system gvfs.log-retention true
+git config --system gvfs.enable-log-retention true
 ```
 
 Running mounts use the shared Git configuration provider to refresh the gate.
@@ -130,10 +135,10 @@ If file metadata is inaccessible, the summary marks the byte totals as incomplet
 To disable retention for a repository, run:
 
 ```powershell
-git config --local gvfs.log-retention false
+git config --local gvfs.enable-log-retention false
 ```
 
-For services, use `git config --system gvfs.log-retention false` from an elevated terminal.
+For services, use `git config --system gvfs.enable-log-retention false` from an elevated terminal.
 New processes with retention disabled do not scan or delete logs, schedule retention work, or emit retention summaries.
 After a mount accepts `false`, retention stops its worker after any current cleanup pass completes.
 The shared configuration provider continues its normal refresh work.

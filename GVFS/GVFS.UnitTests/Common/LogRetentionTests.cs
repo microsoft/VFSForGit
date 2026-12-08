@@ -303,7 +303,7 @@ namespace GVFS.UnitTests.Common
             worker.ShouldEqual(null);
             tracer.RelatedEventNames.Count.ShouldEqual(0);
             tracer.RelatedWarningEvents.Count.ShouldEqual(0);
-            GVFSConstants.GitConfig.LogRetentionDefault.ShouldEqual(false);
+            GVFSConstants.GitConfig.EnableLogRetentionDefault.ShouldEqual(false);
         }
 
         [TestCase]
@@ -430,14 +430,14 @@ namespace GVFS.UnitTests.Common
             bool readSucceeds = true;
             Dictionary<string, string> values = new Dictionary<string, string>
             {
-                { GVFSConstants.GitConfig.LogRetention, "false" },
+                { GVFSConstants.GitConfig.EnableLogRetention, "false" },
             };
             using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                 tracer,
                 GitConfigOptionsProvider.CreateRegistrations(tracer),
                 (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string error) =>
                 {
-                    names.ShouldContain(name => name == GVFSConstants.GitConfig.LogRetention);
+                    names.ShouldContain(name => name == GVFSConstants.GitConfig.EnableLogRetention);
                     reads++;
                     snapshot = readSucceeds ? new GitConfigSnapshot(values) : null;
                     error = readSucceeds ? null : "Expected read failure.";
@@ -456,22 +456,22 @@ namespace GVFS.UnitTests.Common
                 "mock:\\retention-live-provider", tracer, options, () => directory);
             directory.ReadCount.ShouldEqual(0);
 
-            values[GVFSConstants.GitConfig.LogRetention] = "true";
+            values[GVFSConstants.GitConfig.EnableLogRetention] = "true";
             provider.Refresh();
             options.CurrentValue.Enabled.ShouldEqual(true);
             directory.Count.ShouldEqual(1);
-            values[GVFSConstants.GitConfig.LogRetention] = "invalid";
+            values[GVFSConstants.GitConfig.EnableLogRetention] = "invalid";
             values[GVFSConstants.GitConfig.MaxRetriesConfig] = "8";
             provider.Refresh();
             options.CurrentValue.Enabled.ShouldEqual(true);
             provider.GetRetryOptions().CurrentValue.MaxRetries.ShouldEqual(8);
             directory.ReadCount.ShouldEqual(2);
             readSucceeds = false;
-            values[GVFSConstants.GitConfig.LogRetention] = "false";
+            values[GVFSConstants.GitConfig.EnableLogRetention] = "false";
             provider.Refresh();
             options.CurrentValue.Enabled.ShouldEqual(true);
             readSucceeds = true;
-            values.Remove(GVFSConstants.GitConfig.LogRetention);
+            values.Remove(GVFSConstants.GitConfig.EnableLogRetention);
             provider.Refresh();
             options.CurrentValue.Enabled.ShouldEqual(false);
             directory.ReadCount.ShouldEqual(2);
@@ -496,7 +496,7 @@ namespace GVFS.UnitTests.Common
                     error = success ? null : "Invalid or inaccessible config.";
                     return success;
                 });
-            requestedKey.ShouldEqual(GVFSConstants.GitConfig.LogRetention);
+            requestedKey.ShouldEqual(GVFSConstants.GitConfig.EnableLogRetention);
             enabled.ShouldEqual(expected);
             tracer.RelatedWarningEvents.Count.ShouldEqual(warnings);
         }

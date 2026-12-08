@@ -67,8 +67,8 @@ namespace GVFS.Common
             public const string OptimisticCloneCheckout = GVFSPrefix + "optimistic-clone-checkout";
             public const bool OptimisticCloneCheckoutDefault = false;
 
-            public const string LogRetention = GVFSPrefix + "log-retention";
-            public const bool LogRetentionDefault = false;
+            public const string EnableLogRetention = GVFSPrefix + "enable-log-retention";
+            public const bool EnableLogRetentionDefault = false;
 
             /* Gates the CLI mount-progress display layer (progress phase strings surfaced
              * over the named pipe during `gvfs mount`). Disabled by default so stabilization

@@ -92,7 +92,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 output.Contains("LogRetentionSummary").ShouldEqual(enabled);
                 if (systemValue == "not-a-boolean")
                 {
-                    output.ShouldContain("Cannot read gvfs.log-retention");
+                    output.ShouldContain("Cannot read gvfs.enable-log-retention");
                 }
 
                 if (enabled)
@@ -303,8 +303,8 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
 
             string system = Path.Combine(this.root, "system.config");
             string global = Path.Combine(this.root, "global.config");
-            File.WriteAllText(system, systemValue == null ? string.Empty : "[gvfs]\nlog-retention = " + systemValue + "\n");
-            File.WriteAllText(global, "[gvfs]\nlog-retention = " + globalValue + "\n");
+            File.WriteAllText(system, systemValue == null ? string.Empty : "[gvfs]\nenable-log-retention = " + systemValue + "\n");
+            File.WriteAllText(global, "[gvfs]\nenable-log-retention = " + globalValue + "\n");
             Environment.SetEnvironmentVariable("GVFS_COMMON_APPDATA_ROOT", Path.Combine(this.root, "AppData"));
             Environment.SetEnvironmentVariable("GVFS_SECURE_DATA_ROOT", Path.Combine(this.root, "ProgramData"));
             Environment.SetEnvironmentVariable("GIT_CONFIG_SYSTEM", system);
