@@ -1,4 +1,5 @@
 using GVFS.Service.Updates;
+using GVFS.Platform.Windows;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -42,17 +43,19 @@ namespace GVFS.UnitTests.Service
             InstallerVerifier verifier = this.CreateVerifier(staged =>
             {
                 Assert.That(staged.Path, Does.StartWith(this.root + Path.DirectorySeparatorChar));
-                File.WriteAllText(this.source, "caller replacement");
+                Assert.Throws<IOException>(() => File.WriteAllText(this.source, "caller replacement"));
                 Assert.That(File.ReadAllText(staged.Path), Is.EqualTo("test signed bytes"));
                 Assert.Throws<IOException>(() => File.WriteAllText(staged.Path, "replacement"));
                 return this.Identity(Candidate);
             });
 
             string path;
-            using (AuthorizedPackage package = verifier.VerifyAndStage(this.source, Candidate))
+            using (AuthorizedPackage package = this.VerifySource(verifier))
             {
                 path = package.Path;
                 Assert.That(package.Identity.Version, Is.EqualTo(Candidate));
+                File.WriteAllText(this.source, "caller replacement");
+                Assert.That(File.ReadAllText(path), Is.EqualTo("test signed bytes"));
                 Assert.Throws<IOException>(() => File.Delete(path));
             }
 
@@ -64,7 +67,7 @@ namespace GVFS.UnitTests.Service
         public void TrustFailureRemovesCopyAndCannotReturnAuthorization()
         {
             InstallerVerifier verifier = this.CreateVerifier(_ => throw new CryptographicException("bad digest"));
-            Assert.Throws<CryptographicException>(() => verifier.VerifyAndStage(this.source, Candidate));
+            Assert.Throws<CryptographicException>(() => this.VerifySource(verifier));
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
         }
 
@@ -72,7 +75,7 @@ namespace GVFS.UnitTests.Service
         public void PolicyFailureRemovesCopy()
         {
             InstallerVerifier verifier = this.CreateVerifier(_ => this.Identity(new Version(2, 1, 200, 2)));
-            Assert.Throws<InvalidOperationException>(() => verifier.VerifyAndStage(this.source, Candidate));
+            Assert.Throws<InvalidOperationException>(() => this.VerifySource(verifier));
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
         }
 
@@ -81,7 +84,7 @@ namespace GVFS.UnitTests.Service
         {
             this.floors.Ratchet(new Version(2, 1, 300, 1));
             InstallerVerifier verifier = this.CreateVerifier(_ => this.Identity(Candidate));
-            InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => verifier.VerifyAndStage(this.source, Candidate));
+            InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => this.VerifySource(verifier));
             Assert.That(error.Message, Does.Contain("security floor"));
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
         }
@@ -98,7 +101,7 @@ namespace GVFS.UnitTests.Service
                 return this.Identity(Candidate);
             });
 
-            Assert.Throws<InvalidDataException>(() => verifier.VerifyAndStage(this.source, Candidate));
+            Assert.Throws<InvalidDataException>(() => this.VerifySource(verifier));
             Assert.That(verified, Is.False);
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
         }
@@ -113,7 +116,7 @@ namespace GVFS.UnitTests.Service
                 return this.Identity(Candidate);
             });
             Guid id;
-            using (AuthorizedPackage package = verifier.VerifyAndStage(this.source, Candidate))
+            using (AuthorizedPackage package = this.VerifySource(verifier))
             {
                 id = package.Id;
                 package.Retain();
@@ -123,7 +126,114 @@ namespace GVFS.UnitTests.Service
             InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => verifier.VerifyStaged(id, Candidate));
             Assert.That(error.Message, Does.Contain("security floor"));
             Assert.That(trustChecks, Is.EqualTo(2));
+            Assert.That(Directory.GetDirectories(this.root, "package-*"), Has.Length.EqualTo(1));
+            this.staging.Discard(id);
+        }
+
+        [Test]
+        public void FloorRaisedDuringTrustRejectsThePackage()
+        {
+            InstallerVerifier verifier = this.CreateVerifier(_ =>
+            {
+                this.floors.Ratchet(new Version(2, 1, 300, 1));
+                return this.Identity(Candidate);
+            });
+            Assert.Throws<InvalidOperationException>(() =>
+            {
+                using (AuthorizedPackage package = this.VerifySource(verifier))
+                {
+                }
+            });
+        }
+
+        [Test]
+        public void FailedReopenPreservesRetainedBytesForTheRecordOwner()
+        {
+            Guid id;
+            string path;
+            InstallerVerifier accepted = this.CreateVerifier(_ => this.Identity(Candidate));
+            using (AuthorizedPackage package = this.VerifySource(accepted))
+            {
+                id = package.Id;
+                path = package.Path;
+                package.Retain();
+            }
+
+            InstallerVerifier unavailable = this.CreateVerifier(_ => throw new CryptographicException("revocation unavailable"));
+            Assert.Throws<CryptographicException>(() => unavailable.VerifyStaged(id, Candidate));
+            Assert.That(File.Exists(path), Is.True);
+            this.staging.Discard(id);
+        }
+
+        [Test]
+        public void ProductionVerifierRejectsUnsignedBytesAndCleansThePrivateCopy()
+        {
+            File.Copy(Environment.ProcessPath, this.source, true);
+            InstallerVerifier verifier = this.CreateVerifier(InstallerVerifier.VerifyIdentity);
+            AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() => this.VerifySource(verifier));
+            Assert.That(error.TrustError, Is.EqualTo(unchecked((int)0x800B0100)));
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
+        }
+
+        [Test]
+        public void ProductionVerifierRejectsADifferentMicrosoftProductSigner()
+        {
+            File.Copy(typeof(object).Assembly.Location, this.source, true);
+            InstallerVerifier verifier = this.CreateVerifier(InstallerVerifier.VerifyIdentity);
+            CryptographicException error = Assert.Throws<CryptographicException>(() => this.VerifySource(verifier));
+            Assert.That(error.Message, Does.Contain("publisher"));
+            Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
+        }
+
+        [Test]
+        public void ProductionMetadataUsesFixedVersionAndNeverGuessesArchitecture()
+        {
+            File.Copy(typeof(object).Assembly.Location, this.source, true);
+            using (FileStream opened = LocalPackageFile.OpenRead(this.source))
+            using (StagedPackage staged = this.staging.Copy(opened))
+            {
+                PackageIdentity identity = InstallerVerifier.ReadIdentity(staged);
+                Assert.That(identity.Version.ToString(), Is.EqualTo(GVFS.Service.InstallLayout.GetBinaryVersion(staged.Path)));
+                Assert.That(identity.Architecture, Is.EqualTo(PackageArchitecture.Unknown));
+                Assert.That(identity.ProductName, Is.Not.EqualTo("VFS for Git"));
+            }
+        }
+
+        [Test]
+        public void RetainedTamperFailsProductionTrustWithoutDeletingTheRecordOwnersCopy()
+        {
+            File.Copy(typeof(object).Assembly.Location, this.source, true);
+            Guid id;
+            string path;
+            using (FileStream opened = LocalPackageFile.OpenRead(this.source))
+            using (StagedPackage staged = this.staging.Copy(opened))
+            {
+                id = staged.Id;
+                path = staged.Path;
+                staged.Retain();
+            }
+
+            using (FileStream changed = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                changed.Position = 1024;
+                int original = changed.ReadByte();
+                changed.Position = 1024;
+                changed.WriteByte((byte)(original ^ 1));
+            }
+
+            InstallerVerifier verifier = this.CreateVerifier(InstallerVerifier.VerifyIdentity);
+            AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() => verifier.VerifyStaged(id, Candidate));
+            Assert.That(error.TrustError, Is.EqualTo(unchecked((int)0x80096010)));
+            Assert.That(File.Exists(path), Is.True);
+            this.staging.Discard(id);
+        }
+
+        private AuthorizedPackage VerifySource(InstallerVerifier verifier)
+        {
+            using (FileStream openedAsCaller = LocalPackageFile.OpenRead(this.source))
+            {
+                return verifier.VerifyAndStage(openedAsCaller, Candidate);
+            }
         }
 
         private InstallerVerifier CreateVerifier(Func<StagedPackage, PackageIdentity> verify)

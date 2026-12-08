@@ -1,3 +1,4 @@
+using GVFS.Common;
 using Microsoft.Win32.SafeHandles;
 using System;
 using System.Collections.Generic;
@@ -10,11 +11,15 @@ using System.Security.Principal;
 namespace GVFS.Platform.Windows
 {
     /// <summary>
-    /// Pins a local directory and its ancestors against rename or deletion.
+    /// Validates local ancestor ACLs and pins the private directory against deletion.
     /// Existing unsafe state is rejected, not repaired or trusted after an ACL reset.
     /// </summary>
     public sealed class ProtectedDirectory : IDisposable
     {
+        private const uint OwnerAndDaclSecurityInformation = 0x5;
+        private const uint GenericAll = 0x10000000;
+        private const uint GenericWrite = 0x40000000;
+        private const int ErrorInsufficientBuffer = 122;
         private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         private static readonly SecurityIdentifier AdminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         private static readonly SecurityIdentifier TrustedInstallerSid = new SecurityIdentifier(
@@ -55,25 +60,41 @@ namespace GVFS.Platform.Windows
             }
 
             string path = this.GetChildPath(name);
-            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            uint desiredAccess = (uint)NativeMethods.FileAccess.READ_CONTROL;
+            if ((access & FileAccess.Read) != 0)
             {
-                throw new IOException($"Protected file '{path}' is a reparse point.");
+                desiredAccess |= (uint)NativeMethods.FileAccess.GENERIC_READ;
             }
 
-            FileStream stream = new FileStream(path, mode, access, share, 4096, FileOptions.WriteThrough);
+            if ((access & FileAccess.Write) != 0)
+            {
+                desiredAccess |= (uint)NativeMethods.FileAccess.GENERIC_WRITE;
+            }
+
+            uint disposition = mode == FileMode.CreateNew ? 1U : mode == FileMode.Open ? 3U : 4U;
+            SafeFileHandle handle = CreateFileW(
+                path, desiredAccess, (uint)share, IntPtr.Zero, disposition,
+                (uint)(NativeMethods.FileAttributes.FILE_FLAG_OPEN_REPARSE_POINT | NativeMethods.FileAttributes.FILE_FLAG_WRITE_THROUGH),
+                IntPtr.Zero);
             try
             {
-                FileSecurity security = new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+                ThrowIfInvalid(handle, path, false);
+                if ((File.GetAttributes(handle) & FileAttributes.ReparsePoint) != 0)
+                {
+                    throw new IOException($"Protected file '{path}' is a reparse point.");
+                }
+
+                FileSystemSecurity security = ReadSecurity(handle, false);
                 if (!HasSafeAccess(security, false, this.additionalTrustedOwner, out string error))
                 {
                     throw new UnauthorizedAccessException($"Protected file '{path}' is unsafe: {error}");
                 }
 
-                return stream;
+                return new FileStream(handle, access);
             }
             catch
             {
-                stream.Dispose();
+                handle.Dispose();
                 throw;
             }
         }
@@ -94,7 +115,7 @@ namespace GVFS.Platform.Windows
         public ProtectedDirectory CreateChild(string name)
         {
             string child = this.GetChildPath(name);
-            new DirectoryInfo(child).Create(this.CreateSecurity());
+            new DirectoryInfo(child).Create(CreateSecurity(this.additionalTrustedOwner));
             return OpenOrCreate(child, this.additionalTrustedOwner);
         }
 
@@ -102,11 +123,15 @@ namespace GVFS.Platform.Windows
         {
             string temporary = this.GetChildPath(temporaryName);
             string destination = this.GetChildPath(destinationName);
-            if (!MoveFileExW(temporary, destination, 0x1 | 0x8))
+            try
             {
-                throw new IOException(
-                    $"Could not commit protected state '{destination}'.",
-                    new Win32Exception(Marshal.GetLastPInvokeError()));
+                NativeMethods.MoveFile(
+                    temporary, destination,
+                    NativeMethods.MoveFileFlags.MoveFileReplaceExisting | NativeMethods.MoveFileFlags.MoveFileWriteThrough);
+            }
+            catch (Win32Exception error)
+            {
+                throw new IOException($"Could not commit protected state '{destination}'.", error);
             }
         }
 
@@ -155,7 +180,7 @@ namespace GVFS.Platform.Windows
                     bool last = i == components.Length - 1;
                     if (last && create)
                     {
-                        new DirectoryInfo(current).Create(result.CreateSecurity());
+                        new DirectoryInfo(current).Create(CreateSecurity(additionalTrustedOwner));
                     }
 
                     result.PinAndCheck(current, last);
@@ -174,12 +199,15 @@ namespace GVFS.Platform.Windows
             FileSystemSecurity security,
             bool privateDirectory,
             SecurityIdentifier additionalTrustedOwner,
-            out string error)
+            out string error,
+            bool volumeRoot = false)
         {
+            ArgumentNullException.ThrowIfNull(security);
+            bool privateObject = privateDirectory || security is FileSecurity;
             IdentityReference owner = security.GetOwner(typeof(SecurityIdentifier));
-            if (!IsTrusted(owner, additionalTrustedOwner) && (privateDirectory || !TrustedInstallerSid.Equals(owner)))
+            if (!IsTrusted(owner, additionalTrustedOwner) && (privateObject || !TrustedInstallerSid.Equals(owner)))
             {
-                error = "The owner is not trusted.";
+                error = $"The owner '{owner}' is not trusted.";
                 return false;
             }
 
@@ -189,10 +217,7 @@ namespace GVFS.Platform.Windows
                 return false;
             }
 
-            const FileSystemRights UnsafeFileRights = FileSystemRights.Write |
-                FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
-                FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
-            const FileSystemRights UnsafeAncestorRights = FileSystemRights.Delete |
+            const FileSystemRights UnsafeAncestorRights = FileSystemRights.Write | FileSystemRights.Delete |
                 FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
                 FileSystemRights.TakeOwnership;
             AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
@@ -205,22 +230,23 @@ namespace GVFS.Platform.Windows
             foreach (FileSystemAccessRule rule in rules)
             {
                 if (rule.AccessControlType != AccessControlType.Allow ||
-                    (!privateDirectory && (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0) ||
-                    IsTrusted(rule.IdentityReference, additionalTrustedOwner))
+                    (!privateObject && (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0) ||
+                    IsTrusted(rule.IdentityReference, additionalTrustedOwner) ||
+                    (!privateDirectory && security is DirectorySecurity && TrustedInstallerSid.Equals(rule.IdentityReference)))
                 {
                     continue;
                 }
 
-                FileSystemRights forbidden = security is DirectorySecurity && !privateDirectory
-                    ? UnsafeAncestorRights
-                    : UnsafeFileRights;
-                uint genericForbidden = security is DirectorySecurity && !privateDirectory
-                    ? 0x10000000U
-                    : 0x10000000U | 0x40000000U;
-                if (privateDirectory || (rule.FileSystemRights & forbidden) != 0 ||
-                    ((uint)rule.FileSystemRights & genericForbidden) != 0)
+                FileSystemRights forbidden = UnsafeAncestorRights;
+                if (volumeRoot)
                 {
-                    error = "The DACL grants untrusted access to protected state.";
+                    forbidden &= ~(FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories);
+                }
+
+                if (privateObject || (rule.FileSystemRights & forbidden) != 0 ||
+                    ((uint)rule.FileSystemRights & (GenericAll | GenericWrite)) != 0)
+                {
+                    error = $"The DACL grants '{rule.IdentityReference}' untrusted access ({rule.FileSystemRights}).";
                     return false;
                 }
             }
@@ -235,14 +261,14 @@ namespace GVFS.Platform.Windows
                 (additionalTrustedOwner != null && additionalTrustedOwner.Equals(identity));
         }
 
-        private DirectorySecurity CreateSecurity()
+        internal static DirectorySecurity CreateSecurity(SecurityIdentifier additionalTrustedOwner)
         {
             DirectorySecurity security = new DirectorySecurity();
             security.SetAccessRuleProtection(true, false);
-            security.SetOwner(this.additionalTrustedOwner ?? SystemSid);
-            foreach (SecurityIdentifier sid in this.additionalTrustedOwner == null
+            security.SetOwner(additionalTrustedOwner ?? SystemSid);
+            foreach (SecurityIdentifier sid in additionalTrustedOwner == null
                 ? new[] { SystemSid, AdminSid }
-                : new[] { SystemSid, AdminSid, this.additionalTrustedOwner })
+                : new[] { SystemSid, AdminSid, additionalTrustedOwner })
             {
                 security.AddAccessRule(new FileSystemAccessRule(
                     sid,
@@ -255,38 +281,103 @@ namespace GVFS.Platform.Windows
             return security;
         }
 
+        internal static bool IsProtectedAncestor(SafeFileHandle handle, bool volumeRoot)
+        {
+            return HasSafeAccess(ReadSecurity(handle, true), false, null, out _, volumeRoot);
+        }
+
         private void PinAndCheck(string path, bool privateDirectory)
         {
-            // Deny direct writes as well as deletion: ProgramData permits users
-            // to create children, but must not be retargeted while we traverse it.
-            // This does not deny access to separate child file objects.
-            SafeFileHandle handle = CreateFileW(path, 0x20000 | 0x80, 1, IntPtr.Zero, 3, 0x02000000 | 0x00200000, IntPtr.Zero);
-            if (handle.IsInvalid)
+            // Only private directories need share reservations. A user can hold
+            // an exclusive read handle on public ancestors; their ACLs instead
+            // prevent namespace changes. Permit atomic updates to child entries.
+            NativeMethods.FileAccess access = NativeMethods.FileAccess.READ_CONTROL | NativeMethods.FileAccess.FILE_READ_ATTRIBUTES;
+            if (privateDirectory)
             {
-                int nativeError = Marshal.GetLastPInvokeError();
-                handle.Dispose();
-                throw new IOException($"Could not pin protected directory '{path}'.", new Win32Exception(nativeError));
+                access |= NativeMethods.FileAccess.FILE_LIST_DIRECTORY;
             }
 
+            SafeFileHandle handle = CreateFileW(
+                path, (uint)access,
+                (uint)FileShare.ReadWrite, IntPtr.Zero, (uint)FileMode.Open,
+                (uint)(NativeMethods.FileAttributes.FILE_FLAG_BACKUP_SEMANTICS | NativeMethods.FileAttributes.FILE_FLAG_OPEN_REPARSE_POINT),
+                IntPtr.Zero);
             this.directories.Add(handle);
+            ThrowIfInvalid(handle, path, true);
             if ((File.GetAttributes(handle) & FileAttributes.ReparsePoint) != 0)
             {
                 throw new IOException($"Protected directory '{path}' is a reparse point.");
             }
 
-            DirectorySecurity security = new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
-            if (!HasSafeAccess(security, privateDirectory, this.additionalTrustedOwner, out string error))
+            FileSystemSecurity security = ReadSecurity(handle, true);
+            bool volumeRoot = string.Equals(System.IO.Path.GetPathRoot(path), path, StringComparison.OrdinalIgnoreCase);
+            if (!HasSafeAccess(security, privateDirectory, this.additionalTrustedOwner, out string error, volumeRoot))
             {
                 throw new UnauthorizedAccessException($"Protected directory '{path}' is unsafe: {error}");
             }
+        }
+
+        private static FileSystemSecurity ReadSecurity(SafeFileHandle handle, bool directory)
+        {
+            if (!GetKernelObjectSecurity(handle, OwnerAndDaclSecurityInformation, null, 0, out uint required) &&
+                Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer)
+            {
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not read the protected handle security descriptor.");
+            }
+
+            byte[] descriptor = new byte[required];
+            if (!GetKernelObjectSecurity(handle, OwnerAndDaclSecurityInformation, descriptor, required, out _))
+            {
+                throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not read the protected handle security descriptor.");
+            }
+
+            FileSystemSecurity security = directory ? new DirectorySecurity() : new FileSecurity();
+            security.SetSecurityDescriptorBinaryForm(descriptor, AccessControlSections.Owner | AccessControlSections.Access);
+            return security;
+        }
+
+        private static void ThrowIfInvalid(SafeFileHandle handle, string path, bool directory)
+        {
+            if (!handle.IsInvalid)
+            {
+                return;
+            }
+
+            int error = Marshal.GetLastPInvokeError();
+            if (error == 2 || error == 3)
+            {
+                if (directory || error == 3)
+                {
+                    throw new DirectoryNotFoundException($"Protected directory '{path}' is missing.");
+                }
+
+                throw new FileNotFoundException("The protected file is missing.", path);
+            }
+
+            Win32Exception cause = new Win32Exception(error);
+            if (error == 32 || error == 33)
+            {
+                throw new ProtectedStateBusyException(path, cause);
+            }
+
+            throw new IOException($"Could not open protected state '{path}'.", cause);
         }
 
         [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle CreateFileW(
             string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
-        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+        [DllImport("advapi32.dll", ExactSpelling = true, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool MoveFileExW(string source, string destination, uint flags);
+        private static extern bool GetKernelObjectSecurity(
+            SafeFileHandle handle, uint information, [Out] byte[] descriptor, uint length, out uint required);
+    }
+
+    public sealed class ProtectedStateBusyException : IOException
+    {
+        internal ProtectedStateBusyException(string path, Exception cause)
+            : base($"Protected state '{path}' is in use. Retry the request after the active operation ends.", cause)
+        {
+        }
     }
 }

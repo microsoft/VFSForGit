@@ -1,10 +1,13 @@
 using GVFS.Platform.Windows;
+using GVFS.Common;
 using GVFS.Service.Updates;
 using NUnit.Framework;
+using Microsoft.Win32.SafeHandles;
 using System;
 using System.IO;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Runtime.InteropServices;
 
 namespace GVFS.UnitTests.Service
 {
@@ -66,7 +69,7 @@ namespace GVFS.UnitTests.Service
             string path = Path.Combine(this.root, SecurityFloorStore.FloorFileName);
             using (FileStream held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                Assert.Throws<IOException>(() => this.store.Ratchet(new Version(1, 0, 0, 0)));
+                Assert.Throws<ProtectedStateBusyException>(() => this.store.Ratchet(new Version(1, 0, 0, 0)));
             }
 
             Assert.That(this.store.Ratchet(new Version(1, 0, 0, 0)), Is.EqualTo(new Version(2, 1, 100, 1)));
@@ -78,7 +81,7 @@ namespace GVFS.UnitTests.Service
             this.Initialize();
             using (FileStream held = new FileStream(Path.Combine(this.root, SecurityFloorStore.LockFileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             {
-                Assert.Throws<IOException>(() => this.store.Ratchet(new Version(2, 1, 900, 1)));
+                Assert.Throws<ProtectedStateBusyException>(() => this.store.Ratchet(new Version(2, 1, 900, 1)));
             }
 
             Assert.That(this.store.Ratchet(new Version(1, 0, 0, 0)), Is.EqualTo(new Version(2, 1, 100, 1)));
@@ -164,10 +167,11 @@ namespace GVFS.UnitTests.Service
         [Test]
         public void ProductionAclPolicyRejectsUserOwnershipAndNullDacl()
         {
+            SecurityIdentifier unrelatedUser = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
             DirectorySecurity userOwned = new DirectorySecurity();
-            userOwned.SetOwner(this.owner);
+            userOwned.SetOwner(unrelatedUser);
             userOwned.SetAccessRuleProtection(true, false);
-            userOwned.AddAccessRule(new FileSystemAccessRule(this.owner, FileSystemRights.FullControl, AccessControlType.Allow));
+            userOwned.AddAccessRule(new FileSystemAccessRule(unrelatedUser, FileSystemRights.FullControl, AccessControlType.Allow));
             Assert.That(ProtectedDirectory.HasSafeAccess(userOwned, true, out _), Is.False);
 
             DirectorySecurity absentDacl = new DirectorySecurity();
@@ -189,6 +193,104 @@ namespace GVFS.UnitTests.Service
                 AccessControlType.Allow));
             Assert.That(ProtectedDirectory.HasSafeAccess(security, true, out _), Is.False);
         }
+
+        [Test]
+        public void EmptyProtectedDirectoryCannotBeRenamedWhilePinned()
+        {
+            using (ProtectedDirectory pinned = ProtectedDirectory.OpenOrCreate(this.root, this.owner))
+            {
+                Assert.Throws<IOException>(() => Directory.Move(this.root, this.root + "-renamed"));
+            }
+        }
+
+        [Test]
+        public void ProductionDescriptorIsPrivateAndAcceptsOnlySystemAndAdministrators()
+        {
+            DirectorySecurity security = ProtectedDirectory.CreateSecurity(null);
+            Assert.That(security.AreAccessRulesProtected, Is.True);
+            Assert.That(security.GetOwner(typeof(SecurityIdentifier)).Value, Is.EqualTo("S-1-5-18"));
+            AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            Assert.That(rules.Count, Is.EqualTo(2));
+            foreach (FileSystemAccessRule rule in rules)
+            {
+                Assert.That(rule.IdentityReference.Value, Is.AnyOf("S-1-5-18", "S-1-5-32-544"));
+                Assert.That(rule.FileSystemRights, Is.EqualTo(FileSystemRights.FullControl));
+                Assert.That(rule.InheritanceFlags, Is.EqualTo(InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit));
+            }
+
+            Assert.That(ProtectedDirectory.HasSafeAccess(security, true, out string error), Is.True, error);
+        }
+
+        [TestCase("WD")]
+        [TestCase("DC")]
+        [TestCase("DT")]
+        [TestCase("DC")]
+        [TestCase("CR")]
+        [TestCase("WO")]
+        [TestCase("GW")]
+        [TestCase("GA")]
+        public void WritableAncestorsAreRejected(string rights)
+        {
+            DirectorySecurity security = new DirectorySecurity();
+            security.SetSecurityDescriptorSddlForm($"O:SYD:P(A;;FA;;;SY)(A;;{rights};;;BU)");
+            Assert.That(ProtectedDirectory.HasSafeAccess(security, false, out _), Is.False);
+        }
+
+        [Test]
+        public void WindowsProtectedParentAndVolumeRootRulesAreAccepted()
+        {
+            const string TrustedInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+            DirectorySecurity parent = new DirectorySecurity();
+            parent.SetSecurityDescriptorSddlForm(
+                $"O:{TrustedInstaller}D:P(A;;FA;;;{TrustedInstaller})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)(A;OICIIO;GA;;;CO)");
+            Assert.That(ProtectedDirectory.HasSafeAccess(parent, false, out string error), Is.True, error);
+
+            DirectorySecurity volume = new DirectorySecurity();
+            volume.SetSecurityDescriptorSddlForm($"O:{TrustedInstaller}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;LC;;;AU)(A;OICIIO;GWGRGXSD;;;AU)");
+            Assert.That(ProtectedDirectory.HasSafeAccess(volume, false, null, out error, true), Is.True, error);
+            Assert.That(ProtectedDirectory.HasSafeAccess(volume, false, out _), Is.False);
+        }
+
+        [Test]
+        public void PrivateFilesRejectUntrustedReadersAndEmptyDacls()
+        {
+            FileSecurity readable = new FileSecurity();
+            readable.SetSecurityDescriptorSddlForm("O:SYD:P(A;;FA;;;SY)(A;;GR;;;BU)");
+            Assert.That(ProtectedDirectory.HasSafeAccess(readable, false, out _), Is.False);
+            DirectorySecurity empty = new DirectorySecurity();
+            empty.SetSecurityDescriptorSddlForm("O:SYD:P");
+            Assert.That(ProtectedDirectory.HasSafeAccess(empty, true, out _), Is.False);
+        }
+
+        [Test]
+        public void FinalDecisionHoldsTheFloorGate()
+        {
+            this.store.WithFloor(new Version(2, 1, 100, 1), floor =>
+            {
+                Assert.That(floor, Is.EqualTo(new Version(2, 1, 100, 1)));
+                Assert.Throws<ProtectedStateBusyException>(() => this.store.Ratchet(new Version(2, 1, 900, 1)));
+                return true;
+            });
+            Assert.That(this.store.Ratchet(new Version(1, 0, 0, 0)), Is.EqualTo(new Version(2, 1, 100, 1)));
+        }
+
+        [Test]
+        public void ASharedAncestorsReadHandleCannotBlockProtectedState()
+        {
+            using (SafeFileHandle held = CreateFileW(
+                this.parent, (uint)NativeMethods.FileAccess.FILE_LIST_DIRECTORY, (uint)FileShare.None,
+                IntPtr.Zero, (uint)FileMode.Open,
+                (uint)(NativeMethods.FileAttributes.FILE_FLAG_BACKUP_SEMANTICS | NativeMethods.FileAttributes.FILE_FLAG_OPEN_REPARSE_POINT),
+                IntPtr.Zero))
+            {
+                Assert.That(held.IsInvalid, Is.False);
+                Assert.That(this.store.Ratchet(new Version(2, 1, 100, 1)), Is.EqualTo(new Version(2, 1, 100, 1)));
+            }
+        }
+
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
         private void Initialize()
         {

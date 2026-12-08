@@ -1,5 +1,7 @@
+using GVFS.Common;
 using Microsoft.Win32.SafeHandles;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -9,6 +11,8 @@ namespace GVFS.Platform.Windows
 {
     public static class LocalPackageFile
     {
+        private const uint FileTypeDisk = 1;
+
         public static bool IsLocalPathSyntax(string path)
         {
             if (string.IsNullOrEmpty(path) || path.Length < 4 ||
@@ -59,24 +63,102 @@ namespace GVFS.Platform.Windows
                 throw new IOException("The package path must name a file on a fixed local drive.");
             }
 
-            FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            List<SafeFileHandle> parents = new List<SafeFileHandle>();
             try
             {
-                string finalPath = GetFinalPath(stream.SafeFileHandle);
-                if (!finalPath.StartsWith(@"\\?\", StringComparison.Ordinal) ||
-                    !IsLocalPathSyntax(finalPath.Substring(4)) ||
-                    new DriveInfo(finalPath.Substring(4, 3)).DriveType != DriveType.Fixed ||
-                    GetFileType(stream.SafeFileHandle) != 1)
+                string current = path.Substring(0, 3);
+                string[] components = path.Substring(3).Split('\\');
+                for (int i = 0; i < components.Length; ++i)
                 {
-                    throw new IOException("The package handle does not resolve to a file on a fixed local drive.");
+                    SafeFileHandle parent = CreateFileW(
+                        current,
+                        (uint)(NativeMethods.FileAccess.READ_CONTROL | NativeMethods.FileAccess.FILE_READ_ATTRIBUTES),
+                        (uint)FileShare.ReadWrite, IntPtr.Zero, (uint)FileMode.Open,
+                        (uint)(NativeMethods.FileAttributes.FILE_FLAG_BACKUP_SEMANTICS | NativeMethods.FileAttributes.FILE_FLAG_OPEN_REPARSE_POINT),
+                        IntPtr.Zero);
+                    parents.Add(parent);
+                    RejectInvalidOrReparse(parent, current);
+                    if (!ProtectedDirectory.IsProtectedAncestor(parent, i == 0))
+                    {
+                        SafeFileHandle pin = CreateFileW(
+                            current,
+                            (uint)(NativeMethods.FileAccess.FILE_TRAVERSE | NativeMethods.FileAccess.FILE_READ_ATTRIBUTES),
+                            (uint)FileShare.Read, IntPtr.Zero, (uint)FileMode.Open,
+                            (uint)(NativeMethods.FileAttributes.FILE_FLAG_BACKUP_SEMANTICS | NativeMethods.FileAttributes.FILE_FLAG_OPEN_REPARSE_POINT),
+                            IntPtr.Zero);
+                        parents.Add(pin);
+                        RejectInvalidOrReparse(pin, current);
+                    }
+
+                    current = Path.Combine(current, components[i]);
                 }
 
-                return stream;
+                SafeFileHandle file = CreateFileW(
+                    path, (uint)NativeMethods.FileAccess.GENERIC_READ, (uint)FileShare.Read,
+                    IntPtr.Zero, (uint)FileMode.Open,
+                    (uint)(NativeMethods.FileAttributes.FILE_FLAG_OPEN_REPARSE_POINT | NativeMethods.FileAttributes.FILE_FLAG_SEQUENTIAL_SCAN),
+                    IntPtr.Zero);
+                try
+                {
+                    RejectInvalidOrReparse(file, path);
+                    FileStream stream = new FileStream(file, FileAccess.Read);
+                    try
+                    {
+                        ValidateReadHandle(stream);
+                        return stream;
+                    }
+                    catch
+                    {
+                        stream.Dispose();
+                        throw;
+                    }
+                }
+                catch
+                {
+                    file.Dispose();
+                    throw;
+                }
             }
-            catch
+            finally
             {
-                stream.Dispose();
-                throw;
+                for (int i = parents.Count - 1; i >= 0; --i)
+                {
+                    parents[i].Dispose();
+                }
+            }
+        }
+
+        public static void ValidateReadHandle(FileStream source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            if (!source.CanRead || GetFileType(source.SafeFileHandle) != FileTypeDisk ||
+                (File.GetAttributes(source.SafeFileHandle) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            {
+                throw new IOException("The package source must be a readable regular file.");
+            }
+
+            string finalPath = GetFinalPath(source.SafeFileHandle);
+            if (!IsLocalFinalPath(finalPath) || new DriveInfo(finalPath.Substring(4, 3)).DriveType != DriveType.Fixed)
+            {
+                throw new IOException("The package handle does not resolve to a file on a fixed local drive.");
+            }
+        }
+
+        internal static bool IsLocalFinalPath(string path)
+        {
+            return path != null && path.StartsWith(@"\\?\", StringComparison.Ordinal) && IsLocalPathSyntax(path.Substring(4));
+        }
+
+        private static void RejectInvalidOrReparse(SafeFileHandle handle, string path)
+        {
+            if (handle.IsInvalid)
+            {
+                throw new IOException($"Could not open package source '{path}'.", new Win32Exception(Marshal.GetLastPInvokeError()));
+            }
+
+            if ((File.GetAttributes(handle) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new IOException($"Package source '{path}' is a reparse point.");
             }
         }
 
@@ -97,5 +179,9 @@ namespace GVFS.Platform.Windows
 
         [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
         private static extern uint GetFileType(SafeFileHandle file);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(
+            string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
     }
 }

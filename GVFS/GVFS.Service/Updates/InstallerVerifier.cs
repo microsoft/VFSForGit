@@ -1,6 +1,7 @@
 using GVFS.Platform.Windows;
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -38,9 +39,9 @@ namespace GVFS.Service.Updates
             this.verifyIdentity = verifyIdentity;
         }
 
-        public AuthorizedPackage VerifyAndStage(string sourcePath, Version expectedVersion)
+        public AuthorizedPackage VerifyAndStage(FileStream source, Version expectedVersion)
         {
-            return this.Verify(() => this.staging.Copy(sourcePath), expectedVersion);
+            return this.Verify(() => this.staging.Copy(source), expectedVersion);
         }
 
         public AuthorizedPackage VerifyStaged(Guid id, Version expectedVersion)
@@ -55,18 +56,21 @@ namespace GVFS.Service.Updates
                 throw new ArgumentException("The expected version must be a four-part PE version.", nameof(expectedVersion));
             }
 
-            Version floor = this.floors.Ratchet(PackageAuthorizationPolicy.CompiledSecurityFloor);
+            this.floors.Ratchet(PackageAuthorizationPolicy.CompiledSecurityFloor);
             StagedPackage package = openPackage();
             try
             {
                 PackageIdentity identity = this.verifyIdentity(package);
-                if (!this.policy.TryAuthorize(
-                    identity, expectedVersion, PackageAuthorizationPolicy.GetProcessArchitecture(), floor, out string error))
+                return this.floors.WithFloor(PackageAuthorizationPolicy.CompiledSecurityFloor, floor =>
                 {
-                    throw new InvalidOperationException(error);
-                }
+                    if (!this.policy.TryAuthorize(
+                        identity, expectedVersion, PackageAuthorizationPolicy.GetProcessArchitecture(), floor, out string error))
+                    {
+                        throw new InvalidOperationException(error);
+                    }
 
-                return new AuthorizedPackage(package, identity);
+                    return new AuthorizedPackage(package, identity);
+                });
             }
             catch (Exception failure)
             {
@@ -83,7 +87,7 @@ namespace GVFS.Service.Updates
             }
         }
 
-        private static PackageIdentity VerifyIdentity(StagedPackage package)
+        internal static PackageIdentity VerifyIdentity(StagedPackage package)
         {
             using (X509Certificate2 certificate = AuthenticodeVerifier.Verify(package.Path, package.File.SafeFileHandle))
             {
@@ -93,9 +97,13 @@ namespace GVFS.Service.Updates
                 }
             }
 
+            return ReadIdentity(package);
+        }
+
+        internal static PackageIdentity ReadIdentity(StagedPackage package)
+        {
             FileVersionInfo info = FileVersionInfo.GetVersionInfo(package.Path);
             Version version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
-
             // Inno 6.4 uses the same bootstrapper PE architecture for
             // different payloads. Its VERSIONINFO does not identify payload
             // architecture. Never infer it from the caller or file name.
@@ -121,6 +129,11 @@ namespace GVFS.Service.Updates
         public void Retain()
         {
             this.package.Retain();
+        }
+
+        public void DeleteOnDispose()
+        {
+            this.package.DeleteOnDispose();
         }
 
         public void Dispose()

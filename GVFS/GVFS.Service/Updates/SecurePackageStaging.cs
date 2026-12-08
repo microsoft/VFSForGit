@@ -7,6 +7,7 @@ namespace GVFS.Service.Updates
 {
     public sealed class SecurePackageStaging
     {
+        public const long MaximumPackageBytes = 512L * 1024 * 1024;
         private readonly string rootPath;
         private readonly SecurityIdentifier additionalTrustedOwner;
 
@@ -21,79 +22,152 @@ namespace GVFS.Service.Updates
             this.additionalTrustedOwner = additionalTrustedOwner;
         }
 
-        // A direct ProgramData child avoids the user-writable legacy service
-        // data tree. The private root is never supplied by a pipe request.
         public static string MachineRootPath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "GVFS.UpdateBroker");
+            WindowsPlatform.GetSecureDataRootForGVFSImplementation(), "UpdateBroker");
 
-        public StagedPackage Copy(string sourcePath)
+        /// <summary>
+        /// The request handler must open the source as the pipe caller, then
+        /// revert to the service identity before this call. This method does not
+        /// impersonate or take ownership of the source stream.
+        /// </summary>
+        public StagedPackage Copy(FileStream source)
         {
-            using (FileStream source = LocalPackageFile.OpenRead(sourcePath))
+            LocalPackageFile.ValidateReadHandle(source);
+            ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.rootPath, this.additionalTrustedOwner);
+            ProtectedDirectory directory = null;
+            StagedPackage package = null;
+            try
             {
-                ProtectedDirectory root = ProtectedDirectory.OpenOrCreate(this.rootPath, this.additionalTrustedOwner);
-                ProtectedDirectory directory = null;
-                StagedPackage package = null;
+                Guid id = Guid.NewGuid();
+                directory = root.CreateChild(GetDirectoryName(id));
+                package = new StagedPackage(id, root, directory, false);
+                using (FileStream destination = directory.OpenFile(
+                    StagedPackage.InstallerFileName, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    CopyBounded(source, destination, MaximumPackageBytes);
+                    destination.Flush(true);
+                }
+
+                package.OpenReadHandle();
+                return package;
+            }
+            catch (Exception failure)
+            {
                 try
                 {
-                    Guid id = Guid.NewGuid();
-                    directory = root.CreateChild(GetDirectoryName(id));
-                    package = new StagedPackage(id, root, directory);
-                    using (FileStream destination = directory.OpenFile(
-                        StagedPackage.InstallerFileName, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    if (package != null)
                     {
-                        source.CopyTo(destination);
-                        destination.Flush(true);
+                        package.Dispose();
                     }
-
-                    package.OpenReadHandle();
-                    return package;
+                    else
+                    {
+                        directory?.Dispose();
+                        root.Dispose();
+                    }
                 }
-                catch (Exception failure)
+                catch (Exception cleanupFailure)
                 {
-                    try
-                    {
-                        if (package != null)
-                        {
-                            package.Dispose();
-                        }
-                        else
-                        {
-                            directory?.Dispose();
-                            root.Dispose();
-                        }
-                    }
-
-                    catch (Exception cleanupFailure)
-                    {
-                        throw new AggregateException("Package staging and cleanup both failed.", failure, cleanupFailure);
-                    }
-
-                    throw;
+                    throw new AggregateException("Package staging and cleanup both failed.", failure, cleanupFailure);
                 }
+
+                throw;
             }
         }
 
         public StagedPackage Open(Guid id)
         {
-            if (id == Guid.Empty)
-            {
-                throw new ArgumentException("A package ID is required.", nameof(id));
-            }
-
+            ValidateId(id);
             ProtectedDirectory root = ProtectedDirectory.OpenExisting(this.rootPath, this.additionalTrustedOwner);
             ProtectedDirectory directory = null;
+            StagedPackage package = null;
             try
             {
                 directory = ProtectedDirectory.OpenExisting(root.GetChildPath(GetDirectoryName(id)), this.additionalTrustedOwner);
-                StagedPackage package = new StagedPackage(id, root, directory);
+                package = new StagedPackage(id, root, directory, true);
                 package.OpenReadHandle();
                 return package;
             }
             catch
             {
+                package?.Dispose();
                 directory?.Dispose();
                 root.Dispose();
                 throw;
+            }
+        }
+
+        /// <summary>
+        /// The durable record owner calls this after a terminal result or expiry.
+        /// Missing bytes are already discarded. Active leases, unsafe state, and
+        /// unexpected files fail explicitly. Installed payloads are never touched.
+        /// </summary>
+        public void Discard(Guid id)
+        {
+            ValidateId(id);
+            ProtectedDirectory root;
+            try
+            {
+                root = ProtectedDirectory.OpenExisting(this.rootPath, this.additionalTrustedOwner);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return;
+            }
+
+            using (root)
+            {
+                ProtectedDirectory directory;
+                try
+                {
+                    directory = ProtectedDirectory.OpenExisting(root.GetChildPath(GetDirectoryName(id)), this.additionalTrustedOwner);
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    return;
+                }
+
+                using (directory)
+                {
+                    using (FileStream lease = directory.OpenFile(
+                        StagedPackage.LeaseFileName, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Delete))
+                    {
+                        StagedPackage.DeleteKnownFiles(directory);
+                    }
+                }
+
+                try
+                {
+                    Directory.Delete(directory.Path);
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    // A concurrent terminal cleanup already removed the directory.
+                }
+            }
+        }
+
+        internal static void CopyBounded(Stream source, Stream destination, long maximumBytes)
+        {
+            byte[] buffer = new byte[81920];
+            long copied = 0;
+            int read;
+            while ((read = source.Read(buffer, 0, (int)Math.Min(buffer.Length, maximumBytes - copied + 1))) != 0)
+            {
+                if (read > maximumBytes - copied)
+                {
+                    throw new InvalidDataException($"The package exceeds the maximum size of {maximumBytes} bytes.");
+                }
+
+                destination.Write(buffer, 0, read);
+                copied += read;
+            }
+        }
+
+        private static void ValidateId(Guid id)
+        {
+            if (id == Guid.Empty)
+            {
+                throw new ArgumentException("A package ID is required.", nameof(id));
             }
         }
 
@@ -104,24 +178,29 @@ namespace GVFS.Service.Updates
     }
 
     /// <summary>
-    /// Owns the secure copy and its read-only, deny-write/deny-delete handle.
-    /// Keep this lease alive until every consumer of the installer exits.
-    /// Disposal removes only this package, never other packages or payloads.
+    /// Owns an exclusive package lease and a read-only installer handle that
+    /// denies writes and deletion. Keep the lease until all installer consumers
+    /// exit. Reopened packages stay on disk unless their owner requests deletion.
     /// </summary>
     public sealed class StagedPackage : IDisposable
     {
         internal const string InstallerFileName = "SetupGVFS.exe";
+        internal const string LeaseFileName = "package.lease";
         private readonly ProtectedDirectory root;
         private readonly ProtectedDirectory directory;
+        private readonly FileStream lease;
         private FileStream file;
         private bool disposed;
         private bool retained;
 
-        internal StagedPackage(Guid id, ProtectedDirectory root, ProtectedDirectory directory)
+        internal StagedPackage(Guid id, ProtectedDirectory root, ProtectedDirectory directory, bool existing)
         {
             this.Id = id;
             this.root = root;
             this.directory = directory;
+            this.retained = existing;
+            this.lease = directory.OpenFile(
+                LeaseFileName, existing ? FileMode.Open : FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete);
         }
 
         public Guid Id { get; }
@@ -146,30 +225,32 @@ namespace GVFS.Service.Updates
 
         internal FileStream File => this.file;
 
-        /// <summary>
-        /// Leaves the private copy on disk after disposal. A later consumer must
-        /// reopen by ID and repeat trust and authorization, not trust a record path.
-        /// </summary>
         public void Retain()
         {
             ObjectDisposedException.ThrowIf(this.disposed, this);
             this.retained = true;
         }
 
+        public void DeleteOnDispose()
+        {
+            ObjectDisposedException.ThrowIf(this.disposed, this);
+            this.retained = false;
+        }
+
         public void Dispose()
         {
             if (!this.disposed)
             {
-                string path = this.Path;
                 this.disposed = true;
                 try
                 {
                     this.file?.Dispose();
                     if (!this.retained)
                     {
-                        System.IO.File.Delete(path);
+                        DeleteKnownFiles(this.directory);
                     }
 
+                    this.lease.Dispose();
                     this.directory.Dispose();
                     if (!this.retained)
                     {
@@ -178,10 +259,30 @@ namespace GVFS.Service.Updates
                 }
                 finally
                 {
+                    this.lease.Dispose();
                     this.directory.Dispose();
                     this.root.Dispose();
                 }
             }
+        }
+
+        internal static void DeleteKnownFiles(ProtectedDirectory directory)
+        {
+            try
+            {
+                using (FileStream existing = directory.OpenFile(InstallerFileName, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                }
+            }
+            catch (FileNotFoundException)
+            {
+                // Cleanup after an interrupted deletion does not need the installer.
+            }
+
+            System.IO.File.Delete(directory.GetChildPath(InstallerFileName));
+            // Mark the lease for deletion while it still excludes new owners.
+            // Reopen requires this marker and cannot recreate it.
+            System.IO.File.Delete(directory.GetChildPath(LeaseFileName));
         }
 
         internal void OpenReadHandle()

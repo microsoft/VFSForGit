@@ -6,10 +6,15 @@ using System.Text;
 
 namespace GVFS.Service.Updates
 {
+    /// <summary>
+    /// The cross-broker format is a canonical four-part ASCII version without a
+    /// newline. Preserve this format and the highest floor during repair.
+    /// </summary>
     public sealed class SecurityFloorStore
     {
         internal const string FloorFileName = "security-floor";
         internal const string LockFileName = "security-floor.lock";
+        private const int MaximumFloorBytes = 64;
         private readonly string rootPath;
         private readonly SecurityIdentifier additionalTrustedOwner;
 
@@ -25,11 +30,21 @@ namespace GVFS.Service.Updates
         }
 
         /// <summary>
-        /// Call at broker startup and before package authorization. Failure
-        /// disables broker updates; it must not fall back to the compiled floor.
+        /// Call at broker startup. State failures deny the update, not fall back
+        /// to a compiled floor. ProtectedStateBusyException means retry later.
         /// </summary>
         public Version Ratchet(Version compiledFloor)
         {
+            return this.WithFloor(compiledFloor, floor => floor);
+        }
+
+        /// <summary>
+        /// Makes the final authorization decision under the persistent floor
+        /// gate. The callback must not wait or recursively acquire this gate.
+        /// </summary>
+        public TResult WithFloor<TResult>(Version compiledFloor, Func<Version, TResult> authorize)
+        {
+            ArgumentNullException.ThrowIfNull(authorize);
             if (!PackageAuthorizationPolicy.IsPackageVersion(compiledFloor))
             {
                 throw new ArgumentException("The security floor must be a four-part PE version.", nameof(compiledFloor));
@@ -43,7 +58,7 @@ namespace GVFS.Service.Updates
                 {
                     using (FileStream state = root.OpenFile(FloorFileName, FileMode.Open, FileAccess.Read, FileShare.Read))
                     {
-                        if (state.Length > 64)
+                        if (state.Length > MaximumFloorBytes)
                         {
                             throw new InvalidDataException("The protected security floor is too large.");
                         }
@@ -55,7 +70,9 @@ namespace GVFS.Service.Updates
                                 !PackageAuthorizationPolicy.IsPackageVersion(storedFloor) ||
                                 !string.Equals(text, storedFloor.ToString(), StringComparison.Ordinal))
                             {
-                                throw new InvalidDataException("The protected security floor is corrupt. Repair requires an administrator.");
+                                throw new InvalidDataException(
+                                    $"The protected security floor '{root.GetChildPath(FloorFileName)}' is corrupt. " +
+                                    "An administrator must restore the last known floor without reducing it.");
                             }
                         }
                     }
@@ -82,13 +99,22 @@ namespace GVFS.Service.Updates
 
                         root.CommitFile(temporaryName, FloorFileName);
                     }
-                    finally
+                    catch (Exception failure)
                     {
-                        File.Delete(temporaryPath);
+                        try
+                        {
+                            File.Delete(temporaryPath);
+                        }
+                        catch (Exception cleanupFailure)
+                        {
+                            throw new AggregateException("Security-floor persistence and cleanup both failed.", failure, cleanupFailure);
+                        }
+
+                        throw;
                     }
                 }
 
-                return effectiveFloor;
+                return authorize(effectiveFloor);
             }
         }
     }
