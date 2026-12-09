@@ -89,6 +89,14 @@ namespace GVFS.Service.Updates
             }
         }
 
+        internal UpdateAttempt Recommit(Guid attemptId, long revision)
+        {
+            using (Session session = this.Acquire())
+            {
+                return session.Recommit(attemptId, revision);
+            }
+        }
+
         internal Session Acquire()
         {
             ProtectedDirectory root = this.OpenRoot();
@@ -290,6 +298,7 @@ namespace GVFS.Service.Updates
                 {
                     (UpdateAttemptState.Staging, UpdateAttemptState.Staged) => true,
                     (UpdateAttemptState.Staged, UpdateAttemptState.Launching) => true,
+                    (UpdateAttemptState.Launching, UpdateAttemptState.Launching) => helperProcessId > 0 && helperStartTimeUtc.HasValue,
                     (UpdateAttemptState.Launching, UpdateAttemptState.Running) => true,
                     (UpdateAttemptState.Running, UpdateAttemptState.InstallerExited) => true,
                     (UpdateAttemptState.InstallerExited, UpdateAttemptState.Succeeded) => true,
@@ -347,6 +356,18 @@ namespace GVFS.Service.Updates
                 }
 
                 return record;
+            }
+
+            internal UpdateAttempt Recommit(Guid id, long revision)
+            {
+                UpdateAttempt active = this.ReadActive();
+                if (active?.AttemptId != id || active.Revision != revision)
+                {
+                    throw new UpdateConflictException("The update changed before its durable write was confirmed.");
+                }
+
+                this.WriteFile(ActiveFileName, active);
+                return active;
             }
 
             private static string GetArchiveName(Guid id)

@@ -128,6 +128,11 @@ namespace GVFS.Service
                         EnableAndAttachProjFSHandler.TryEnablePrjFlt(activity, out error);
                     }
 
+                    if (!this.isConsoleMode)
+                    {
+                        this.requestHandler.StartUpdateCompletionMonitor();
+                    }
+
                     this.serviceStopped.WaitOne();
                 }
             }
