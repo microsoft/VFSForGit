@@ -1,10 +1,13 @@
 ﻿using GVFS.Common;
 using GVFS.Common.Tracing;
 using GVFS.PlatformLoader;
+using GVFS.Service.Handlers;
+using GVFS.Service.Updates;
 using Microsoft.Win32;
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Threading;
 
@@ -15,12 +18,19 @@ namespace GVFS.Service
         private const string ConsoleFlag = "--console";
         private const string SetCurrentVersionFlag = "--set-current-version";
         private const string RemoveFlatInstallFlag = "--remove-flat-install";
+        private const string RunUpdateFlag = "--run-update";
 
         public static void Main(string[] args)
         {
             GVFSPlatformLoader.Initialize();
 
             AppDomain.CurrentDomain.UnhandledException += UnhandledExceptionHandler;
+
+            if (args.Any(arg => arg.Equals(RunUpdateFlag, StringComparison.OrdinalIgnoreCase)))
+            {
+                Environment.Exit(RunUpdate(args));
+                return;
+            }
 
             int setCurrentVersionIndex = Array.FindIndex(
                 args,
@@ -48,6 +58,42 @@ namespace GVFS.Service
                         // %windir%\Microsoft.NET\Framework64\v4.0.30319\installutil GVFS.Service.exe
                         ServiceBase.Run(service);
                     }
+                }
+            }
+        }
+
+        private static int RunUpdate(string[] args)
+        {
+            using (JsonTracer tracer = new JsonTracer("GVFS.Update", "GVFS.Update"))
+            {
+                try
+                {
+                    if (args.Length != 2 || args[0] != RunUpdateFlag)
+                    {
+                        throw new InvalidOperationException("--run-update requires exactly one protected attempt ID.");
+                    }
+
+                    Guid id = RunUpdateHandler.ParseAttemptId(args[1]);
+                    using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                    {
+                        if (!identity.IsSystem)
+                        {
+                            throw new UnauthorizedAccessException("--run-update requires the SYSTEM service identity.");
+                        }
+                    }
+
+                    return new UpdateCoordinator(tracer).RunHelper(id);
+                }
+                catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
+                {
+                    tracer.RelatedError(new EventMetadata { { "Exception", error.ToString() } }, "The independent update helper failed.");
+                    using (EventLog log = new EventLog("Application"))
+                    {
+                        log.Source = "Application";
+                        log.WriteEntry("GVFS update helper failed: " + error, EventLogEntryType.Error);
+                    }
+
+                    return 1;
                 }
             }
         }

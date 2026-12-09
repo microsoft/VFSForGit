@@ -10,6 +10,7 @@ namespace GVFS.Service.Handlers
     public class WindowsRequestHandler : RequestHandler
     {
         private readonly StageUpdateBroker updateBroker;
+        private readonly UpdateCoordinator updateCoordinator;
 
         public WindowsRequestHandler(
             ITracer tracer,
@@ -17,6 +18,7 @@ namespace GVFS.Service.Handlers
             RepoRegistry repoRegistry) : base(tracer, etwArea, repoRegistry)
         {
             this.updateBroker = new StageUpdateBroker();
+            this.updateCoordinator = new UpdateCoordinator(tracer);
         }
 
         public void InitializeUpdateBroker()
@@ -26,7 +28,13 @@ namespace GVFS.Service.Handlers
 
         public void StopUpdateBroker(Action<TimeSpan> reportPending = null)
         {
+            this.updateCoordinator.Stop();
             this.updateBroker.Stop(reportPending);
+        }
+
+        public void StartUpdateCompletionMonitor()
+        {
+            this.updateCoordinator.StartCompletionMonitor();
         }
 
         protected override void HandleMessage(
@@ -34,7 +42,11 @@ namespace GVFS.Service.Handlers
             NamedPipeMessages.Message message,
             NamedPipeServer.Connection connection)
         {
-            if (message.Header == NamedPipeMessages.StageUpdateRequest.Header)
+            if (message.Header == NamedPipeMessages.RunUpdateRequest.Header)
+            {
+                new RunUpdateHandler(this.updateCoordinator).Run(tracer, message, connection);
+            }
+            else if (message.Header == NamedPipeMessages.StageUpdateRequest.Header)
             {
                 new StageUpdateHandler(this.updateBroker).Run(tracer, message, connection);
             }
