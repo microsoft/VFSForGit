@@ -23,6 +23,7 @@ namespace GVFS.Virtualization.Projection
             private Stream indexStream;
             private byte[] page;
             private int nextByteIndex;
+            private int pageLength;
 
             private GitIndexProjection projection;
 
@@ -200,7 +201,7 @@ namespace GVFS.Virtualization.Projection
                     : $"'{Path.Combine(GVFSPlatform.Instance.Constants.DotGVFSRoot, ProjectionIndexBackupName)}' in the enlistment root";
 
                 return
-                    $"The git index contains the sparse-directory entry '{EscapeForDisplay(entryPath)}'. " +
+                    $"The git index contains the sparse-directory entry '{DisplayString.Escape(entryPath)}'. " +
                     "VFS for Git does not support a sparse index (git config index.sparse). " +
                     "To expand the index to the full format, do these steps:" + Environment.NewLine +
                     "1. If the enlistment is mounted, run 'gvfs unmount'." + Environment.NewLine +
@@ -209,34 +210,6 @@ namespace GVFS.Virtualization.Projection
                     $"3. In {workingDirectory}, run 'git -c core.virtualfilesystem= -c core.hookspath= -c index.sparse=false update-index --force-write-index'." + Environment.NewLine +
                     $"4. Delete {projectionBackup}." + Environment.NewLine +
                     "5. Run 'gvfs mount'.";
-            }
-
-            /// <summary>
-            /// Replaces control and format characters with \uXXXX escapes, so that a path read from
-            /// the index cannot add lines or terminal escape sequences to a message.
-            /// </summary>
-            private static string EscapeForDisplay(string value)
-            {
-                StringBuilder escaped = null;
-                for (int i = 0; i < value.Length; i++)
-                {
-                    char c = value[i];
-                    if (char.IsControl(c) || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format)
-                    {
-                        if (escaped == null)
-                        {
-                            escaped = new StringBuilder(value, 0, i, value.Length + 16);
-                        }
-
-                        escaped.Append("\\u").Append(((int)c).ToString("X4"));
-                    }
-                    else
-                    {
-                        escaped?.Append(c);
-                    }
-                }
-
-                return escaped?.ToString() ?? value;
             }
 
             /// <summary>
@@ -342,11 +315,16 @@ namespace GVFS.Virtualization.Projection
                 ITracer tracer,
                 Stream indexStream,
                 GitIndexEntry resuableParsedIndexEntry,
-                Func<GitIndexEntry, FileSystemTaskResult> entryAction)
+                Func<GitIndexEntry, FileSystemTaskResult> entryAction,
+                bool readMode = false)
             {
                 this.indexStream = indexStream;
                 this.indexStream.Position = 0;
                 this.ReadNextPage();
+                if (this.pageLength < 12)
+                {
+                    throw new InvalidDataException("The Git index header is truncated.");
+                }
 
                 if (this.page[0] != 'D' ||
                     this.page[1] != 'I' ||
@@ -364,6 +342,10 @@ namespace GVFS.Virtualization.Projection
                 }
 
                 uint entryCount = this.ReadFromIndexHeader();
+                if (entryCount > Math.Max(0, this.indexStream.Length - 12) / 64)
+                {
+                    throw new InvalidDataException("The index is too short for its declared entry count.");
+                }
 
                 // Don't want to flood the logs on large indexes so only log every 500ms
                 const int LoggingTicksThreshold = 500;
@@ -375,7 +357,7 @@ namespace GVFS.Virtualization.Projection
                 resuableParsedIndexEntry.ClearLastParent();
                 int previousPathLength = 0;
 
-                bool parseMode = GVFSPlatform.Instance.FileSystem.SupportsFileMode;
+                bool parseMode = readMode || GVFSPlatform.Instance.FileSystem.SupportsFileMode;
                 FileSystemTaskResult result = FileSystemTaskResult.Success;
                 for (int i = 0; i < entryCount; i++)
                 {
@@ -457,9 +439,19 @@ namespace GVFS.Virtualization.Projection
                     }
 
                     int replaceLength = this.ReadReplaceLength();
+                    if (replaceLength > previousPathLength || resuableParsedIndexEntry.PathLength >= resuableParsedIndexEntry.PathBuffer.Length ||
+                        previousPathLength - replaceLength > resuableParsedIndexEntry.PathLength)
+                    {
+                        throw new InvalidDataException("The index contains invalid path prefix bounds.");
+                    }
+
                     resuableParsedIndexEntry.ReplaceIndex = previousPathLength - replaceLength;
                     int bytesToRead = resuableParsedIndexEntry.PathLength - resuableParsedIndexEntry.ReplaceIndex + 1;
                     this.ReadPath(resuableParsedIndexEntry, resuableParsedIndexEntry.ReplaceIndex, bytesToRead);
+                    if (resuableParsedIndexEntry.PathBuffer[resuableParsedIndexEntry.PathLength] != 0)
+                    {
+                        throw new InvalidDataException("The index path is not NUL terminated.");
+                    }
                     previousPathLength = resuableParsedIndexEntry.PathLength;
 
                     this.FailIfSparseDirectoryEntry(resuableParsedIndexEntry);
@@ -484,12 +476,12 @@ namespace GVFS.Virtualization.Projection
 
             private void ReadNextPage()
             {
-                // Last page may be smaller than PageSize; partial fill is safe because
-                // the parser stops after entryCount entries and never reads stale bytes.
-#pragma warning disable CA2022 // Avoid inexact read
-                this.indexStream.Read(this.page, 0, PageSize);
-#pragma warning restore CA2022
+                this.pageLength = this.indexStream.ReadAtLeast(this.page, PageSize, throwOnEndOfStream: false);
                 this.nextByteIndex = 0;
+                if (this.pageLength == 0)
+                {
+                    throw new InvalidDataException("Unexpected end of stream while reading the Git index.");
+                }
             }
 
             private int ReadReplaceLength()
@@ -501,9 +493,9 @@ namespace GVFS.Virtualization.Projection
                 for (int i = 0; (headerByte & 0x80) != 0; i++)
                 {
                     headerByte = this.ReadByte();
-                    if (headerByte < 0)
+                    if (offset > (int.MaxValue >> 7) - 1)
                     {
-                        throw new EndOfStreamException("Unexpected end of stream while reading git index.");
+                        throw new InvalidDataException("The Git index path prefix overflows Int32.");
                     }
 
                     offset += 1;
@@ -515,46 +507,28 @@ namespace GVFS.Virtualization.Projection
 
             private void ReadSha(GitIndexEntry indexEntryData)
             {
-                if (this.nextByteIndex + 20 <= PageSize)
-                {
-                    Buffer.BlockCopy(this.page, this.nextByteIndex, indexEntryData.Sha, 0, 20);
-                    this.Skip(20);
-                }
-                else
-                {
-                    int availableBytes = PageSize - this.nextByteIndex;
-                    int remainingBytes = 20 - availableBytes;
-
-                    if (availableBytes > 0)
-                    {
-                        Buffer.BlockCopy(this.page, this.nextByteIndex, indexEntryData.Sha, 0, availableBytes);
-                    }
-
-                    this.ReadNextPage();
-                    Buffer.BlockCopy(this.page, this.nextByteIndex, indexEntryData.Sha, availableBytes, remainingBytes);
-                    this.Skip(remainingBytes);
-                }
+                this.ReadBytes(indexEntryData.Sha, 0, 20);
             }
 
             private void ReadPath(GitIndexEntry indexEntryData, int replaceIndex, int byteCount)
             {
-                if (this.nextByteIndex + byteCount <= PageSize)
-                {
-                    Buffer.BlockCopy(this.page, this.nextByteIndex, indexEntryData.PathBuffer, replaceIndex, byteCount);
-                    this.Skip(byteCount);
-                }
-                else
-                {
-                    int availableBytes = PageSize - this.nextByteIndex;
-                    int remainingBytes = byteCount - availableBytes;
+                this.ReadBytes(indexEntryData.PathBuffer, replaceIndex, byteCount);
+            }
 
-                    if (availableBytes != 0)
+            private void ReadBytes(byte[] destination, int offset, int count)
+            {
+                while (count > 0)
+                {
+                    if (this.nextByteIndex == this.pageLength)
                     {
-                        this.ReadPath(indexEntryData, replaceIndex, availableBytes);
+                        this.ReadNextPage();
                     }
 
-                    this.ReadNextPage();
-                    this.ReadPath(indexEntryData, replaceIndex + availableBytes, remainingBytes);
+                    int available = Math.Min(count, this.pageLength - this.nextByteIndex);
+                    Buffer.BlockCopy(this.page, this.nextByteIndex, destination, offset, available);
+                    this.nextByteIndex += available;
+                    offset += available;
+                    count -= available;
                 }
             }
 
@@ -572,7 +546,7 @@ namespace GVFS.Virtualization.Projection
 
             private ushort ReadUInt16()
             {
-                if (this.nextByteIndex + 2 <= PageSize)
+                if (this.nextByteIndex + 2 <= this.pageLength)
                 {
                     ushort result = (ushort)
                         (this.page[this.nextByteIndex] << 8 |
@@ -589,7 +563,7 @@ namespace GVFS.Virtualization.Projection
 
             private byte ReadByte()
             {
-                if (this.nextByteIndex < PageSize)
+                if (this.nextByteIndex < this.pageLength)
                 {
                     byte result = this.page[this.nextByteIndex];
 
@@ -606,13 +580,13 @@ namespace GVFS.Virtualization.Projection
 
             private void Skip(int byteCount)
             {
-                if (this.nextByteIndex + byteCount <= PageSize)
+                if (this.nextByteIndex + byteCount <= this.pageLength)
                 {
                     this.nextByteIndex += byteCount;
                 }
                 else
                 {
-                    int availableBytes = PageSize - this.nextByteIndex;
+                    int availableBytes = this.pageLength - this.nextByteIndex;
                     int remainingBytes = byteCount - availableBytes;
 
                     this.ReadNextPage();
