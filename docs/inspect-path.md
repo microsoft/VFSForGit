@@ -95,5 +95,26 @@ Standard error contains the command failure.
 An unavailable connection differs from a connected mount that exceeds the response deadline.
 Structured error details retain exception stacks for diagnosis.
 
+## Telemetry
+
+If `gvfs.telemetry-pipe` configures a collector, the command sends one `PathInspection` completion event.
+The event also covers unmounted enlistments and command failures after physical capture.
+The event uses an independent inspection telemetry schema version.
+It contains source outcomes, repository-relative paths and names, valid Git object IDs, and decoded placeholder facts.
+It includes native error codes, not arbitrary error text.
+It excludes raw reparse buffers, raw log tails, absolute paths, file identities, and exception stacks.
+Without a discovered working tree, the event omits paths and per-entry records.
+
+The inner payload has a 3000-character limit to leave room for the collector envelope.
+Target records take priority over ancestor records.
+`RecordCounts`, `TotalRecords`, and `OmittedRecords` disclose source populations and record omissions.
+Paths retain at most their last 128 UTF-16 code units.
+`PathLength` and `PathTruncated` disclose path truncation.
+The local report retains the complete evidence.
+
+Telemetry delivery remains best effort.
+A collector write has a 500-millisecond deadline.
+An unavailable collector does not change the inspection result or exit code.
+
 `gvfs diagnose` retains its existing archive and mount behavior.
 This command does not add a path mode to `diagnose`.

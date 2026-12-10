@@ -1,6 +1,7 @@
 using GVFS.Common;
 using GVFS.Common.FileSystem;
 using GVFS.Common.NamedPipes;
+using GVFS.Common.Tracing;
 using GVFS.Virtualization.Projection;
 using System;
 using System.CommandLine;
@@ -71,6 +72,51 @@ namespace GVFS.CommandLine
 
         internal int Run(TextWriter output, TextWriter errors)
         {
+            int exitCode = (int)ReturnCode.GenericError;
+            try
+            {
+                exitCode = this.RunWithEvidence(output, errors);
+                return exitCode;
+            }
+            finally
+            {
+                if (this.currentReport != null)
+                {
+                    this.RecordTelemetry(this.currentReport, exitCode, errors);
+                }
+            }
+        }
+
+        internal void RecordTelemetry(PathInspection report, int exitCode, TextWriter errors)
+        {
+            try
+            {
+                using (JsonTracer tracer = new JsonTracer(11430, GVFSConstants.GVFSEtwProviderName, "PathInspection", disableTelemetry: true))
+                {
+                    TelemetryDaemonEventListener listener = this.CreateTelemetryListener(tracer);
+                    if (listener == null) { return; }
+                    tracer.AddEventListener(listener);
+                    tracer.Stop(PathInspectionTelemetry.CreateMetadata(report, exitCode));
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException ||
+                exception is System.ComponentModel.Win32Exception)
+            {
+                errors.WriteLine("Path inspection telemetry failed: " + exception.GetType().Name +
+                    " (0x" + exception.HResult.ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ").");
+            }
+        }
+
+        internal virtual TelemetryDaemonEventListener CreateTelemetryListener(JsonTracer tracer)
+        {
+            string gitBinRoot = GVFSPlatform.Instance.GitInstallation.GetInstalledGitBinPath();
+            return string.IsNullOrEmpty(gitBinRoot) ? null : TelemetryDaemonEventListener.CreateIfEnabled(
+                gitBinRoot, GVFSConstants.GVFSEtwProviderName, enlistmentId: null, mountId: null, eventSink: tracer,
+                writeTimeout: TimeSpan.FromMilliseconds(500));
+        }
+
+        private int RunWithEvidence(TextWriter output, TextWriter errors)
+        {
             using (StringWriter captured = new StringWriter())
             {
                 this.Output = captured;
@@ -113,6 +159,7 @@ namespace GVFS.CommandLine
                     evidence.State = "Failed";
                     evidence.DiagnosticDetails = details;
                     evidence.CompletedUtc = DateTime.UtcNow;
+                    this.currentReport = evidence;
                     output.WriteLine(GVFSJsonOptions.Serialize(evidence));
                 }
 
