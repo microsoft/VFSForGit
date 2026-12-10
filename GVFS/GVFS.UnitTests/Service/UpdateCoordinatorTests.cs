@@ -44,7 +44,7 @@ namespace GVFS.UnitTests.Service
                 new SecurePackageStaging(this.root, owner, this.installed),
                 new SecurityFloorStore(this.root, owner, this.installed),
                 new PackageAuthorizationPolicy(),
-                _ => new PackageIdentity(PackageAuthorizationPolicy.ExpectedProductName, candidate, PackageAuthorizationPolicy.GetProcessArchitecture()));
+                _ => new PackageIdentity(PackageAuthorizationPolicy.ExpectedProductName, candidate));
             string source = Path.Combine(this.parent, "source.exe");
             File.WriteAllText(source, "test signed installer");
             using (FileStream opened = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))

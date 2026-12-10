@@ -3,7 +3,6 @@ using GVFS.Platform.Windows;
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
@@ -212,27 +211,6 @@ namespace GVFS.Service.Updates
                 {
                     throw new CryptographicException("A payload executable is not signed by Microsoft Corporation.");
                 }
-            }
-
-            try
-            {
-                using (PEReader image = new PEReader(file, PEStreamOptions.LeaveOpen))
-                {
-                    Machine expected = PackageAuthorizationPolicy.GetProcessArchitecture() switch
-                    {
-                        PackageArchitecture.X64 => Machine.Amd64,
-                        PackageArchitecture.Arm64 => Machine.Arm64,
-                        _ => throw new InvalidOperationException("The service architecture is not supported.")
-                    };
-                    if (image.PEHeaders.CoffHeader.Machine != expected)
-                    {
-                        throw new InvalidDataException("A signed payload executable has the wrong architecture.");
-                    }
-                }
-            }
-            catch (BadImageFormatException error)
-            {
-                throw new InvalidDataException("A signed payload executable is not a valid PE image.", error);
             }
         }
 
