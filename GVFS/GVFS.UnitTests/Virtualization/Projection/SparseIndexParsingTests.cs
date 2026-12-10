@@ -367,6 +367,29 @@ namespace GVFS.UnitTests.Virtualization.Projection
             }
         }
 
+        [TestCase]
+        public void GenerationUncertaintyRetainsTheObservedProjectionWithoutReconciliation()
+        {
+            MockGVFSEnlistment enlistment = this.CreateEnlistmentWithMetadata();
+            File.WriteAllBytes(enlistment.GitIndexPath, GitIndexV4Writer.Create(new Entry("src/file.txt")));
+            InspectionProjection projection = this.CreateProjection(new Mock<IPlaceholderCollection>(MockBehavior.Strict).Object);
+            try
+            {
+                projection.Initialize(backgroundFileSystemTaskRunner: null);
+                projection.GenerationOffset = 1;
+                MountPathInspection result = projection.InspectProjection("src/file.txt");
+                Assert.That(result.Status, Is.EqualTo("Partial"));
+                Assert.That(result.Projection.Entries.Any(entry => entry.Path == "src/file.txt"), Is.True);
+                Assert.That(result.ProjectionGeneration, Is.EqualTo(0));
+                Assert.That(result.RequestedProjectionGeneration, Is.EqualTo(1));
+            }
+            finally
+            {
+                projection.Shutdown();
+                projection.Dispose();
+            }
+        }
+
         private static void SetSupportsFileMode(bool value)
         {
             ((MockPlatformFileSystem)GVFSPlatform.Instance.FileSystem).SupportsFileMode = value;
@@ -408,20 +431,24 @@ namespace GVFS.UnitTests.Virtualization.Projection
             return enlistment;
         }
 
-        private GitIndexProjection CreateProjection(IPlaceholderCollection placeholders)
+        private InspectionProjection CreateProjection(IPlaceholderCollection placeholders)
         {
             MockTracer tracer = new MockTracer();
             MockGVFSEnlistment enlistment = this.CreateEnlistment();
             GVFSContext context = new GVFSContext(tracer, new PhysicalFileSystem(), new MockGitRepo(tracer, enlistment, fileSystem: null), enlistment);
-            return new GitIndexProjection(
-                context,
-                gitObjects: null,
-                blobSizes: null,
-                repoMetadata: RepoMetadata.Instance,
-                fileSystemVirtualizer: null,
-                placeholderDatabase: placeholders,
-                sparseCollection: null,
-                modifiedPaths: null);
+            return new InspectionProjection(context, placeholders);
+        }
+
+        private sealed class InspectionProjection : GitIndexProjection
+        {
+            public InspectionProjection(GVFSContext context, IPlaceholderCollection placeholders)
+                : base(context, gitObjects: null, blobSizes: null, repoMetadata: RepoMetadata.Instance,
+                    fileSystemVirtualizer: null, placeholderDatabase: placeholders, sparseCollection: null, modifiedPaths: null)
+            {
+            }
+
+            public long GenerationOffset { get; set; }
+            public override long ProjectionGeneration => base.ProjectionGeneration + this.GenerationOffset;
         }
 
         private class OverwritingFileSystem : PhysicalFileSystem

@@ -261,12 +261,14 @@ namespace GVFS.CommandLine
             if (directory != null)
             {
                 string destination = System.IO.Path.Combine(directory, initialSnapshot ? "filesystem.json" : "report.json");
-                using (FileStream stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                string staging = System.IO.Path.Combine(directory, Guid.NewGuid().ToString("N") + ".json.tmp");
+                using (FileStream stream = new FileStream(staging, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (StreamWriter writer = new StreamWriter(stream, new UTF8Encoding(false)))
                 {
                     writer.Write(GVFSJsonOptions.Serialize(report));
                 }
 
+                File.Move(staging, destination);
                 if (initialSnapshot)
                 {
                     for (int i = 0; i < report.FileSystem.Entries.Count; i++)

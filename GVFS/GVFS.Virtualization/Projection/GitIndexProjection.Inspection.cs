@@ -41,9 +41,10 @@ namespace GVFS.Virtualization.Projection
                 result.Error = exception.Message;
                 result.DiagnosticDetails = exception.ToString();
             }
-            catch (Exception exception) when (InspectionPaths.IsExpectedReadException(exception) || exception is InvalidOperationException)
+            catch (Exception exception) when (InspectionPaths.IsExpectedReadException(exception) ||
+                exception is InvalidOperationException || exception is NotSupportedException)
             {
-                result.Status = InspectionStatus.Failed;
+                result.Status = exception is NotSupportedException ? InspectionStatus.Unsupported : InspectionStatus.Failed;
                 result.Error = exception.Message;
                 result.DiagnosticDetails = exception.ToString();
             }
@@ -102,8 +103,7 @@ namespace GVFS.Virtualization.Projection
                 result.ProjectionGeneration = this.builtProjectionGeneration;
                 result.RequestedProjectionGeneration = this.ProjectionGeneration;
                 result.ProjectionInvalid = this.projectionInvalid;
-                if (!this.projectionParseComplete.IsSet || this.projectionInvalid ||
-                    result.ProjectionGeneration != result.RequestedProjectionGeneration)
+                if (!this.projectionParseComplete.IsSet || this.projectionInvalid)
                 {
                     result.Status = InspectionStatus.Busy;
                     result.Error = "The projection is not current.";
@@ -133,11 +133,12 @@ namespace GVFS.Virtualization.Projection
 
                 result.Projection.Status = InspectionStatus.Complete;
                 result.Status = InspectionStatus.Complete;
-                if (result.RequestedProjectionGeneration != this.ProjectionGeneration || this.projectionInvalid)
+                if (result.ProjectionGeneration != result.RequestedProjectionGeneration ||
+                    result.RequestedProjectionGeneration != this.ProjectionGeneration || this.projectionInvalid)
                 {
                     result.Status = InspectionStatus.Partial;
                     result.Projection.Status = InspectionStatus.Partial;
-                    result.Error = "The projection was invalidated during inspection.";
+                    result.Error = "Projection currency is uncertain because its generation changed.";
                     result.Projection.Error = result.Error;
                 }
 
@@ -182,9 +183,36 @@ namespace GVFS.Virtualization.Projection
                     throw new InvalidDataException("The index parser did not complete: " + outcome);
                 }
 
-                if (stream.Position - parser.pageLength + parser.nextByteIndex > stream.Length - 20)
+                long entriesEnd = stream.Position - parser.pageLength + parser.nextByteIndex;
+                long trailer = stream.Length - 20;
+                if (entriesEnd > trailer)
                 {
                     throw new InvalidDataException("The Git index entries overlap the checksum.");
+                }
+
+                stream.Position = entriesEnd;
+                byte[] extensionHeader = new byte[8];
+                while (stream.Position < trailer)
+                {
+                    if (trailer - stream.Position < extensionHeader.Length)
+                    {
+                        throw new InvalidDataException("The Git index extension header is truncated.");
+                    }
+
+                    stream.ReadExactly(extensionHeader);
+                    uint length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(extensionHeader.AsSpan(4));
+                    if (length > trailer - stream.Position)
+                    {
+                        throw new InvalidDataException("The Git index extension data is truncated.");
+                    }
+
+                    if (extensionHeader[0] < 'A' || extensionHeader[0] > 'Z')
+                    {
+                        throw new NotSupportedException("The Git index requires an unsupported extension: " +
+                            DisplayString.Escape(Encoding.ASCII.GetString(extensionHeader, 0, 4)));
+                    }
+
+                    stream.Position += length;
                 }
             }
         }

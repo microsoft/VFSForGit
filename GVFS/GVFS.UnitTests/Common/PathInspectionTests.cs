@@ -163,6 +163,28 @@ namespace GVFS.UnitTests.Common
         public void TerminalControlsAndFormatCharactersRemainEscaped()
         {
             Assert.That(DisplayString.Escape("name\u001b]0;title\u0007\u202e"), Is.EqualTo("name\\u001B]0;title\\u0007\\u202E"));
+            Assert.That(DisplayString.Escape("tag\U000E0001"), Is.EqualTo("tag\\uDB40\\uDC01"));
+        }
+
+        [TestCase]
+        public void LargeEscapedSnapshotsRetainTheTargetWithinTheWireBudget()
+        {
+            MountPathInspection response = new MountPathInspection { Status = "Complete" };
+            string path = string.Empty;
+            for (int i = 0; i < 250; i++)
+            {
+                path += (i == 0 ? string.Empty : "/") + new string('\u4e2d', 6);
+                response.Projection.Entries.Add(new InspectionEntry { Path = path, Kind = "Folder" });
+            }
+
+            response.Path = path;
+            response.Projection.Status = "Complete";
+            Assert.That(new PathInspectionRequest { Path = path }.IsValid(), Is.True);
+            string body = response.ToResponseBody();
+            Assert.That(System.Text.Encoding.UTF8.GetByteCount(body), Is.LessThan(1024 * 1024));
+            MountPathInspection decoded = GVFSJsonOptions.Deserialize<MountPathInspection>(body);
+            Assert.That(decoded.Status, Is.EqualTo("Partial"));
+            Assert.That(decoded.Projection.Entries.Single().Path, Is.EqualTo(path));
         }
 
         [TestCase]
@@ -198,7 +220,7 @@ namespace GVFS.UnitTests.Common
         public void DiscoveryDoesNotUseAnAncestorWithUnknownReparseState()
         {
             FileSystemPathInspection snapshot = new FileSystemPathInspection();
-            snapshot.Entries.Add(new FileSystemPathEntry { Path = @"mock:\repo", Presence = "Present", IsDirectory = true, ReparseTagValue = 0 });
+            snapshot.Entries.Add(new FileSystemPathEntry { Path = @"mock:\repo", IsInspectionRoot = true, Presence = "Present", IsDirectory = true, ReparseTagValue = 0 });
             snapshot.Entries.Add(new FileSystemPathEntry { Path = @"mock:\repo\unsafe", Presence = "Present", IsDirectory = true });
             Assert.That(InspectionPaths.GetDiscoveryDirectory(snapshot), Is.EqualTo(@"mock:\repo"));
         }

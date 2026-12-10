@@ -129,6 +129,42 @@ namespace GVFS.UnitTests.Virtualization.Projection
             Assert.That(GitIndexProjection.InspectIndex(index, "folder/file.txt").Status, Is.EqualTo("Failed"));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category("ExceptionExpected")]
+        public void ExtensionFramingIsRequiredWithASkippedHash(bool valid)
+        {
+            string index = Path.Combine(this.root, "index");
+            byte[] header = GitIndexV4Writer.Create();
+            byte[] extension = valid ? new byte[] { 84, 82, 69, 69, 0, 0, 0, 0 } : new byte[] { 84 };
+            File.WriteAllBytes(index, header.Concat(extension).Concat(new byte[20]).ToArray());
+            Assert.That(GitIndexProjection.InspectIndex(index, "missing.txt").Status, Is.EqualTo(valid ? "Complete" : "Failed"));
+        }
+
+        [TestCase]
+        [Category("ExceptionExpected")]
+        public void PrematureEofRemainsNonRetryableIndexCorruption()
+        {
+            using (MemoryStream stream = new MemoryStream(new byte[] { 68, 73, 82, 67, 0, 0, 0, 4 }))
+            {
+                Assert.Throws<InvalidDataException>(() => GitIndexProjection.GitIndexParser.ValidateIndex(GVFS.Common.Tracing.NullTracer.Instance, stream));
+            }
+        }
+
+        [TestCase]
+        public void ReadsEntriesAcrossARealPageBoundary()
+        {
+            string index = Path.Combine(this.root, "index");
+            GitIndexV4Writer.Entry[] entries = Enumerable.Range(0, 9000)
+                .Select(number => new GitIndexV4Writer.Entry("folder/file-" + number.ToString("D5") + ".txt")).ToArray();
+            byte[] bytes = CreateIndex(entries);
+            Assert.That(bytes.Length, Is.GreaterThan(512 * 1024));
+            File.WriteAllBytes(index, bytes);
+            IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file-08999.txt");
+            Assert.That(result.Status, Is.EqualTo("Complete"), result.Error);
+            Assert.That(result.Entries.Single().Path, Is.EqualTo("folder/file-08999.txt"));
+        }
+
         private static byte[] CreateIndex(params GitIndexV4Writer.Entry[] entries)
         {
             byte[] contents = GitIndexV4Writer.Create(entries);

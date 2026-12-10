@@ -323,7 +323,7 @@ namespace GVFS.Virtualization.Projection
                 this.ReadNextPage();
                 if (this.pageLength < 12)
                 {
-                    throw new EndOfStreamException("The Git index header is truncated.");
+                    throw new InvalidDataException("The Git index header is truncated.");
                 }
 
                 if (this.page[0] != 'D' ||
@@ -480,7 +480,7 @@ namespace GVFS.Virtualization.Projection
                 this.nextByteIndex = 0;
                 if (this.pageLength == 0)
                 {
-                    throw new EndOfStreamException("Unexpected end of stream while reading the Git index.");
+                    throw new InvalidDataException("Unexpected end of stream while reading the Git index.");
                 }
             }
 

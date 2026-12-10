@@ -163,6 +163,8 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         [TestCase("NullProjection")]
         [TestCase("NullEntry")]
         [TestCase("NoBody")]
+        [TestCase("MissingEntries")]
+        [TestCase("AncestorFile")]
         [TestCase("Oversized")]
         [TestCase("EarlyClose")]
         public async Task InvalidInspectionFramesRemainAnUnavailableSource(string scenario)
@@ -183,14 +185,24 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         return;
                     }
 
-                    MountPathInspection response = new MountPathInspection { Path = "file.txt", Status = "Complete" };
+                    MountPathInspection response = new MountPathInspection { Path = "folder/file.txt", Status = "Complete" };
                     if (scenario == "WrongVersion") { response.SchemaVersion = 2; }
                     if (scenario == "NullProjection") { response.Projection = null; }
                     if (scenario == "NullEntry") { response.Projection.Entries.Add(null); }
+                    if (scenario == "AncestorFile")
+                    {
+                        response.ModifiedPaths.Status = "Complete";
+                        response.ModifiedPaths.Entries.Add(new InspectionEntry { Path = "folder", Kind = "File" });
+                    }
                     string message = scenario == "WrongHeader" ? "UnexpectedResponse"
                         : new NamedPipeMessages.Message("InspectPathResponse", GVFSJsonOptions.Serialize(response)).ToString();
                     if (scenario == "Oversized") { message = new string('x', 1024 * 1024 + 1); }
                     if (scenario == "NoBody") { message = "InspectPathResponse"; }
+                    if (scenario == "MissingEntries")
+                    {
+                        message = new NamedPipeMessages.Message("InspectPathResponse",
+                            "{\"SchemaVersion\":1,\"Path\":\"folder/file.txt\",\"Status\":\"Complete\",\"Projection\":{\"Status\":\"Complete\",\"Entries\":[]},\"ModifiedPaths\":{\"Status\":\"Complete\"}}").ToString();
+                    }
                     try
                     {
                         await WriteAsync(server, message, timeout.Token);
@@ -200,9 +212,36 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         // The client can close the pipe as soon as the frame exceeds its limit.
                     }
                 });
-                MountPathInspection result = await PathInspectionClient.QueryAsync(pipeName, "file.txt");
+                MountPathInspection result = await PathInspectionClient.QueryAsync(pipeName, "folder/file.txt");
                 Assert.That(result.Status, Is.EqualTo("Unavailable"), scenario);
                 Assert.That(result.Error, Is.Not.Empty);
+                await serve;
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task MountFailureRetainsDetailsWithoutPuttingAStackInTheSummary(bool supportsInspection)
+        {
+            string pipeName = "gvfs-inspect-failed-" + Guid.NewGuid().ToString("N");
+            using (CancellationTokenSource timeout = new CancellationTokenSource(10000))
+            using (NamedPipeServerStream server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+            {
+                Task serve = Task.Run(async () =>
+                {
+                    await server.WaitForConnectionAsync(timeout.Token);
+                    await ReadAsync(server, timeout.Token);
+                    await WriteAsync(server, GVFSJsonOptions.Serialize(new NamedPipeMessages.GetStatus.Response
+                    {
+                        MountStatus = "MountFailed",
+                        SupportsPathInspection = supportsInspection,
+                        MountError = "Original cause\n   at Fake.Frame()",
+                    }), timeout.Token);
+                });
+                MountPathInspection result = await PathInspectionClient.QueryAsync(pipeName, "file.txt");
+                Assert.That(result.Status, Is.EqualTo("Failed"));
+                Assert.That(result.Error, Is.EqualTo("Original cause"));
+                Assert.That(result.DiagnosticDetails, Does.Contain("Fake.Frame"));
                 await serve;
             }
         }

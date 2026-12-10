@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.Json.Serialization;
+using System.Text;
 
 namespace GVFS.Common
 {
@@ -33,6 +35,7 @@ namespace GVFS.Common
         public string DiagnosticDetails { get; set; }
         public string RawTailBase64 { get; set; }
         public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
+        [JsonRequired]
         public List<InspectionEntry> Entries { get; set; } = new List<InspectionEntry>();
     }
 
@@ -55,6 +58,7 @@ namespace GVFS.Common
 
     public class MountPathInspection
     {
+        public const int MaximumResponseBytes = 1024 * 1024;
         public int SchemaVersion { get; set; } = 1;
         public string Status { get; set; } = "Unavailable";
         public string Error { get; set; }
@@ -66,6 +70,31 @@ namespace GVFS.Common
         public bool? ProjectionInvalid { get; set; }
         public InspectionSource Projection { get; set; } = new InspectionSource { Source = "LiveProjection" };
         public InspectionSource ModifiedPaths { get; set; } = new InspectionSource { Source = "LiveModifiedPaths" };
+
+        public string ToResponseBody()
+        {
+            string body = GVFSJsonOptions.Serialize(this);
+            if (Encoding.UTF8.GetByteCount(body) > MaximumResponseBytes - 128)
+            {
+                this.Status = InspectionStatus.Partial;
+                this.Error = "The snapshot exceeded the response budget. Only the nearest matching records are retained.";
+                if (this.Projection.Entries.Count > 1)
+                {
+                    this.Projection.Entries = this.Projection.Entries.TakeLast(1).ToList();
+                    this.Projection.Status = InspectionStatus.Partial;
+                }
+
+                if (this.ModifiedPaths.Entries.Count > 1)
+                {
+                    this.ModifiedPaths.Entries = this.ModifiedPaths.Entries.Take(1).ToList();
+                    this.ModifiedPaths.Status = InspectionStatus.Partial;
+                }
+
+                body = GVFSJsonOptions.Serialize(this);
+            }
+
+            return body;
+        }
     }
 
     public static class InspectionPaths
@@ -74,13 +103,14 @@ namespace GVFS.Common
 
         public static string GetDiscoveryDirectory(FileSystemPathInspection snapshot)
         {
-            return snapshot.Entries
+            string directory = snapshot.Entries
                 .Where(entry => entry.Presence == FileSystemPathEntry.PresencePresent && entry.IsDirectory == true &&
                     entry.DescendantSkipReason == null &&
                     (entry.ReparseTagValue == 0 || entry.ReparseTagValue == ProjFsReparseTag))
                 .OrderByDescending(entry => entry.Path.Length)
                 .Select(entry => entry.Path)
                 .FirstOrDefault();
+            return directory == null ? null : GetCanonicalTarget(snapshot, directory);
         }
 
         public static List<InspectionEntry> GetModifiedEntries(string relativePath, Func<string, bool, bool> contains)
@@ -151,11 +181,15 @@ namespace GVFS.Common
 
         public static string GetCanonicalTarget(FileSystemPathInspection snapshot, string requestedPath)
         {
-            string path = System.IO.Path.GetPathRoot(requestedPath);
+            string path = snapshot.Entries.FirstOrDefault(entry => entry.IsInspectionRoot)?.Path ?? System.IO.Path.GetPathRoot(requestedPath);
             foreach (FileSystemPathEntry entry in snapshot.Entries)
             {
-                if (entry.IsInspectionRoot) { continue; }
-                path = System.IO.Path.Combine(path, entry.PhysicalName ?? System.IO.Path.GetFileName(entry.Path));
+                if (!entry.IsInspectionRoot)
+                {
+                    path = System.IO.Path.Combine(path, entry.PhysicalName ?? System.IO.Path.GetFileName(entry.Path));
+                }
+
+                if (entry.Path.Equals(requestedPath, StringComparison.OrdinalIgnoreCase)) { break; }
             }
 
             return path;

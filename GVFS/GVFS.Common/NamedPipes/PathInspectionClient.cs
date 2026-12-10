@@ -37,9 +37,24 @@ namespace GVFS.Common.NamedPipes
                         throw new InvalidDataException("The mount returned an empty status response.");
                     }
 
+                    if (status.MountStatus != NamedPipeMessages.GetStatus.Ready &&
+                        status.MountStatus != NamedPipeMessages.GetStatus.Mounting &&
+                        status.MountStatus != NamedPipeMessages.GetStatus.Unmounting &&
+                        status.MountStatus != NamedPipeMessages.GetStatus.MountFailed)
+                    {
+                        throw new InvalidDataException("The mount returned an unknown state.");
+                    }
+
                     if (status.MountStatus == NamedPipeMessages.GetStatus.MountFailed)
                     {
-                        return new MountPathInspection { Status = InspectionStatus.Failed, Error = status.MountError ?? "The mount failed." };
+                        string error = status.MountError ?? "The mount failed.";
+                        int end = error.IndexOfAny(new[] { '\r', '\n' });
+                        return new MountPathInspection
+                        {
+                            Status = InspectionStatus.Failed,
+                            Error = end < 0 ? error : error.Substring(0, end),
+                            DiagnosticDetails = error,
+                        };
                     }
 
                     if (!status.SupportsPathInspection)
@@ -107,7 +122,9 @@ namespace GVFS.Common.NamedPipes
             {
                 if (entry == null || entry.Path == null || !allowedPaths.Contains(entry.Path.TrimEnd('/')) ||
                     (entry.Sha != null && !SHA1Util.IsValidShaFormat(entry.Sha)) ||
-                    (projection ? entry.Kind != "File" && entry.Kind != "Folder" : entry.Kind != "File" && entry.Kind != "RecursiveFolder"))
+                    (projection ? entry.Kind != "File" && entry.Kind != "Folder" : entry.Kind != "File" && entry.Kind != "RecursiveFolder") ||
+                    (projection && entry.Kind == "File" && entry.Sha == null) ||
+                    (!projection && entry.Kind == "File" && !entry.Path.Equals(requestedPath, GVFSPlatform.Instance.Constants.PathComparison)))
                 {
                     return false;
                 }
@@ -128,7 +145,7 @@ namespace GVFS.Common.NamedPipes
             using (MemoryStream response = new MemoryStream())
             {
                 byte[] buffer = new byte[4096];
-                while (response.Length <= 1024 * 1024)
+                while (response.Length <= MountPathInspection.MaximumResponseBytes)
                 {
                     int count = await pipe.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
                     if (count == 0)
@@ -137,7 +154,7 @@ namespace GVFS.Common.NamedPipes
                     }
 
                     int end = Array.IndexOf(buffer, (byte)3, 0, count);
-                    if (response.Length + (end < 0 ? count : end) > 1024 * 1024)
+                    if (response.Length + (end < 0 ? count : end) > MountPathInspection.MaximumResponseBytes)
                     {
                         throw new InvalidDataException("The mount inspection response exceeded one megabyte.");
                     }
@@ -174,7 +191,8 @@ namespace GVFS.Common.NamedPipes
 
             foreach (string part in this.Path.Split('/'))
             {
-                if (part.Length == 0 || part == "." || part == ".." || part.IndexOfAny(new[] { '\\', ':', '*', '?', '"', '<', '>', '|' }) >= 0)
+                if (part.Length == 0 || part.Length > 255 || part == "." || part == ".." ||
+                    part.IndexOfAny(new[] { '\\', ':', '*', '?', '"', '<', '>', '|' }) >= 0)
                 {
                     return false;
                 }

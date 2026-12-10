@@ -903,6 +903,14 @@ namespace GVFS.Mount
 
         private void HandleInspectPathRequest(NamedPipeMessages.Message message, NamedPipeServer.Connection connection)
         {
+            if (!connection.IsCurrentUser(out string identityError))
+            {
+                connection.TrySendResponse(new NamedPipeMessages.Message(
+                    PathInspectionClient.ResponseHeader,
+                    GVFSJsonOptions.Serialize(new MountPathInspection { Status = InspectionStatus.Failed, Error = identityError })));
+                return;
+            }
+
             PathInspectionRequest request;
             try
             {
@@ -911,14 +919,6 @@ namespace GVFS.Mount
             catch (System.Text.Json.JsonException)
             {
                 request = null;
-            }
-
-            if (!connection.IsCurrentUser(out string identityError))
-            {
-                connection.TrySendResponse(new NamedPipeMessages.Message(
-                    PathInspectionClient.ResponseHeader,
-                    GVFSJsonOptions.Serialize(new MountPathInspection { Path = request?.Path, Status = InspectionStatus.Failed, Error = identityError })));
-                return;
             }
 
             MountPathInspection result = request == null || !request.IsValid()
@@ -930,7 +930,7 @@ namespace GVFS.Mount
                         : this.fileSystemCallbacks.InspectPath(request.Path));
             connection.TrySendResponse(new NamedPipeMessages.Message(
                 PathInspectionClient.ResponseHeader,
-                GVFSJsonOptions.Serialize(result)));
+                result.ToResponseBody()));
         }
 
         private void HandleGetHydrationStatusRequest(NamedPipeServer.Connection connection)
