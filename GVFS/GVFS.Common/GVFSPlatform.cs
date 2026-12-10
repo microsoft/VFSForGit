@@ -26,7 +26,7 @@ namespace GVFS.Common
 
         public abstract GVFSPlatformConstants Constants { get; }
         public UnderConstructionFlags UnderConstruction { get; }
-        public virtual void CreateNewInspectionDirectory(string path)
+        public virtual IDisposable CreateNewInspectionDirectory(string path, string workingTree)
         {
             throw new PlatformNotSupportedException("Evidence directory reservation is not supported on this platform.");
         }
@@ -107,6 +107,18 @@ namespace GVFS.Common
         public abstract string GetNamedPipeName(string enlistmentRoot);
         public abstract string GetGVFSServiceNamedPipeName(string serviceName);
         public abstract NamedPipeServerStream CreatePipeByName(string pipeName);
+
+        public virtual bool IsPipeClientCurrentUser(NamedPipeServerStream pipe, out string error)
+        {
+            error = "Client identity checks are unavailable on this platform.";
+            return false;
+        }
+
+        public virtual bool IsPipeServerCurrentUser(NamedPipeClientStream pipe, out string error)
+        {
+            error = "Server identity checks are unavailable on this platform.";
+            return false;
+        }
 
         public abstract string GetOSVersionInformation();
         public abstract string GetSecureDataRootForGVFS();

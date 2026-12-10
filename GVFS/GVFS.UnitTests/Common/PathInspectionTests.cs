@@ -85,6 +85,26 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        [Category("ExceptionExpected")]
+        public void MalformedPlaceholderRowsRemainASourceFailure()
+        {
+            string path = Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.VFSForGit);
+            using (SqliteConnection connection = new SqliteConnection("Data Source=" + path + ";Pooling=False"))
+            {
+                connection.Open();
+                using (SqliteCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = "CREATE TABLE Placeholder (path TEXT, pathType TINYINT, sha TEXT); INSERT INTO Placeholder VALUES ('folder\\file.txt', NULL, NULL);";
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            InspectionSource result = PathInspectionReader.ReadPlaceholders(this.root, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Failed"));
+            Assert.That(result.Error, Does.Contain("invalid row"));
+        }
+
+        [TestCase]
         public void ReplaysModifiedPathRemovalsAndRecursiveAncestorOwnership()
         {
             File.WriteAllText(
@@ -109,10 +129,36 @@ namespace GVFS.UnitTests.Common
         [TestCase]
         public void IncompleteAppendIsNotReportedAsACompleteModifiedPathSnapshot()
         {
-            File.WriteAllText(Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.ModifiedPaths), "A folder/file.txt");
+            File.WriteAllText(Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.ModifiedPaths), "A folder/file.txt\r\nA torn");
             InspectionSource result = PathInspectionReader.ReadModifiedPaths(this.root, "folder/file.txt");
-            Assert.That(result.Status, Is.EqualTo("Failed"));
-            Assert.That(result.Error, Does.Contain("incomplete record"));
+            Assert.That(result.Status, Is.EqualTo("Partial"));
+            Assert.That(result.Error, Does.Contain("incomplete final record"));
+            Assert.That(result.Entries.Single().Path, Is.EqualTo("folder/file.txt"));
+            Assert.That(result.RawTailBase64, Is.Not.Empty);
+        }
+
+        [TestCase]
+        public void ReplayUsesExactDeleteKeysBeforeCaseInsensitiveMembership()
+        {
+            File.WriteAllText(Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.ModifiedPaths),
+                "A folder/File.txt\r\nD folder/file.txt\r\n");
+            InspectionSource result = PathInspectionReader.ReadModifiedPaths(this.root, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Complete"));
+            Assert.That(result.Entries.Single().Path, Is.EqualTo("folder/file.txt"));
+        }
+
+        [TestCase]
+        public void ExcessiveDepthIsRejectedBeforeServerWork()
+        {
+            string path = string.Join("/", Enumerable.Repeat("x", 16384));
+            Assert.That(new PathInspectionRequest { Path = path }.IsValid(), Is.False);
+            Assert.That(new PathInspectionRequest { Path = "folder/file.txt" }.IsValid(), Is.True);
+        }
+
+        [TestCase]
+        public void TerminalControlsAndFormatCharactersRemainEscaped()
+        {
+            Assert.That(DisplayString.Escape("name\u001b]0;title\u0007\u202e"), Is.EqualTo("name\\u001B]0;title\\u0007\\u202E"));
         }
 
         [TestCase]
@@ -151,6 +197,33 @@ namespace GVFS.UnitTests.Common
             snapshot.Entries.Add(new FileSystemPathEntry { Path = @"mock:\repo", Presence = "Present", IsDirectory = true, ReparseTagValue = 0 });
             snapshot.Entries.Add(new FileSystemPathEntry { Path = @"mock:\repo\unsafe", Presence = "Present", IsDirectory = true });
             Assert.That(InspectionPaths.GetDiscoveryDirectory(snapshot), Is.EqualTo(@"mock:\repo"));
+        }
+
+        [TestCase]
+        public void DiscoveryDoesNotUseContradictoryReparseEvidence()
+        {
+            FileSystemPathInspection snapshot = new FileSystemPathInspection();
+            snapshot.Entries.Add(new FileSystemPathEntry
+            {
+                Path = @"mock:\unsafe",
+                Presence = "Present",
+                IsDirectory = true,
+                ReparseTagValue = 0,
+                DescendantSkipReason = "AncestorReparseStateInconsistent",
+            });
+            Assert.That(InspectionPaths.GetDiscoveryDirectory(snapshot), Is.Null);
+        }
+
+        [TestCase]
+        public void PhysicalLongNamesResolveShortAliasesForLogicalQueries()
+        {
+            string drive = Path.GetPathRoot(this.root);
+            FileSystemPathInspection snapshot = new FileSystemPathInspection();
+            snapshot.Entries.Add(new FileSystemPathEntry { Path = drive, IsInspectionRoot = true });
+            snapshot.Entries.Add(new FileSystemPathEntry { Path = Path.Combine(drive, "LONGNA~1"), PhysicalName = "LongName" });
+            snapshot.Entries.Add(new FileSystemPathEntry { Path = Path.Combine(drive, "LONGNA~1", "FILENA~1.TXT"), PhysicalName = "FileName.txt" });
+            Assert.That(InspectionPaths.GetCanonicalTarget(snapshot, Path.Combine(drive, "LONGNA~1", "FILENA~1.TXT")),
+                Is.EqualTo(Path.Combine(drive, "LongName", "FileName.txt")));
         }
 
         [TestCase]

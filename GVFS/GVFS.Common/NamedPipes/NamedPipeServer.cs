@@ -246,6 +246,11 @@ namespace GVFS.Common.NamedPipes
                 return NamedPipeMessages.Message.FromString(this.ReadRequest());
             }
 
+            public bool IsCurrentUser(out string error)
+            {
+                return GVFSPlatform.Instance.IsPipeClientCurrentUser(this.serverStream, out error);
+            }
+
             public string ReadRequest()
             {
                 try

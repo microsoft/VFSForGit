@@ -3,6 +3,7 @@ using Microsoft.Data.Sqlite;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace GVFS.Common
 {
@@ -34,6 +35,13 @@ namespace GVFS.Common
                             {
                                 while (reader.Read())
                                 {
+                                    if (reader.IsDBNull(0) || reader.IsDBNull(1) ||
+                                        reader.GetFieldType(0) != typeof(string) || reader.GetFieldType(1) != typeof(long) ||
+                                        (!reader.IsDBNull(2) && reader.GetFieldType(2) != typeof(string)))
+                                    {
+                                        throw new InvalidDataException("The placeholder database contains an invalid row.");
+                                    }
+
                                     result.Entries.Add(new InspectionEntry
                                     {
                                         Path = reader.GetString(0),
@@ -62,7 +70,7 @@ namespace GVFS.Common
         {
             InspectionSource result = new InspectionSource { Source = "ModifiedPathsFile" };
             HashSet<string> candidates = new HashSet<string>(InspectionPaths.Ancestors(relativePath), GVFSPlatform.Instance.Constants.PathComparer);
-            Dictionary<string, InspectionEntry> matches = new Dictionary<string, InspectionEntry>(GVFSPlatform.Instance.Constants.PathComparer);
+            HashSet<string> matches = new HashSet<string>(StringComparer.Ordinal);
             try
             {
                 string filePath = Path.Combine(dotGVFSRoot, GVFSConstants.DotGVFS.Databases.ModifiedPaths);
@@ -71,12 +79,18 @@ namespace GVFS.Common
                 using (StreamReader reader = new StreamReader(stream))
                 {
                     long initialLength = stream.Length;
+                    bool incompleteTail = false;
                     if (stream.Length > 0)
                     {
                         stream.Position = stream.Length - 1;
                         if (stream.ReadByte() != '\n')
                         {
-                            throw new InvalidDataException("The modified paths file ends with an incomplete record.");
+                            incompleteTail = true;
+                            int count = (int)Math.Min(initialLength, 4096);
+                            byte[] tail = new byte[count];
+                            stream.Position = initialLength - count;
+                            stream.ReadExactly(tail);
+                            result.RawTailBase64 = Convert.ToBase64String(tail);
                         }
 
                         stream.Position = 0;
@@ -85,19 +99,26 @@ namespace GVFS.Common
                     string line;
                     while ((line = reader.ReadLine()) != null)
                     {
+                        if (incompleteTail && reader.EndOfStream)
+                        {
+                            result.Status = InspectionStatus.Partial;
+                            result.Error = "An incomplete final record was not replayed. RawTailBase64 retains up to the last 4096 bytes.";
+                            break;
+                        }
+
                         if (line.Length < 3 || (line[0] != 'A' && line[0] != 'D') || line[1] != ' ')
                         {
                             throw new InvalidDataException("The modified paths file contains an invalid record.");
                         }
 
-                        string path = line.Substring(2).Replace('\\', '/');
+                        string path = line.Substring(2);
                         bool folder = path.EndsWith("/", StringComparison.Ordinal);
                         string normalized = path.TrimEnd('/');
                         if (candidates.Contains(normalized) && (folder || normalized.Equals(relativePath, GVFSPlatform.Instance.Constants.PathComparison)))
                         {
                             if (line[0] == 'A')
                             {
-                                matches[path] = new InspectionEntry { Path = path, Kind = folder ? "RecursiveFolder" : "File" };
+                                matches.Add(path);
                             }
                             else
                             {
@@ -112,8 +133,8 @@ namespace GVFS.Common
 
                 result.Entries = InspectionPaths.GetModifiedEntries(
                     relativePath,
-                    (path, folder) => matches.ContainsKey(path + (folder ? "/" : string.Empty)));
-                result.Status = changedDuringRead ? InspectionStatus.Partial : InspectionStatus.Complete;
+                    (path, folder) => matches.Any(key => key.Equals(path + (folder ? "/" : string.Empty), GVFSPlatform.Instance.Constants.PathComparison)));
+                result.Status = changedDuringRead || result.RawTailBase64 != null ? InspectionStatus.Partial : InspectionStatus.Complete;
                 if (changedDuringRead)
                 {
                     result.Error = "The modified paths file changed during inspection.";

@@ -4,6 +4,8 @@ using System.IO.Pipes;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Security.Principal;
+using System.Collections.Generic;
 
 namespace GVFS.Common.NamedPipes
 {
@@ -15,19 +17,29 @@ namespace GVFS.Common.NamedPipes
         public static async Task<MountPathInspection> QueryAsync(string pipeName, string relativePath)
         {
             using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
-            using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+            using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification))
             {
                 bool connected = false;
                 try
                 {
                     await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
                     connected = true;
+                    if (!GVFSPlatform.Instance.IsPipeServerCurrentUser(pipe, out string identityError))
+                    {
+                        return new MountPathInspection { Status = InspectionStatus.Unavailable, Error = identityError };
+                    }
+
                     await pipe.WriteAsync(Encoding.UTF8.GetBytes(NamedPipeMessages.GetStatus.Request + "\x03"), timeout.Token).ConfigureAwait(false);
                     NamedPipeMessages.GetStatus.Response status = GVFSJsonOptions.Deserialize<NamedPipeMessages.GetStatus.Response>(
                         await ReadFrameAsync(pipe, timeout.Token).ConfigureAwait(false));
                     if (status == null)
                     {
                         throw new InvalidDataException("The mount returned an empty status response.");
+                    }
+
+                    if (status.MountStatus == NamedPipeMessages.GetStatus.MountFailed)
+                    {
+                        return new MountPathInspection { Status = InspectionStatus.Failed, Error = status.MountError ?? "The mount failed." };
                     }
 
                     if (!status.SupportsPathInspection)
@@ -48,13 +60,24 @@ namespace GVFS.Common.NamedPipes
                         await ReadFrameAsync(pipe, timeout.Token).ConfigureAwait(false));
                     if (message.Header != ResponseHeader)
                     {
+                        if (message.Header == NamedPipeMessages.MountNotReadyResult)
+                        {
+                            return new MountPathInspection { Status = InspectionStatus.Busy, Error = "The mount became unavailable during inspection." };
+                        }
+
                         return new MountPathInspection { Status = InspectionStatus.Unavailable, Error = "The mount did not accept path inspection: " + message.Header };
                     }
 
+                    if (string.IsNullOrEmpty(message.Body))
+                    {
+                        throw new InvalidDataException("The mount returned an inspection response without a body.");
+                    }
+
                     MountPathInspection result = GVFSJsonOptions.Deserialize<MountPathInspection>(message.Body);
-                    if (result == null || result.SchemaVersion != 1 || result.Path != relativePath ||
+                    if (result == null || !IsKnownStatus(result.Status) || result.SchemaVersion != 1 || result.Path != relativePath ||
                         result.Projection == null || result.ModifiedPaths == null ||
-                        result.Projection.Entries == null || result.ModifiedPaths.Entries == null)
+                        !IsValidSource(result.Projection, relativePath, projection: true) ||
+                        !IsValidSource(result.ModifiedPaths, relativePath, projection: false))
                     {
                         throw new InvalidDataException("The mount returned an invalid inspection response.");
                     }
@@ -66,7 +89,7 @@ namespace GVFS.Common.NamedPipes
                 {
                     return new MountPathInspection
                     {
-                        Status = exception is OperationCanceledException && connected ? "TimedOut" : "Unavailable",
+                        Status = exception is OperationCanceledException && connected ? InspectionStatus.TimedOut : InspectionStatus.Unavailable,
                         Error = exception is OperationCanceledException
                             ? (connected ? "The mount did not respond within three seconds." : "No connection to the mount was available within three seconds.")
                             : exception.Message,
@@ -74,6 +97,30 @@ namespace GVFS.Common.NamedPipes
                     };
                 }
             }
+        }
+
+        private static bool IsValidSource(InspectionSource source, string requestedPath, bool projection)
+        {
+            if (source.Entries == null || !IsKnownStatus(source.Status)) { return false; }
+            HashSet<string> allowedPaths = new HashSet<string>(InspectionPaths.Ancestors(requestedPath), GVFSPlatform.Instance.Constants.PathComparer);
+            foreach (InspectionEntry entry in source.Entries)
+            {
+                if (entry == null || entry.Path == null || !allowedPaths.Contains(entry.Path.TrimEnd('/')) ||
+                    (entry.Sha != null && !SHA1Util.IsValidShaFormat(entry.Sha)) ||
+                    (projection ? entry.Kind != "File" && entry.Kind != "Folder" : entry.Kind != "File" && entry.Kind != "RecursiveFolder"))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsKnownStatus(string status)
+        {
+            return status == InspectionStatus.Complete || status == InspectionStatus.Partial ||
+                status == InspectionStatus.Failed || status == InspectionStatus.Unavailable ||
+                status == InspectionStatus.Unsupported || status == InspectionStatus.Busy || status == InspectionStatus.TimedOut;
         }
 
         private static async Task<string> ReadFrameAsync(Stream pipe, CancellationToken cancellationToken)
@@ -114,7 +161,8 @@ namespace GVFS.Common.NamedPipes
 
         public bool IsValid()
         {
-            if (this.SchemaVersion != 1 || this.Path == null || this.Path.Length > 32767 || System.IO.Path.IsPathRooted(this.Path))
+            if (this.SchemaVersion != 1 || this.Path == null || this.Path.Length > 32767 ||
+                !InspectionPaths.IsWithinWorkLimit(this.Path) || System.IO.Path.IsPathRooted(this.Path))
             {
                 return false;
             }

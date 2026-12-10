@@ -25,12 +25,22 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 Assert.That(first.RootElement.GetProperty("Index").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
                 Assert.That(first.RootElement.GetProperty("Index").GetProperty("Entries").GetArrayLength(), Is.EqualTo(1));
                 Assert.That(first.RootElement.GetProperty("Mount").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
-                Assert.That(first.RootElement.GetProperty("Mount").GetProperty("Projection").GetProperty("Entries").GetArrayLength(), Is.GreaterThanOrEqualTo(1));
+                Assert.That(first.RootElement.GetProperty("Mount").GetProperty("Projection").GetProperty("Entries").EnumerateArray()
+                    .Any(entry => entry.GetProperty("Path").GetString() == relativePath), Is.True);
                 Assert.That(first.RootElement.GetProperty("FileSystem").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
                 Assert.That(first.RootElement.GetProperty("PlaceholderDatabase").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
                 Assert.That(first.RootElement.GetProperty("ModifiedPaths").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
-                Assert.That(first.RootElement.GetProperty("FileSystem").GetProperty("Entries").EnumerateArray()
-                    .Single(entry => entry.GetProperty("IsTarget").GetBoolean()).GetProperty("Presence").GetString(), Is.EqualTo("NotOnDisk"));
+                JsonElement[] physical = first.RootElement.GetProperty("FileSystem").GetProperty("Entries").EnumerateArray().ToArray();
+                JsonElement physicalTarget = physical.Single(entry => entry.GetProperty("IsTarget").GetBoolean());
+                if (physicalTarget.GetProperty("Presence").GetString() == "SkippedAncestor")
+                {
+                    Assert.That(physicalTarget.GetProperty("SkipReason").GetString(), Is.EqualTo("AncestorNotOnDisk"));
+                    Assert.That(physical.Any(entry => entry.GetProperty("Presence").GetString() == "NotOnDisk"), Is.True);
+                }
+                else
+                {
+                    Assert.That(physicalTarget.GetProperty("Presence").GetString(), Is.EqualTo("NotOnDisk"));
+                }
                 Assert.That(
                     first.RootElement.GetProperty("FileSystem").GetProperty("Entries").GetRawText(),
                     Is.Not.Empty);
@@ -67,6 +77,8 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     Assert.That(report.RootElement.GetProperty("Mount").GetProperty("Status").GetString(), Is.EqualTo("Unavailable"));
                     Assert.That(report.RootElement.GetProperty("Index").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
                     Assert.That(report.RootElement.GetProperty("Index").GetProperty("Entries").GetArrayLength(), Is.EqualTo(0));
+                    Assert.That(report.RootElement.GetProperty("ModifiedPaths").GetProperty("Source").GetString(), Is.EqualTo("ModifiedPathsFile"));
+                    Assert.That(report.RootElement.GetProperty("PlaceholderDatabase").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
                     Assert.That(Directory.Exists(Path.Combine(this.Enlistment.RepoRoot, "missing-inspect-directory")), Is.False);
                 }
             }
@@ -92,16 +104,20 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     using (JsonDocument saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "report.json"))))
                     {
                         int index = 0;
+                        int buffers = 0;
                         foreach (JsonElement entry in saved.RootElement.GetProperty("FileSystem").GetProperty("Entries").EnumerateArray())
                         {
                             if (entry.TryGetProperty("ReparseDataBase64", out JsonElement raw) && raw.ValueKind == JsonValueKind.String)
                             {
                                 Assert.That(File.ReadAllBytes(Path.Combine(output, index.ToString("D4") + ".reparse.bin")),
                                     Is.EqualTo(Convert.FromBase64String(raw.GetString())));
+                                ++buffers;
                             }
 
                             ++index;
                         }
+
+                        Assert.That(buffers, Is.GreaterThan(0));
                     }
                 }
 
@@ -109,6 +125,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 using (JsonDocument rejected = this.Inspect(".gitignore", output, expectedExitCode: 3))
                 {
                     Assert.That(rejected.RootElement.GetProperty("CommandError").GetString(), Does.Contain("already exists"));
+                    Assert.That(rejected.RootElement.GetProperty("FileSystem").GetProperty("Entries").GetArrayLength(), Is.GreaterThan(0));
                 }
 
                 Assert.That(File.ReadAllBytes(Path.Combine(output, "report.json")), Is.EqualTo(original));
@@ -122,6 +139,30 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             finally
             {
                 if (Directory.Exists(output)) { Directory.Delete(output, recursive: true); }
+            }
+        }
+
+        [TestCase]
+        public void ReportsKnownGitOwnedPathsFromTheLiveModifiedSet()
+        {
+            string name = "inspect-owned-" + Guid.NewGuid().ToString("N") + ".txt";
+            string file = Path.Combine(this.Enlistment.RepoRoot, name);
+            try
+            {
+                File.WriteAllText(file, "local content");
+                this.Enlistment.WaitForBackgroundOperations();
+                using (JsonDocument report = this.Inspect(name))
+                {
+                    JsonElement modified = report.RootElement.GetProperty("ModifiedPaths");
+                    Assert.That(modified.GetProperty("Status").GetString(), Is.EqualTo("Complete"));
+                    Assert.That(modified.GetProperty("Source").GetString(), Is.EqualTo("LiveModifiedPaths"));
+                    Assert.That(modified.GetProperty("Entries").EnumerateArray()
+                        .Any(entry => entry.GetProperty("Path").GetString() == name && entry.GetProperty("Kind").GetString() == "File"), Is.True);
+                }
+            }
+            finally
+            {
+                File.Delete(file);
             }
         }
 

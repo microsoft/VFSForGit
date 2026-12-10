@@ -10,13 +10,13 @@ namespace GVFS.Common.FileSystem
     public class FileSystemPathInspection
     {
         /// <summary>Every planned entry was inspected, or was skipped only because an ancestor is not on disk.</summary>
-        public const string StatusComplete = "Complete";
+        public const string StatusComplete = InspectionStatus.Complete;
 
         /// <summary>The input was rejected, or at least one entry failed, reported errors, or was skipped for safety.</summary>
-        public const string StatusPartial = "Partial";
+        public const string StatusPartial = InspectionStatus.Partial;
 
         /// <summary>The platform does not implement physical path inspection.</summary>
-        public const string StatusUnsupported = "Unsupported";
+        public const string StatusUnsupported = InspectionStatus.Unsupported;
 
         public string Status { get; set; }
 
@@ -78,6 +78,7 @@ namespace GVFS.Common.FileSystem
 
         /// <summary>Set when <see cref="Presence"/> is <see cref="PresenceSkippedAncestor"/>.</summary>
         public string SkipReason { get; set; }
+        public string DescendantSkipReason { get; set; }
 
         /// <summary>The native result that showed the entry is not on disk (ERROR_FILE_NOT_FOUND or ERROR_PATH_NOT_FOUND).</summary>
         public FileSystemNativeError NotOnDiskEvidence { get; set; }

@@ -7,12 +7,33 @@ using System.IO.Pipes;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Security.Principal;
+using GVFS.Platform.Windows;
 
 namespace GVFS.FunctionalTests.Tests.LocalComponents
 {
     [TestFixture]
     public class PathInspectionClientTests
     {
+        [TestCase(TokenImpersonationLevel.Identification, true)]
+        [TestCase(TokenImpersonationLevel.Anonymous, false)]
+        public async Task InspectionRequiresAnIdentifiedCurrentUser(TokenImpersonationLevel level, bool expected)
+        {
+            string pipeName = "gvfs-inspect-identity-" + Guid.NewGuid().ToString("N");
+            using (CancellationTokenSource timeout = new CancellationTokenSource(10000))
+            using (NamedPipeServerStream server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+            using (NamedPipeClientStream client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous, level))
+            {
+                Task connected = client.ConnectAsync(timeout.Token);
+                await server.WaitForConnectionAsync(timeout.Token);
+                await connected;
+                Assert.That(new WindowsPlatform().IsPipeServerCurrentUser(client, out string serverError), Is.True, serverError);
+                bool allowed = new WindowsPlatform().IsPipeClientCurrentUser(server, out string error);
+                Assert.That(allowed, Is.EqualTo(expected), error);
+                if (!expected) { Assert.That(error, Is.Not.Empty); }
+            }
+        }
+
         [TestCase]
         public async Task OldMountReceivesOnlyTheExistingStatusRequest()
         {
@@ -109,8 +130,9 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             }
         }
 
-        [TestCase]
-        public async Task ConnectedSilentMountTimesOutWithinTheRequestBudget()
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task ConnectedSilentMountTimesOutWithinTheRequestBudget(bool afterNegotiation)
         {
             string pipeName = "gvfs-inspect-test-" + Guid.NewGuid().ToString("N");
             using (CancellationTokenSource timeout = new CancellationTokenSource(10000))
@@ -120,6 +142,12 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 {
                     await server.WaitForConnectionAsync(timeout.Token);
                     await ReadAsync(server, timeout.Token);
+                    if (afterNegotiation)
+                    {
+                        await WriteAsync(server, "{\"MountStatus\":\"Ready\",\"SupportsPathInspection\":true}", timeout.Token);
+                        await ReadAsync(server, timeout.Token);
+                    }
+
                     Assert.That(await server.ReadAsync(new byte[1], timeout.Token), Is.EqualTo(0));
                 });
                 System.Diagnostics.Stopwatch timer = System.Diagnostics.Stopwatch.StartNew();
@@ -133,6 +161,8 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         [TestCase("WrongHeader")]
         [TestCase("WrongVersion")]
         [TestCase("NullProjection")]
+        [TestCase("NullEntry")]
+        [TestCase("NoBody")]
         [TestCase("Oversized")]
         [TestCase("EarlyClose")]
         public async Task InvalidInspectionFramesRemainAnUnavailableSource(string scenario)
@@ -156,9 +186,11 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     MountPathInspection response = new MountPathInspection { Path = "file.txt", Status = "Complete" };
                     if (scenario == "WrongVersion") { response.SchemaVersion = 2; }
                     if (scenario == "NullProjection") { response.Projection = null; }
+                    if (scenario == "NullEntry") { response.Projection.Entries.Add(null); }
                     string message = scenario == "WrongHeader" ? "UnexpectedResponse"
                         : new NamedPipeMessages.Message("InspectPathResponse", GVFSJsonOptions.Serialize(response)).ToString();
                     if (scenario == "Oversized") { message = new string('x', 1024 * 1024 + 1); }
+                    if (scenario == "NoBody") { message = "InspectPathResponse"; }
                     try
                     {
                         await WriteAsync(server, message, timeout.Token);

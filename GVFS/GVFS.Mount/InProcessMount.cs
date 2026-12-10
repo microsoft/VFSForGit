@@ -913,6 +913,14 @@ namespace GVFS.Mount
                 request = null;
             }
 
+            if (!connection.IsCurrentUser(out string identityError))
+            {
+                connection.TrySendResponse(new NamedPipeMessages.Message(
+                    PathInspectionClient.ResponseHeader,
+                    GVFSJsonOptions.Serialize(new MountPathInspection { Path = request?.Path, Status = InspectionStatus.Failed, Error = identityError })));
+                return;
+            }
+
             MountPathInspection result = request == null || !request.IsValid()
                 ? new MountPathInspection { Status = InspectionStatus.Failed, Error = "Invalid path inspection request." }
                 : this.pathInspectionGate.Inspect(

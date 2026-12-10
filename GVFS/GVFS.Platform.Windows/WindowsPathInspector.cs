@@ -117,6 +117,7 @@ namespace GVFS.Platform.Windows
                     }
 
                     skipReason = GetDescendantSkipReason(entry);
+                    entry.DescendantSkipReason = skipReason;
                 }
 
                 inspection.NativeErrorCount += entry.Errors.Count;

@@ -5,11 +5,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Security.Cryptography;
 
 namespace GVFS.Virtualization.Projection
 {
     public partial class GitIndexProjection
     {
+        private long builtProjectionGeneration;
+
         public static IndexPathInspection InspectIndex(string indexPath, string relativePath)
         {
             IndexPathInspection result = new IndexPathInspection { Source = "GitIndex" };
@@ -21,11 +24,12 @@ namespace GVFS.Virtualization.Projection
                 using (FileStream stream = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
                     GitIndexParser.InspectPath(stream, relativePath, result);
+                    ValidateInspectionChecksum(stream);
                 }
 
                 FileInfo after = new FileInfo(indexPath);
                 result.ChangedDuringRead = result.Length != after.Length || result.LastWriteUtc != after.LastWriteTimeUtc;
-                result.Status = result.ChangedDuringRead.Value ? "Partial" : "Complete";
+                result.Status = result.ChangedDuringRead.Value ? InspectionStatus.Partial : InspectionStatus.Complete;
                 if (result.ChangedDuringRead.Value)
                 {
                     result.Error = "The index changed during inspection.";
@@ -47,6 +51,42 @@ namespace GVFS.Virtualization.Projection
             return result;
         }
 
+        private static void ValidateInspectionChecksum(Stream stream)
+        {
+            if (stream.Length < 32)
+            {
+                throw new InvalidDataException("The Git index checksum is missing.");
+            }
+
+            // Git uses SHA-1 for its index checksum, not for a security decision.
+            using (IncrementalHash checksum = IncrementalHash.CreateHash(HashAlgorithmName.SHA1))
+            {
+                stream.Position = 0;
+                long remaining = stream.Length - 20;
+                byte[] buffer = new byte[65536];
+                while (remaining > 0)
+                {
+                    int count = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                    if (count == 0)
+                    {
+                        throw new EndOfStreamException("The Git index changed during its checksum read.");
+                    }
+
+                    checksum.AppendData(buffer, 0, count);
+                    remaining -= count;
+                }
+
+                byte[] expected = new byte[20];
+                stream.ReadExactly(expected);
+                bool skipped = true;
+                foreach (byte value in expected) { skipped &= value == 0; }
+                if (!skipped && !CryptographicOperations.FixedTimeEquals(checksum.GetHashAndReset(), expected))
+                {
+                    throw new InvalidDataException("The Git index checksum does not match.");
+                }
+            }
+        }
+
         public MountPathInspection InspectProjection(string relativePath)
         {
             MountPathInspection result = new MountPathInspection { Path = relativePath };
@@ -59,12 +99,16 @@ namespace GVFS.Virtualization.Projection
 
             try
             {
-                result.ProjectionGeneration = this.ProjectionGeneration;
+                result.ProjectionGeneration = this.builtProjectionGeneration;
+                result.RequestedProjectionGeneration = this.ProjectionGeneration;
                 result.ProjectionInvalid = this.projectionInvalid;
-                if (!this.projectionParseComplete.IsSet || this.projectionInvalid)
+                if (!this.projectionParseComplete.IsSet || this.projectionInvalid ||
+                    result.ProjectionGeneration != result.RequestedProjectionGeneration)
                 {
                     result.Status = InspectionStatus.Busy;
                     result.Error = "The projection is not current.";
+                    result.Projection.Status = InspectionStatus.Busy;
+                    result.Projection.Error = result.Error;
                     return result;
                 }
 
@@ -89,6 +133,14 @@ namespace GVFS.Virtualization.Projection
 
                 result.Projection.Status = InspectionStatus.Complete;
                 result.Status = InspectionStatus.Complete;
+                if (result.RequestedProjectionGeneration != this.ProjectionGeneration || this.projectionInvalid)
+                {
+                    result.Status = InspectionStatus.Partial;
+                    result.Projection.Status = InspectionStatus.Partial;
+                    result.Error = "The projection was invalidated during inspection.";
+                    result.Projection.Error = result.Error;
+                }
+
                 return result;
             }
             finally
@@ -128,6 +180,11 @@ namespace GVFS.Virtualization.Projection
                 if (outcome != FileSystemTaskResult.Success)
                 {
                     throw new InvalidDataException("The index parser did not complete: " + outcome);
+                }
+
+                if (stream.Position - parser.pageLength + parser.nextByteIndex > stream.Length - 20)
+                {
+                    throw new InvalidDataException("The Git index entries overlap the checksum.");
                 }
             }
         }

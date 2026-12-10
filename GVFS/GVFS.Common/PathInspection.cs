@@ -15,7 +15,9 @@ namespace GVFS.Common
         public DateTime StartedUtc { get; set; }
         public DateTime CompletedUtc { get; set; }
         public string Consistency { get; set; } = "BestEffort";
+        public string State { get; set; } = "Initial";
         public string CommandError { get; set; }
+        public string DiagnosticDetails { get; set; }
         public FileSystemPathInspection FileSystem { get; set; }
         public IndexPathInspection Index { get; set; }
         public MountPathInspection Mount { get; set; }
@@ -29,6 +31,7 @@ namespace GVFS.Common
         public string Source { get; set; }
         public string Error { get; set; }
         public string DiagnosticDetails { get; set; }
+        public string RawTailBase64 { get; set; }
         public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
         public List<InspectionEntry> Entries { get; set; } = new List<InspectionEntry>();
     }
@@ -59,6 +62,7 @@ namespace GVFS.Common
         public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
         public string Path { get; set; }
         public long? ProjectionGeneration { get; set; }
+        public long? RequestedProjectionGeneration { get; set; }
         public bool? ProjectionInvalid { get; set; }
         public InspectionSource Projection { get; set; } = new InspectionSource { Source = "LiveProjection" };
         public InspectionSource ModifiedPaths { get; set; } = new InspectionSource { Source = "LiveModifiedPaths" };
@@ -72,6 +76,7 @@ namespace GVFS.Common
         {
             return snapshot.Entries
                 .Where(entry => entry.Presence == FileSystemPathEntry.PresencePresent && entry.IsDirectory == true &&
+                    entry.DescendantSkipReason == null &&
                     (entry.ReparseTagValue == 0 || entry.ReparseTagValue == ProjFsReparseTag))
                 .OrderByDescending(entry => entry.Path.Length)
                 .Select(entry => entry.Path)
@@ -120,7 +125,40 @@ namespace GVFS.Common
 
             }
 
+            if (!IsWithinWorkLimit(fullPath.Substring(System.IO.Path.GetPathRoot(fullPath).Length).Replace('\\', '/')))
+            {
+                throw new ArgumentException("The path exceeds the inspection depth or prefix budget.", nameof(path));
+            }
+
             return System.IO.Path.TrimEndingDirectorySeparator(fullPath);
+        }
+
+        public static bool IsWithinWorkLimit(string relativePath)
+        {
+            long prefixes = relativePath.Length;
+            int depth = 1;
+            for (int i = 0; i < relativePath.Length; i++)
+            {
+                if (relativePath[i] == '/')
+                {
+                    prefixes += i + 1;
+                    if (++depth > 256 || prefixes > 262144) { return false; }
+                }
+            }
+
+            return prefixes <= 262144;
+        }
+
+        public static string GetCanonicalTarget(FileSystemPathInspection snapshot, string requestedPath)
+        {
+            string path = System.IO.Path.GetPathRoot(requestedPath);
+            foreach (FileSystemPathEntry entry in snapshot.Entries)
+            {
+                if (entry.IsInspectionRoot) { continue; }
+                path = System.IO.Path.Combine(path, entry.PhysicalName ?? System.IO.Path.GetFileName(entry.Path));
+            }
+
+            return path;
         }
 
         public static string RelativeToWorkingTree(string fullPath, string workingTree)

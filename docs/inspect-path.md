@@ -6,13 +6,14 @@ It reports separate sources without repair or recovery operations.
 ```powershell
 gvfs inspect path .\folder\file.txt
 gvfs inspect path C:\repo\src\folder\file.txt --json
-gvfs inspect path .\folder\file.txt --output C:\diagnostics\file-state
+gvfs inspect path .\folder\file.txt --output "$env:LOCALAPPDATA\GVFS\diagnostics\file-state"
 ```
 
 Relative paths start at the current directory.
 The command discovers the enlistment from a physical ancestor.
 The target does not need to exist on disk.
 Directory inspection does not scan descendants.
+Paths support at most 256 components and 262144 cumulative prefix characters.
 
 ## Capture evidence before recovery
 
@@ -24,6 +25,8 @@ Directory inspection does not scan descendants.
 The report contains local paths, file identities, and raw reparse data.
 The output directory must use plain local directories, without reparse ancestors.
 The command does not overwrite an existing output directory.
+The output directory grants access to its owner and SYSTEM.
+The command protects directory identities until the export is complete.
 
 ## Sources
 
@@ -45,6 +48,7 @@ The command cannot guarantee an unchanged snapshot during concurrent activity.
 An index metadata change during its read produces a partial result.
 
 The mount request has a three-second deadline.
+The mount accepts path inspection only from its own Windows user.
 A projection query waits at most 100 milliseconds for its read lock.
 A busy projection returns a busy result without reconciliation.
 Without a compatible mount, the live projection remains unavailable.
@@ -75,14 +79,16 @@ The decoder distinguishes NUL content IDs from valid hexadecimal zero SHAs.
 
 The default output shows each source and its matching records.
 `--json` writes the structured report to standard output.
-`--output` saves `report.json` and numbered `.reparse.bin` files.
+`--output` saves `filesystem.json`, `report.json`, and numbered `.reparse.bin` files.
 The report maps each raw buffer to its entry through list order.
-The initial report preserves filesystem evidence before the other queries.
+`filesystem.json` preserves the initial capture before the other queries.
+Raw binary files are written once.
+The report state is `Initial`, `Complete`, or `Failed`.
 
 Exit code `0` means that the command produced a report.
 Source failures remain visible in that report.
 A command, path, enlistment, or output failure returns a nonzero exit code.
-If discovery or output setup fails, standard output retains the captured filesystem evidence.
+If the command fails after capture, standard output retains the collected evidence as JSON, even without `--json`.
 Standard error contains the command failure.
 An unavailable connection differs from a connected mount that exceeds the response deadline.
 Structured error details retain exception stacks for diagnosis.

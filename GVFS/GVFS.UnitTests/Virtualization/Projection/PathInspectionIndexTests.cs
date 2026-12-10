@@ -4,6 +4,8 @@ using GVFS.Virtualization.Projection;
 using NUnit.Framework;
 using System;
 using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
 
 namespace GVFS.UnitTests.Virtualization.Projection
 {
@@ -29,16 +31,22 @@ namespace GVFS.UnitTests.Virtualization.Projection
         public void InspectsV4IndexWithoutChangingItsBytes()
         {
             string index = Path.Combine(this.root, "index");
-            byte[] bytes = GitIndexV4Writer.Create(
-                new GitIndexV4Writer.Entry("folder/file.txt"),
+            byte[] bytes = CreateIndex(
+                new GitIndexV4Writer.Entry("folder/file.txt", GitIndexV4Writer.ExecutableFileMode, new string('a', 40))
+                {
+                    MergeState = GitIndexProjection.GitIndexParser.MergeStage.Yours,
+                    SkipWorktree = false,
+                },
                 new GitIndexV4Writer.Entry("folder/other.txt"));
             File.WriteAllBytes(index, bytes);
             IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file.txt");
             Assert.That(result.Status, Is.EqualTo("Complete"), result.Error);
             Assert.That(result.Entries.Count, Is.EqualTo(1));
             Assert.That(result.Entries[0].Path, Is.EqualTo("folder/file.txt"));
-            Assert.That(result.Entries[0].Sha, Has.Length.EqualTo(40));
-            Assert.That(result.Entries[0].Stage, Is.EqualTo(0));
+            Assert.That(result.Entries[0].Sha, Is.EqualTo(new string('a', 40)));
+            Assert.That(result.Entries[0].Stage, Is.EqualTo(2));
+            Assert.That(result.Entries[0].SkipWorktree, Is.False);
+            Assert.That(result.Entries[0].Mode, Is.EqualTo("755"));
             Assert.That(File.ReadAllBytes(index), Is.EqualTo(bytes));
         }
 
@@ -46,7 +54,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
         public void MissingPathIsDistinctFromAnUnreadableIndex()
         {
             string index = Path.Combine(this.root, "index");
-            File.WriteAllBytes(index, GitIndexV4Writer.Create(new GitIndexV4Writer.Entry("folder/file.txt")));
+            File.WriteAllBytes(index, CreateIndex(new GitIndexV4Writer.Entry("folder/file.txt")));
             IndexPathInspection missing = GitIndexProjection.InspectIndex(index, "not-tracked.txt");
             Assert.That(missing.Status, Is.EqualTo("Complete"));
             Assert.That(missing.Entries, Is.Empty);
@@ -79,6 +87,52 @@ namespace GVFS.UnitTests.Virtualization.Projection
             IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file.txt");
             Assert.That(result.Status, Is.EqualTo("Failed"));
             Assert.That(result.Error, Does.Contain("prefix bounds"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category("ExceptionExpected")]
+        public void IndexChecksumOrExplicitSkippedHashIsRequired(bool skippedHash)
+        {
+            string index = Path.Combine(this.root, "index");
+            byte[] bytes = CreateIndex(new GitIndexV4Writer.Entry("folder/file.txt"));
+            if (skippedHash) { Array.Clear(bytes, bytes.Length - 20, 20); }
+            else { bytes[bytes.Length - 1] ^= 0xff; }
+            File.WriteAllBytes(index, bytes);
+            IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo(skippedHash ? "Complete" : "Failed"));
+        }
+
+        [TestCase(8)]
+        [TestCase(12)]
+        [TestCase(75)]
+        [TestCase(85)]
+        [Category("ExceptionExpected")]
+        public void TruncatedIndexCannotEstablishAbsence(int length)
+        {
+            string index = Path.Combine(this.root, "index");
+            byte[] bytes = CreateIndex(new GitIndexV4Writer.Entry("folder/file.txt"));
+            File.WriteAllBytes(index, bytes.Take(length).ToArray());
+            IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Failed"));
+            Assert.That(result.Error, Is.Not.Empty);
+        }
+
+        [TestCase]
+        [Category("ExceptionExpected")]
+        public void OverflowingPrefixCannotEscapeTheIndexSourceBoundary()
+        {
+            string index = Path.Combine(this.root, "index");
+            byte[] bytes = CreateIndex(new GitIndexV4Writer.Entry("folder/file.txt"));
+            for (int i = 76; i < 82; i++) { bytes[i] = 0xff; }
+            File.WriteAllBytes(index, bytes);
+            Assert.That(GitIndexProjection.InspectIndex(index, "folder/file.txt").Status, Is.EqualTo("Failed"));
+        }
+
+        private static byte[] CreateIndex(params GitIndexV4Writer.Entry[] entries)
+        {
+            byte[] contents = GitIndexV4Writer.Create(entries);
+            return contents.Concat(SHA1.HashData(contents)).ToArray();
         }
     }
 }
