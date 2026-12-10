@@ -49,6 +49,8 @@ An index metadata change during its read produces a partial result.
 
 The mount request has a three-second deadline.
 The mount accepts path inspection only from its own Windows user.
+The client also verifies the server's Windows user.
+Oversized replies retain the nearest records and report partial results.
 A projection query waits at most 100 milliseconds for its read lock.
 A busy projection returns a busy result without reconciliation.
 Without a compatible mount, the live projection remains unavailable.
