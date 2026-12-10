@@ -11,6 +11,11 @@ namespace GVFS.UnitTests
     {
         public static void Main(string[] args)
         {
+            if (Service.UpdateProcessTests.TryRunChild(args) || Service.UpdateCoordinatorTests.TryRunPersistenceChild(args))
+            {
+                return;
+            }
+
             NUnitRunner runner = new NUnitRunner(args);
             runner.AddGlobalSetupIfNeeded("GVFS.UnitTests.Setup");
 

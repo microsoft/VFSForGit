@@ -89,6 +89,36 @@ namespace GVFS.Service.Updates
             }
         }
 
+        internal UpdateAttempt Recommit(Guid attemptId, long revision)
+        {
+            using (Session session = this.Acquire())
+            {
+                return session.Recommit(attemptId, revision);
+            }
+        }
+
+        internal void WriteInstallerExit(UpdateAttempt attempt, int exitCode)
+        {
+            using (Session session = this.Acquire())
+            {
+                session.WriteInstallerExit(attempt, exitCode);
+            }
+        }
+
+        internal int? ReadInstallerExit(UpdateAttempt attempt, out string diagnostic)
+        {
+            using (Session session = this.OpenSnapshot())
+            {
+                return session.ReadInstallerExit(attempt, out diagnostic);
+            }
+        }
+
+        internal static string GetExitReceiptName(Guid id)
+        {
+            ValidateId(id);
+            return "attempt-" + id.ToString("N") + ".exit.log";
+        }
+
         internal Session Acquire()
         {
             ProtectedDirectory root = this.OpenRoot();
@@ -290,6 +320,7 @@ namespace GVFS.Service.Updates
                 {
                     (UpdateAttemptState.Staging, UpdateAttemptState.Staged) => true,
                     (UpdateAttemptState.Staged, UpdateAttemptState.Launching) => true,
+                    (UpdateAttemptState.Launching, UpdateAttemptState.Launching) => helperProcessId > 0 && helperStartTimeUtc.HasValue,
                     (UpdateAttemptState.Launching, UpdateAttemptState.Running) => true,
                     (UpdateAttemptState.Running, UpdateAttemptState.InstallerExited) => true,
                     (UpdateAttemptState.InstallerExited, UpdateAttemptState.Succeeded) => true,
@@ -328,6 +359,15 @@ namespace GVFS.Service.Updates
                     throw new UpdateConflictException("The update must have a durable terminal result before package cleanup.");
                 }
 
+                UpdateAttempt active = this.ReadActive();
+                if (active?.AttemptId != id)
+                {
+                    return record;
+                }
+
+                // A reader can see a terminal rename whose final flush failed.
+                // Confirm durability under this gate before deleting its input.
+                this.WriteFile(ActiveFileName, record);
                 this.store.staging.Discard(record.PackageId);
                 if (!record.CleanupComplete)
                 {
@@ -339,7 +379,7 @@ namespace GVFS.Service.Updates
                 // Archive before release. A crash at any earlier point leaves
                 // the active record as a retryable cleanup journal.
                 this.WriteFile(record.WasStaged ? GetArchiveName(id) : LastFailureFileName, record);
-                UpdateAttempt active = this.ReadActive();
+                active = this.ReadActive();
                 if (active?.AttemptId == id)
                 {
                     this.WriteFile(LatestFileName, record);
@@ -347,6 +387,95 @@ namespace GVFS.Service.Updates
                 }
 
                 return record;
+            }
+
+            internal UpdateAttempt Recommit(Guid id, long revision)
+            {
+                UpdateAttempt active = this.ReadActive();
+                if (active?.AttemptId != id || active.Revision != revision)
+                {
+                    throw new UpdateConflictException("The update changed before its durable write was confirmed.");
+                }
+
+                this.WriteFile(ActiveFileName, active);
+                return active;
+            }
+
+            internal void WriteInstallerExit(UpdateAttempt attempt, int exitCode)
+            {
+                UpdateAttempt active = this.ReadActive();
+                if (active?.AttemptId != attempt.AttemptId || active.State != UpdateAttemptState.Running ||
+                    !active.HelperProcessId.HasValue || !active.HelperStartTimeUtc.HasValue ||
+                    active.PackageId != attempt.PackageId || active.HelperProcessId != attempt.HelperProcessId ||
+                    active.HelperStartTimeUtc != attempt.HelperStartTimeUtc)
+                {
+                    throw new UpdateConflictException("The update no longer belongs to this installer helper.");
+                }
+
+                UpdateExitReceipt receipt = new UpdateExitReceipt
+                {
+                    SchemaVersion = 1,
+                    AttemptId = active.AttemptId,
+                    PackageId = active.PackageId,
+                    ExpectedVersion = active.ExpectedVersion,
+                    HelperProcessId = active.HelperProcessId.Value,
+                    HelperStartTimeUtc = active.HelperStartTimeUtc.Value,
+                    InstallerExitCode = exitCode
+                };
+                const string temporaryName = "update-exit.tmp";
+                using (FileStream file = this.root.OpenFile(temporaryName, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+                {
+                    file.SetLength(0);
+                    JsonSerializer.Serialize(file, receipt, ServiceJsonContext.Default.UpdateExitReceipt);
+                    file.Flush(true);
+                }
+
+                this.root.CommitFileWithReaders(temporaryName, GetExitReceiptName(active.AttemptId));
+            }
+
+            internal int? ReadInstallerExit(UpdateAttempt attempt, out string diagnostic)
+            {
+                diagnostic = null;
+                try
+                {
+                    using (FileStream file = this.root.OpenFile(
+                        GetExitReceiptName(attempt.AttemptId), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                    {
+                        if (file.Length > 4096)
+                        {
+                            diagnostic = "The protected exit receipt exceeds its maximum size.";
+                            return null;
+                        }
+
+                        UpdateExitReceipt receipt = JsonSerializer.Deserialize(file, ServiceJsonContext.Default.UpdateExitReceipt);
+                        if (receipt == null || !receipt.Matches(attempt))
+                        {
+                            diagnostic = "The protected exit receipt does not match the attempt and helper identity.";
+                            return null;
+                        }
+
+                        return receipt.InstallerExitCode;
+                    }
+                }
+                catch (FileNotFoundException)
+                {
+                    diagnostic = "No protected exit receipt exists.";
+                    return null;
+                }
+                catch (JsonException error)
+                {
+                    diagnostic = "The protected exit receipt is corrupt: " + error.Message;
+                    return null;
+                }
+                catch (ProtectedStateBusyException)
+                {
+                    throw;
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is InvalidDataException)
+                {
+                    diagnostic = "The exit receipt is untrusted and cannot establish an installer result: " + error.Message;
+                    return null;
+                }
             }
 
             private static string GetArchiveName(Guid id)

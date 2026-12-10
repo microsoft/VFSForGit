@@ -34,6 +34,8 @@ namespace GVFS.Common
     [JsonSerializable(typeof(NamedPipeMessages.RegisterRepoRequest))]
     [JsonSerializable(typeof(NamedPipeMessages.RegisterRepoRequest.Response), TypeInfoPropertyName = "RegisterRepoResponse")]
     [JsonSerializable(typeof(NamedPipeMessages.StageUpdateRequest))]
+    [JsonSerializable(typeof(NamedPipeMessages.RunUpdateRequest))]
+    [JsonSerializable(typeof(NamedPipeMessages.RunUpdateRequest.Response), TypeInfoPropertyName = "RunUpdateResponse")]
     [JsonSerializable(typeof(NamedPipeMessages.StageUpdateRequest.Response), TypeInfoPropertyName = "StageUpdateResponse")]
     [JsonSerializable(typeof(NamedPipeMessages.GetUpdateStatusRequest))]
     [JsonSerializable(typeof(NamedPipeMessages.GetUpdateStatusRequest.Response), TypeInfoPropertyName = "GetUpdateStatusResponse")]
