@@ -80,7 +80,7 @@ namespace GVFS.Service.Updates
                 return this.floors.WithFloor(PackageAuthorizationPolicy.CompiledSecurityFloor, floor =>
                 {
                     if (!this.policy.TryAuthorize(
-                        identity, expectedVersion, PackageAuthorizationPolicy.GetProcessArchitecture(), floor, out string error))
+                        identity, expectedVersion, floor, out string error))
                     {
                         throw new InvalidOperationException(error);
                     }
@@ -120,10 +120,7 @@ namespace GVFS.Service.Updates
         {
             FileVersionInfo info = FileVersionInfo.GetVersionInfo(package.Path);
             Version version = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
-            // Inno 6.4 uses the same bootstrapper PE architecture for
-            // different payloads. Its VERSIONINFO does not identify payload
-            // architecture. Never infer it from the caller or file name.
-            return new PackageIdentity(info.ProductName, version, PackageArchitecture.Unknown);
+            return new PackageIdentity(info.ProductName, version);
         }
     }
 

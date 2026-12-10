@@ -189,7 +189,7 @@ namespace GVFS.UnitTests.Service
         }
 
         [Test]
-        public void ProductionMetadataUsesFixedVersionAndNeverGuessesArchitecture()
+        public void ProductionMetadataUsesFixedVersion()
         {
             File.Copy(typeof(object).Assembly.Location, this.source, true);
             using (FileStream opened = LocalPackageFile.OpenRead(this.source))
@@ -197,7 +197,6 @@ namespace GVFS.UnitTests.Service
             {
                 PackageIdentity identity = InstallerVerifier.ReadIdentity(staged);
                 Assert.That(identity.Version.ToString(), Is.EqualTo(GVFS.Service.InstallLayout.GetBinaryVersion(staged.Path)));
-                Assert.That(identity.Architecture, Is.EqualTo(PackageArchitecture.Unknown));
                 Assert.That(identity.ProductName, Is.Not.EqualTo("VFS for Git"));
             }
         }
@@ -246,7 +245,7 @@ namespace GVFS.UnitTests.Service
 
         private PackageIdentity Identity(Version version)
         {
-            return new PackageIdentity(PackageAuthorizationPolicy.ExpectedProductName, version, PackageAuthorizationPolicy.GetProcessArchitecture());
+            return new PackageIdentity(PackageAuthorizationPolicy.ExpectedProductName, version);
         }
     }
 }
