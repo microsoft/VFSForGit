@@ -10,6 +10,7 @@ namespace GVFS.Service
     /// </summary>
     [JsonSerializable(typeof(RepoRegistration))]
     [JsonSerializable(typeof(Updates.UpdateAttempt))]
+    [JsonSerializable(typeof(Updates.UpdateExitReceipt))]
     internal partial class ServiceJsonContext : JsonSerializerContext
     {
     }

@@ -6,11 +6,14 @@ using GVFS.UnitTests.Mock.Common;
 using NUnit.Framework;
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Security.Cryptography;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace GVFS.UnitTests.Service
@@ -77,7 +80,8 @@ namespace GVFS.UnitTests.Service
         public void BreakawayFailureIsExplicitAndNeverStartsInstaller()
         {
             this.operations.OnLaunch = () => throw new Win32Exception(5, "CREATE_BREAKAWAY_FROM_JOB failed");
-            Assert.Throws<Win32Exception>(() => this.coordinator.Launch(this.staged.AttemptId));
+            UpdateConflictException error = Assert.Throws<UpdateConflictException>(() => this.coordinator.Launch(this.staged.AttemptId));
+            Assert.That(error.InnerException, Is.TypeOf<Win32Exception>());
             Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Failed));
             Assert.That(this.Read().ResultMessage, Does.Contain("BREAKAWAY"));
             Assert.That(this.operations.Installs, Is.Zero);
@@ -98,7 +102,8 @@ namespace GVFS.UnitTests.Service
 
                 throw new UpdateProcessStartedException("birth query failed", new Win32Exception(5));
             };
-            Assert.Throws<UpdateProcessStartedException>(() => this.coordinator.Launch(this.staged.AttemptId));
+            UpdateConflictException error = Assert.Throws<UpdateConflictException>(() => this.coordinator.Launch(this.staged.AttemptId));
+            Assert.That(error.InnerException, Is.TypeOf<UpdateProcessStartedException>());
             Assert.That(this.Read().State, Is.EqualTo(helperClaimedRunning ? UpdateAttemptState.Running : UpdateAttemptState.Failed));
             if (!helperClaimedRunning)
             {
@@ -132,7 +137,8 @@ namespace GVFS.UnitTests.Service
                 },
                 () => { },
                 (id, revision) => failing ? throw new IOException("flush unavailable") : this.records.Recommit(id, revision));
-            Assert.Throws<IOException>(() => tested.Launch(this.staged.AttemptId));
+            UpdateConflictException error = Assert.Throws<UpdateConflictException>(() => tested.Launch(this.staged.AttemptId));
+            Assert.That(error.InnerException, Is.TypeOf<IOException>());
             Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Launching));
             Assert.That(this.Read().HelperProcessId, Is.EqualTo(Environment.ProcessId));
             failing = false;
@@ -463,6 +469,240 @@ namespace GVFS.UnitTests.Service
 
         [TestCase(false)]
         [TestCase(true)]
+        public void KnownResultRetryBackoffGrowsToFixedMaximum(bool busy)
+        {
+            int failures = 0;
+            System.Collections.Generic.List<int> waits = new System.Collections.Generic.List<int>();
+            UpdateCoordinator tested = new UpdateCoordinator(
+                this.records, this.operations, this.tracer,
+                (id, revision, state, message, pid, birth, exit) =>
+                {
+                    if (state == UpdateAttemptState.InstallerExited && ++failures <= 12)
+                    {
+                        if (busy)
+                        {
+                            throw new ProtectedStateBusyException("result", new IOException("unavailable"));
+                        }
+
+                        throw new IOException("storage unavailable");
+                    }
+
+                    return this.records.Transition(id, revision, state, message, pid, birth, exit);
+                },
+                () => { },
+                resultRetryDelay: delay => waits.Add(delay));
+            tested.Launch(this.staged.AttemptId);
+            tested.RunHelper(this.staged.AttemptId);
+            Assert.That(waits, Is.EqualTo(new[] { 150, 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 60000, 60000, 60000 }));
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.InstallerExited));
+            Assert.That(this.operations.Installs, Is.EqualTo(1));
+        }
+
+        [TestCase(0)]
+        [TestCase(17)]
+        [TestCase(19)]
+        [TestCase(3010)]
+        [TestCase(-1)]
+        public void LostHelperRecoversExactExitFromProtectedReceiptWithoutAnotherInstaller(int exit)
+        {
+            UpdateAttempt running = this.BeginRunning();
+            this.records.WriteInstallerExit(running, exit);
+            this.operations.HelperAlive = false;
+            this.coordinator.CheckCompletion();
+            Assert.That(this.Read().InstallerExitCode, Is.EqualTo(exit));
+            Assert.That(this.Read().State, Is.EqualTo(exit == 0 ? UpdateAttemptState.Succeeded : UpdateAttemptState.Failed));
+            Assert.That(this.Read().CleanupComplete, Is.True);
+            Assert.That(this.operations.Installs, Is.Zero);
+        }
+
+        [TestCase("attempt")]
+        [TestCase("package")]
+        [TestCase("pid")]
+        [TestCase("birth")]
+        [TestCase("version")]
+        [TestCase("schema")]
+        [TestCase("corrupt")]
+        [TestCase("partial")]
+        public void CorruptOrMismatchedExitReceiptNeverSuppliesInstallerResult(string mismatch)
+        {
+            UpdateAttempt running = this.BeginRunning();
+            this.records.WriteInstallerExit(running, 0);
+            string path = Path.Combine(this.root, UpdateRecordStore.GetExitReceiptName(running.AttemptId));
+            System.Text.Json.Nodes.JsonObject receipt = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)).AsObject();
+            switch (mismatch)
+            {
+                case "attempt": receipt["AttemptId"] = Guid.NewGuid(); break;
+                case "package": receipt["PackageId"] = Guid.NewGuid(); break;
+                case "pid": receipt["HelperProcessId"] = Environment.ProcessId + 1; break;
+                case "birth": receipt["HelperStartTimeUtc"] = running.HelperStartTimeUtc.Value.AddTicks(1); break;
+                case "version": receipt["ExpectedVersion"] = "2.1.200.2"; break;
+                case "schema": receipt["SchemaVersion"] = 2; break;
+                case "partial": receipt.Remove("HelperStartTimeUtc"); break;
+            }
+
+            File.WriteAllText(path, mismatch == "corrupt" ? "incomplete JSON" : receipt.ToJsonString());
+            this.operations.HelperAlive = false;
+            this.coordinator.CheckCompletion();
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Failed));
+            Assert.That(this.Read().InstallerExitCode, Is.Null);
+            Assert.That(this.Read().ResultMessage, Does.Contain("helper was lost"));
+            Assert.That(this.operations.Installs, Is.Zero);
+            Assert.That(this.operations.Verifications, Is.Zero);
+        }
+
+        [Test]
+        public void ReceiptWriteFailureDoesNotLoseSuccessfulMainRecordResult()
+        {
+            using (FileStream held = new FileStream(
+                Path.Combine(this.root, "update-exit.tmp"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                this.Run();
+            }
+
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.InstallerExited));
+            Assert.That(this.Read().InstallerExitCode, Is.Zero);
+            Assert.That(this.tracer.RelatedWarningEvents, Has.Some.Contains("could not persist its exit receipt"));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnsafeReceiptObjectNeverBlocksLostHelperFinalization(bool reparse)
+        {
+            UpdateAttempt running = this.BeginRunning();
+            this.records.WriteInstallerExit(running, 0);
+            string path = Path.Combine(this.root, UpdateRecordStore.GetExitReceiptName(running.AttemptId));
+            if (reparse)
+            {
+                File.Delete(path);
+                string target = Path.Combine(this.parent, "untrusted-receipt-target");
+                Directory.CreateDirectory(target);
+                Assert.That(DirectoryJunction.TryCreateOrUpdate(path, target, out string error), Is.True, error);
+            }
+            else
+            {
+                FileSecurity permissions = new FileInfo(path).GetAccessControl();
+                permissions.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.Modify, AccessControlType.Allow));
+                new FileInfo(path).SetAccessControl(permissions);
+            }
+
+            try
+            {
+                this.operations.HelperAlive = false;
+                this.coordinator.CheckCompletion();
+                Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Failed));
+                Assert.That(this.Read().InstallerExitCode, Is.Null);
+                Assert.That(this.Read().CleanupComplete, Is.True);
+                Assert.That(this.operations.Installs, Is.Zero);
+            }
+            finally
+            {
+                if (reparse)
+                {
+                    Directory.Delete(path);
+                }
+            }
+        }
+
+        [Test]
+        public void BusyReceiptReadRemainsRetryableWithoutUnknownOutcome()
+        {
+            UpdateAttempt running = this.BeginRunning();
+            this.records.WriteInstallerExit(running, 0);
+            this.operations.HelperAlive = false;
+            using (FileStream held = new FileStream(
+                Path.Combine(this.root, UpdateRecordStore.GetExitReceiptName(running.AttemptId)),
+                FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.Throws<ProtectedStateBusyException>(() => this.coordinator.CheckCompletion());
+                Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Running));
+            }
+
+            this.coordinator.CheckCompletion();
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Succeeded));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void KilledPersistenceHelperLeavesValidRecordForNextServiceStart(bool keepReceipt)
+        {
+            this.coordinator.Launch(this.staged.AttemptId);
+            string eventName = "Local\\GVFS.UpdatePersistence." + Guid.NewGuid().ToString("N");
+            using (EventWaitHandle ready = new EventWaitHandle(false, EventResetMode.ManualReset, eventName))
+            {
+                ProcessStartInfo start = new ProcessStartInfo(Environment.ProcessPath)
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = AppContext.BaseDirectory
+                };
+                start.ArgumentList.Add("--update-persistence-probe");
+                start.ArgumentList.Add(this.parent);
+                start.ArgumentList.Add(this.staged.AttemptId.ToString("N"));
+                start.ArgumentList.Add(eventName);
+                using (Process child = Process.Start(start))
+                {
+                    try
+                    {
+                        Assert.That(ready.WaitOne(TimeSpan.FromSeconds(30)), Is.True);
+                        Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Running));
+                        if (!keepReceipt)
+                        {
+                            File.Delete(Path.Combine(this.root, UpdateRecordStore.GetExitReceiptName(this.staged.AttemptId)));
+                        }
+                    }
+                    finally
+                    {
+                        if (!child.HasExited)
+                        {
+                            child.Kill();
+                        }
+
+                        Assert.That(child.WaitForExit(30000), Is.True);
+                    }
+                }
+            }
+
+            this.operations.OnLiveness = ProcessHandleHelper.IsSameProcessAlive;
+            UpdateCoordinator restarted = new UpdateCoordinator(this.records, this.operations, this.tracer);
+            restarted.CheckCompletion();
+            Assert.That(this.Read().State, Is.EqualTo(keepReceipt ? UpdateAttemptState.Succeeded : UpdateAttemptState.Failed));
+            Assert.That(this.Read().InstallerExitCode, Is.EqualTo(keepReceipt ? (int?)0 : null));
+            Assert.That(this.Read().CleanupComplete, Is.True);
+            Assert.That(this.operations.Installs, Is.Zero);
+        }
+
+        internal static bool TryRunPersistenceChild(string[] args)
+        {
+            if (args.Length != 4 || args[0] != "--update-persistence-probe")
+            {
+                return false;
+            }
+
+            SecurityIdentifier owner = WindowsIdentity.GetCurrent().User;
+            UpdateRecordStore records = new UpdateRecordStore(
+                Path.Combine(args[1], "broker"), owner, Path.Combine(args[1], "installed"));
+            using (MockTracer tracer = new MockTracer())
+            using (EventWaitHandle ready = EventWaitHandle.OpenExisting(args[3]))
+            {
+                UpdateCoordinator coordinator = new UpdateCoordinator(
+                    records, new Operations(), tracer,
+                    (id, revision, state, message, pid, birth, exit) => state == UpdateAttemptState.InstallerExited
+                        ? throw new IOException("Test-owned result write interruption.")
+                        : records.Transition(id, revision, state, message, pid, birth, exit),
+                    resultRetryDelay: _ =>
+                    {
+                        ready.Set();
+                        Thread.Sleep(60000);
+                    });
+                coordinator.RunHelper(Guid.ParseExact(args[2], "N"));
+            }
+
+            return true;
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
         public void ResultWriteReconcilesVisibleCommitAndRetriesBusyWithoutRepeatingInstaller(bool commitBeforeError)
         {
             bool injected = false;
@@ -657,6 +897,19 @@ namespace GVFS.UnitTests.Service
         }
 
         [Test]
+        public async Task BusyAfterAcceptedLaunchDoesNotAdvertiseSameAttemptAsRetryable()
+        {
+            this.operations.OnLaunch = () => throw new ProtectedStateBusyException("private image path", new IOException("busy"));
+            NamedPipeMessages.RunUpdateRequest.Response response = await this.SendRun(
+                new NamedPipeMessages.RunUpdateRequest { AttemptId = this.staged.AttemptId.ToString("N") }.ToMessage());
+            Assert.That(response.State, Is.EqualTo(NamedPipeMessages.CompletionState.Failure));
+            Assert.That(response.Retryable, Is.False);
+            Assert.That(response.ErrorMessage, Does.Not.Contain("private image path"));
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Failed));
+            Assert.That(this.operations.Installs, Is.Zero);
+        }
+
+        [Test]
         public async Task OversizedRunBodyNeverReachesCallerOrLaunch()
         {
             NamedPipeMessages.RunUpdateRequest.Response response = await this.SendRun(
@@ -692,6 +945,17 @@ namespace GVFS.UnitTests.Service
         private UpdateAttempt Read()
         {
             return this.records.Read(this.staged.AttemptId);
+        }
+
+        private UpdateAttempt BeginRunning()
+        {
+            this.coordinator.Launch(this.staged.AttemptId);
+            using (Process process = Process.GetCurrentProcess())
+            {
+                return this.records.Transition(
+                    this.staged.AttemptId, this.Read().Revision, UpdateAttemptState.Running,
+                    helperProcessId: process.Id, helperStartTimeUtc: ProcessHandleHelper.GetCreationTimeUtc(process.SafeHandle));
+            }
         }
 
         private void Run()

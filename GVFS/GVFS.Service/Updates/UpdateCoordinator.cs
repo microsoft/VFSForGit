@@ -21,6 +21,7 @@ namespace GVFS.Service.Updates
         private readonly Func<Guid, long, UpdateAttemptState, string, int?, DateTimeOffset?, int?, UpdateAttempt> transition;
         private readonly Func<Guid, long, UpdateAttempt> recommit;
         private readonly Action retryDelay;
+        private readonly Action<int> resultRetryDelay;
         private readonly ConcurrentDictionary<Guid, string> abortedLaunches = new ConcurrentDictionary<Guid, string>();
         private volatile bool stopping;
 
@@ -35,7 +36,8 @@ namespace GVFS.Service.Updates
         internal UpdateCoordinator(
             UpdateRecordStore records, IUpdateOperations operations, ITracer tracer,
             Func<Guid, long, UpdateAttemptState, string, int?, DateTimeOffset?, int?, UpdateAttempt> transition = null,
-            Action retryDelay = null, Func<Guid, long, UpdateAttempt> recommit = null)
+            Action retryDelay = null, Func<Guid, long, UpdateAttempt> recommit = null,
+            Action<int> resultRetryDelay = null)
         {
             this.records = records;
             this.operations = operations;
@@ -43,6 +45,7 @@ namespace GVFS.Service.Updates
             this.transition = transition ?? records.Transition;
             this.recommit = recommit ?? records.Recommit;
             this.retryDelay = retryDelay ?? (() => Thread.Sleep(RetryDelayMilliseconds));
+            this.resultRetryDelay = resultRetryDelay ?? (retryDelay == null ? Thread.Sleep : _ => retryDelay());
         }
 
         public UpdateAttempt Launch(Guid id)
@@ -113,7 +116,9 @@ namespace GVFS.Service.Updates
                         this.Warn(writeError, $"Update attempt {id:N} still requires launch-failure recovery.");
                     }
 
-                    throw;
+                    throw new UpdateConflictException(
+                        "The accepted update launch did not complete. Query update status before another request.",
+                        cause: error);
                 }
             }
         }
@@ -153,6 +158,15 @@ namespace GVFS.Service.Updates
             }
 
             this.TraceOutcome(record, "UpdateInstallerExited", exit);
+            try
+            {
+                this.records.WriteInstallerExit(record, exit);
+            }
+            catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
+            {
+                this.Warn(error, $"Update attempt {id:N} could not persist its exit receipt. The record result will retry.");
+            }
+
             this.Change(record, UpdateAttemptState.InstallerExited, installerExit: exit, persistResult: true);
             // The new service can start before Setup exits. It owns final
             // verification, including the identity of its own running process.
@@ -219,13 +233,29 @@ namespace GVFS.Service.Updates
                 (!record.HelperProcessId.HasValue || !record.HelperStartTimeUtc.HasValue ||
                  !this.operations.IsHelperAlive(record.HelperProcessId.Value, record.HelperStartTimeUtc.Value)))
             {
-                record = this.Change(
-                    record, UpdateAttemptState.Failed,
-                    record.State == UpdateAttemptState.Launching
-                        ? "The update helper was lost before it started the installer. No installer ran."
-                        : "The update helper was lost before it recorded an installer exit code. " +
-                          "The installer outcome is unknown. An administrator must inspect the update log.",
-                    isCancelled: () => this.stopping);
+                int? recoveredExit = null;
+                if (record.State == UpdateAttemptState.Running)
+                {
+                    string diagnostic = null;
+                    recoveredExit = record.InstallerExitCode ?? this.records.ReadInstallerExit(record, out diagnostic);
+                    if (!recoveredExit.HasValue)
+                    {
+                        this.tracer.RelatedWarning($"Update attempt {record.AttemptId:N}: {diagnostic}");
+                    }
+                }
+
+                record = recoveredExit.HasValue
+                    ? this.Change(
+                        record, UpdateAttemptState.InstallerExited,
+                        "Recovered the installer exit code after helper loss.",
+                        installerExit: recoveredExit.Value, isCancelled: () => this.stopping)
+                    : this.Change(
+                        record, UpdateAttemptState.Failed,
+                        record.State == UpdateAttemptState.Launching
+                            ? "The update helper was lost before it started the installer. No installer ran."
+                            : "The update helper was lost before it recorded an installer exit code. " +
+                              "The installer outcome is unknown. An administrator must inspect the update log.",
+                        isCancelled: () => this.stopping);
             }
 
             if (record.State == UpdateAttemptState.InstallerExited)
@@ -297,6 +327,7 @@ namespace GVFS.Service.Updates
         {
             bool reconcile = false;
             int ioFailures = 0;
+            int resultDelay = RetryDelayMilliseconds;
             while (true)
             {
                 if (isCancelled?.Invoke() == true)
@@ -347,12 +378,21 @@ namespace GVFS.Service.Updates
                     prior = observed;
                     reconcile = false;
                 }
-                catch (ProtectedStateBusyException)
+                catch (ProtectedStateBusyException error)
                 {
                     // Replacement can succeed before its final flush reports
                     // a sharing failure. Busy also requires reconciliation.
                     reconcile = true;
-                    this.retryDelay();
+                    if (persistResult)
+                    {
+                        this.Warn(error, "The known installer result is pending protected-state access.");
+                        this.resultRetryDelay(resultDelay);
+                        resultDelay = Math.Min(MaximumMonitorDelayMilliseconds, resultDelay * 2);
+                    }
+                    else
+                    {
+                        this.retryDelay();
+                    }
                 }
                 catch (IOException error) when (error is not FileNotFoundException)
                 {
@@ -364,13 +404,21 @@ namespace GVFS.Service.Updates
 
                     // Rename can commit before its final flush fails. Re-read
                     // before any retry; never repeat an external operation.
-                    if (ioFailures <= 1)
+                    if (ioFailures == 1 || (persistResult && resultDelay == MaximumMonitorDelayMilliseconds))
                     {
                         this.Warn(error, "Reconciling an update record write.");
                     }
 
                     reconcile = true;
-                    this.retryDelay();
+                    if (persistResult)
+                    {
+                        this.resultRetryDelay(resultDelay);
+                        resultDelay = Math.Min(MaximumMonitorDelayMilliseconds, resultDelay * 2);
+                    }
+                    else
+                    {
+                        this.retryDelay();
+                    }
                 }
             }
         }

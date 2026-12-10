@@ -122,8 +122,10 @@ namespace GVFS.UnitTests.Service
                     Assert.That(image.CanRead, Is.True);
                     return Process.Start(info);
                 }), Is.EqualTo(17));
-                Assert.That(lease.CanWrite, Is.True);
-                Assert.That(image.CanRead, Is.True);
+                Assert.Throws<ProtectedStateBusyException>(() => package.OpenFile(
+                    StagedPackage.LeaseFileName, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete));
+                Assert.That(lease.SafeFileHandle.IsClosed, Is.False);
+                Assert.That(image.SafeFileHandle.IsClosed, Is.False);
             }
         }
 
