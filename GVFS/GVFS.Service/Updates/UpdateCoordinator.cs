@@ -1,6 +1,7 @@
 using GVFS.Common.Tracing;
 using GVFS.Platform.Windows;
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -9,12 +10,18 @@ namespace GVFS.Service.Updates
 {
     internal sealed class UpdateCoordinator
     {
+        private const int RetryDelayMilliseconds = 150;
+        private const int MaximumIoAttempts = 5;
+        private const int MonitorDelayMilliseconds = 1000;
+        private const int MaximumMonitorDelayMilliseconds = 60000;
         private readonly UpdateRecordStore records;
         private readonly IUpdateOperations operations;
         private readonly ITracer tracer;
         private readonly Lock launchGate = new Lock();
         private readonly Func<Guid, long, UpdateAttemptState, string, int?, DateTimeOffset?, int?, UpdateAttempt> transition;
+        private readonly Func<Guid, long, UpdateAttempt> recommit;
         private readonly Action retryDelay;
+        private readonly ConcurrentDictionary<Guid, string> abortedLaunches = new ConcurrentDictionary<Guid, string>();
         private volatile bool stopping;
 
         public UpdateCoordinator(ITracer tracer)
@@ -28,13 +35,14 @@ namespace GVFS.Service.Updates
         internal UpdateCoordinator(
             UpdateRecordStore records, IUpdateOperations operations, ITracer tracer,
             Func<Guid, long, UpdateAttemptState, string, int?, DateTimeOffset?, int?, UpdateAttempt> transition = null,
-            Action retryDelay = null)
+            Action retryDelay = null, Func<Guid, long, UpdateAttempt> recommit = null)
         {
             this.records = records;
             this.operations = operations;
             this.tracer = tracer;
             this.transition = transition ?? records.Transition;
-            this.retryDelay = retryDelay ?? (() => Thread.Sleep(150));
+            this.recommit = recommit ?? records.Recommit;
+            this.retryDelay = retryDelay ?? (() => Thread.Sleep(RetryDelayMilliseconds));
         }
 
         public UpdateAttempt Launch(Guid id)
@@ -51,52 +59,61 @@ namespace GVFS.Service.Updates
                     throw new UpdateConflictException("Only a Staged attempt can start an update.", record);
                 }
 
-                // Only a successful durable claim authorizes CreateProcess.
-                using (Process launcher = Process.GetCurrentProcess())
+                if (this.abortedLaunches.ContainsKey(id))
                 {
-                    record = this.Change(
-                        record, UpdateAttemptState.Launching,
-                        helperId: launcher.Id,
-                        helperBirth: new DateTimeOffset(launcher.StartTime.ToUniversalTime()),
-                        isCancelled: () => this.stopping);
+                    throw new UpdateConflictException("The failed launch still requires a durable result.", record);
                 }
 
-                (int ProcessId, DateTimeOffset Birth) helper;
                 try
                 {
-                    helper = this.operations.LaunchHelper(id);
-                }
-                catch (UpdateProcessStartedException)
-                {
-                    throw;
+                    // Only a successful durable claim authorizes CreateProcess.
+                    using (Process launcher = Process.GetCurrentProcess())
+                    {
+                        record = this.Change(
+                            record, UpdateAttemptState.Launching,
+                            helperId: launcher.Id,
+                            helperBirth: ProcessHandleHelper.GetCreationTimeUtc(launcher.SafeHandle),
+                            isCancelled: () => this.stopping);
+                    }
+
+                    (int ProcessId, DateTimeOffset Birth) helper = this.operations.LaunchHelper(id);
+
+                    // The helper can claim Running before CreateProcess returns.
+                    // Never overwrite that claim with the launcher's snapshot.
+                    while (true)
+                    {
+                        UpdateAttempt observed = this.records.Read(id);
+                        if (observed.State != UpdateAttemptState.Launching)
+                        {
+                            return observed;
+                        }
+
+                        try
+                        {
+                            return this.Change(
+                                observed, UpdateAttemptState.Launching,
+                                helperId: helper.ProcessId, helperBirth: helper.Birth,
+                                isCancelled: () => this.stopping);
+                        }
+                        catch (UpdateConflictException)
+                        {
+                            // The independent helper won the Running claim.
+                        }
+                    }
                 }
                 catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
                 {
-                    this.Change(record, UpdateAttemptState.Failed, "The independent update helper did not start: " + error.Message);
-                    throw;
-                }
-
-                // The helper can claim Running before CreateProcess returns.
-                // Never overwrite that claim with the launcher's snapshot.
-                while (true)
-                {
-                    UpdateAttempt observed = this.records.Read(id);
-                    if (observed.State != UpdateAttemptState.Launching)
-                    {
-                        return observed;
-                    }
-
+                    this.abortedLaunches[id] = "The update launch did not complete: " + error.Message;
                     try
                     {
-                        return this.Change(
-                            observed, UpdateAttemptState.Launching,
-                            helperId: helper.ProcessId, helperBirth: helper.Birth,
-                            isCancelled: () => this.stopping);
+                        this.FailAbortedLaunch(this.records.Read(id));
                     }
-                    catch (UpdateConflictException)
+                    catch (Exception writeError) when (StageUpdateBroker.IsOperationFailure(writeError))
                     {
-                        // The independent helper won the Running claim.
+                        this.Warn(writeError, $"Update attempt {id:N} still requires launch-failure recovery.");
                     }
+
+                    throw;
                 }
             }
         }
@@ -113,7 +130,7 @@ namespace GVFS.Service.Updates
             {
                 record = this.Change(
                     record, UpdateAttemptState.Running, helperId: process.Id,
-                    helperBirth: new DateTimeOffset(process.StartTime.ToUniversalTime()));
+                    helperBirth: ProcessHandleHelper.GetCreationTimeUtc(process.SafeHandle));
             }
 
             int exit;
@@ -129,12 +146,14 @@ namespace GVFS.Service.Updates
             }
             catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
             {
+                this.Warn(error, $"Update attempt {id:N} failed during installer preparation.");
                 this.Change(record, UpdateAttemptState.Failed, "Update execution failed: " + error.Message);
                 this.Cleanup(id, () => false);
                 return 1;
             }
 
-            this.Change(record, UpdateAttemptState.InstallerExited, installerExit: exit);
+            this.TraceOutcome(record, "UpdateInstallerExited", exit);
+            this.Change(record, UpdateAttemptState.InstallerExited, installerExit: exit, persistResult: true);
             // The new service can start before Setup exits. It owns final
             // verification, including the identity of its own running process.
             return exit == 0 ? 0 : 1;
@@ -142,25 +161,43 @@ namespace GVFS.Service.Updates
 
         public void StartCompletionMonitor()
         {
-            Thread monitor = new Thread(() =>
-            {
-                while (!this.stopping)
-                {
-                    try
-                    {
-                        this.CheckCompletion();
-                    }
-                    catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
-                    {
-                        this.Warn(error, "Update completion remains pending. The service will retry.");
-                    }
-
-                    Thread.Sleep(1000);
-                }
-            });
+            Thread monitor = new Thread(() => this.RunCompletionMonitor(Thread.Sleep));
             monitor.IsBackground = true;
             monitor.Name = "Update completion";
             monitor.Start();
+        }
+
+        internal void RunCompletionMonitor(Action<int> wait)
+        {
+            int delay = MonitorDelayMilliseconds;
+            string lastFailure = null;
+            while (!this.stopping)
+            {
+                try
+                {
+                    this.CheckCompletion();
+                    if (lastFailure != null)
+                    {
+                        this.tracer.RelatedInfo("The update completion monitor recovered.");
+                    }
+
+                    lastFailure = null;
+                    delay = MonitorDelayMilliseconds;
+                }
+                catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
+                {
+                    string failure = error.GetType().FullName + ": " + error.Message;
+                    if (failure != lastFailure)
+                    {
+                        this.Warn(error, "Update completion remains pending. The service will retry.");
+                        lastFailure = failure;
+                    }
+
+                    delay = Math.Min(MaximumMonitorDelayMilliseconds, delay * 2);
+                }
+
+                wait(delay);
+            }
         }
 
         public void Stop()
@@ -171,20 +208,23 @@ namespace GVFS.Service.Updates
 
         internal void CheckCompletion()
         {
-            UpdateAttempt record = this.records.ReadCurrent();
+            UpdateAttempt record = this.records.ReadActiveSnapshot();
             if (record == null || this.stopping)
             {
                 return;
             }
 
+            record = this.FailAbortedLaunch(record);
             if ((record.State == UpdateAttemptState.Launching || record.State == UpdateAttemptState.Running) &&
                 (!record.HelperProcessId.HasValue || !record.HelperStartTimeUtc.HasValue ||
                  !this.operations.IsHelperAlive(record.HelperProcessId.Value, record.HelperStartTimeUtc.Value)))
             {
                 record = this.Change(
                     record, UpdateAttemptState.Failed,
-                    "The update helper was lost before it recorded an installer exit code. " +
-                    "The installer outcome is unknown. An administrator must inspect the update log.",
+                    record.State == UpdateAttemptState.Launching
+                        ? "The update helper was lost before it started the installer. No installer ran."
+                        : "The update helper was lost before it recorded an installer exit code. " +
+                          "The installer outcome is unknown. An administrator must inspect the update log.",
                     isCancelled: () => this.stopping);
             }
 
@@ -226,16 +266,34 @@ namespace GVFS.Service.Updates
                     failure ?? "The expected service and signed payload passed verification.", isCancelled: () => this.stopping);
             }
 
-            if (UpdateRecordStore.IsTerminal(record.State) && !record.CleanupComplete)
+            if (UpdateRecordStore.IsTerminal(record.State))
             {
                 this.Cleanup(record.AttemptId, () => this.stopping);
             }
         }
 
+        private UpdateAttempt FailAbortedLaunch(UpdateAttempt record)
+        {
+            if (!this.abortedLaunches.TryGetValue(record.AttemptId, out string message))
+            {
+                return record;
+            }
+
+            if (record.State == UpdateAttemptState.Staged || record.State == UpdateAttemptState.Launching)
+            {
+                // Revoke only an unclaimed launch. A child that loses this CAS
+                // cannot reach Install; a concurrent Running claim is preserved.
+                record = this.Change(record, UpdateAttemptState.Failed, message, isCancelled: () => this.stopping);
+            }
+
+            this.abortedLaunches.TryRemove(record.AttemptId, out _);
+            return record;
+        }
+
         private UpdateAttempt Change(
             UpdateAttempt prior, UpdateAttemptState next, string message = null,
             int? helperId = null, DateTimeOffset? helperBirth = null, int? installerExit = null,
-            Func<bool> isCancelled = null)
+            Func<bool> isCancelled = null, bool persistResult = false)
         {
             bool reconcile = false;
             int ioFailures = 0;
@@ -255,7 +313,7 @@ namespace GVFS.Service.Updates
                             (!installerExit.HasValue || observed.InstallerExitCode == installerExit) &&
                             (!helperId.HasValue || (observed.HelperProcessId == helperId && observed.HelperStartTimeUtc == helperBirth)))
                         {
-                            return this.records.Recommit(observed.AttemptId, observed.Revision);
+                            return this.recommit(observed.AttemptId, observed.Revision);
                         }
 
                         if (next == UpdateAttemptState.InstallerExited && UpdateRecordStore.IsTerminal(observed.State) &&
@@ -270,7 +328,13 @@ namespace GVFS.Service.Updates
                         }
                     }
 
-                    return this.transition(prior.AttemptId, prior.Revision, next, message, helperId, helperBirth, installerExit);
+                    UpdateAttempt updated = this.transition(prior.AttemptId, prior.Revision, next, message, helperId, helperBirth, installerExit);
+                    if (UpdateRecordStore.IsTerminal(next))
+                    {
+                        this.TraceOutcome(updated, "UpdateFinalized", updated.InstallerExitCode);
+                    }
+
+                    return updated;
                 }
                 catch (UpdateConflictException) when (next == UpdateAttemptState.Running)
                 {
@@ -290,15 +354,38 @@ namespace GVFS.Service.Updates
                     reconcile = true;
                     this.retryDelay();
                 }
-                catch (IOException error) when (error is not FileNotFoundException && ++ioFailures < 5)
+                catch (IOException error) when (error is not FileNotFoundException)
                 {
+                    ++ioFailures;
+                    if (!persistResult && ioFailures >= MaximumIoAttempts)
+                    {
+                        throw;
+                    }
+
                     // Rename can commit before its final flush fails. Re-read
                     // before any retry; never repeat an external operation.
-                    this.Warn(error, "Reconciling an update record write.");
+                    if (ioFailures <= 1)
+                    {
+                        this.Warn(error, "Reconciling an update record write.");
+                    }
+
                     reconcile = true;
                     this.retryDelay();
                 }
             }
+        }
+
+        private void TraceOutcome(UpdateAttempt record, string name, int? exit)
+        {
+            this.tracer.RelatedEvent(
+                EventLevel.Informational, name,
+                new EventMetadata
+                {
+                    { "AttemptId", record.AttemptId.ToString("N") },
+                    { "ExpectedVersion", record.ExpectedVersion },
+                    { "State", record.State.ToString() },
+                    { "InstallerExitCode", exit }
+                });
         }
 
         private void Cleanup(Guid id, Func<bool> isCancelled)

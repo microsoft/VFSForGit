@@ -1,4 +1,5 @@
 using GVFS.Platform.Windows;
+using GVFS.Common.NamedPipes;
 using GVFS.Service.Handlers;
 using GVFS.Service.Updates;
 using GVFS.UnitTests.Mock.Common;
@@ -6,8 +7,11 @@ using NUnit.Framework;
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace GVFS.UnitTests.Service
 {
@@ -81,14 +85,134 @@ namespace GVFS.UnitTests.Service
             Assert.That(this.Read().CleanupComplete, Is.True);
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PostStartIdentityFailureRevokesOnlyUnclaimedLaunch(bool helperClaimedRunning)
+        {
+            this.operations.OnLaunch = () =>
+            {
+                if (helperClaimedRunning)
+                {
+                    this.records.Transition(this.staged.AttemptId, this.Read().Revision, UpdateAttemptState.Running);
+                }
+
+                throw new UpdateProcessStartedException("birth query failed", new Win32Exception(5));
+            };
+            Assert.Throws<UpdateProcessStartedException>(() => this.coordinator.Launch(this.staged.AttemptId));
+            Assert.That(this.Read().State, Is.EqualTo(helperClaimedRunning ? UpdateAttemptState.Running : UpdateAttemptState.Failed));
+            if (!helperClaimedRunning)
+            {
+                Assert.Throws<UpdateConflictException>(() => this.coordinator.RunHelper(this.staged.AttemptId));
+                this.coordinator.CheckCompletion();
+                Assert.That(this.Read().CleanupComplete, Is.True);
+            }
+
+            Assert.That(this.operations.Installs, Is.Zero);
+        }
+
+        [Test]
+        public void AbortedVisibleLaunchClaimRecoversDuringSameServiceLifetimeAfterIoReturns()
+        {
+            bool failing = true;
+            UpdateCoordinator tested = new UpdateCoordinator(
+                this.records, this.operations, this.tracer,
+                (id, revision, state, message, pid, birth, exit) =>
+                {
+                    if (state == UpdateAttemptState.Launching)
+                    {
+                        this.records.Transition(id, revision, state, message, pid, birth, exit);
+                    }
+
+                    if (failing)
+                    {
+                        throw new IOException("disk unavailable");
+                    }
+
+                    return this.records.Transition(id, revision, state, message, pid, birth, exit);
+                },
+                () => { },
+                (id, revision) => failing ? throw new IOException("flush unavailable") : this.records.Recommit(id, revision));
+            Assert.Throws<IOException>(() => tested.Launch(this.staged.AttemptId));
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Launching));
+            Assert.That(this.Read().HelperProcessId, Is.EqualTo(Environment.ProcessId));
+            failing = false;
+            tested.CheckCompletion();
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Failed));
+            Assert.That(this.Read().CleanupComplete, Is.True);
+            Assert.That(this.operations.Launches, Is.Zero);
+        }
+
+        [Test]
+        public void HelperCanClaimRunningBeforeCreateProcessReturnsWithoutIdentityOverwrite()
+        {
+            this.operations.OnLaunch = () => this.records.Transition(
+                this.staged.AttemptId, this.Read().Revision, UpdateAttemptState.Running,
+                helperProcessId: 12345, helperStartTimeUtc: this.staged.CreatedUtc);
+            UpdateAttempt result = this.coordinator.Launch(this.staged.AttemptId);
+            Assert.That(result.State, Is.EqualTo(UpdateAttemptState.Running));
+            Assert.That(result.HelperProcessId, Is.EqualTo(12345));
+            Assert.That(result.HelperStartTimeUtc, Is.EqualTo(this.staged.CreatedUtc));
+            Assert.That(this.operations.Installs, Is.Zero);
+        }
+
+        [Test]
+        public void HelperRunningClaimWinsBetweenLauncherSnapshotAndIdentityWrite()
+        {
+            int identityWrites = 0;
+            UpdateCoordinator tested = new UpdateCoordinator(
+                this.records, this.operations, this.tracer,
+                (id, revision, state, message, pid, birth, exit) =>
+                {
+                    if (state == UpdateAttemptState.Launching && ++identityWrites == 2)
+                    {
+                        this.records.Transition(id, revision, UpdateAttemptState.Running, helperProcessId: 12345, helperStartTimeUtc: this.staged.CreatedUtc);
+                    }
+
+                    return this.records.Transition(id, revision, state, message, pid, birth, exit);
+                });
+            UpdateAttempt result = tested.Launch(this.staged.AttemptId);
+            Assert.That(result.State, Is.EqualTo(UpdateAttemptState.Running));
+            Assert.That(result.HelperProcessId, Is.EqualTo(12345));
+            Assert.That(identityWrites, Is.EqualTo(2));
+            Assert.That(this.operations.Installs, Is.Zero);
+        }
+
+        [Test]
+        public void HelperRetriesRunningClaimAfterLauncherIdentityRevisionWins()
+        {
+            this.coordinator.Launch(this.staged.AttemptId);
+            bool injected = false;
+            UpdateCoordinator tested = new UpdateCoordinator(
+                this.records, this.operations, this.tracer,
+                (id, revision, state, message, pid, birth, exit) =>
+                {
+                    if (state == UpdateAttemptState.Running && !injected)
+                    {
+                        injected = true;
+                        this.records.Transition(
+                            id, revision, UpdateAttemptState.Launching,
+                            helperProcessId: 12345, helperStartTimeUtc: this.staged.CreatedUtc);
+                    }
+
+                    return this.records.Transition(id, revision, state, message, pid, birth, exit);
+                });
+            tested.RunHelper(this.staged.AttemptId);
+            Assert.That(injected, Is.True);
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.InstallerExited));
+            Assert.That(this.Read().HelperProcessId, Is.EqualTo(Environment.ProcessId));
+            Assert.That(this.operations.Installs, Is.EqualTo(1));
+        }
+
         [TestCase(0)]
+        [TestCase(17)]
         [TestCase(18)]
         [TestCase(19)]
         [TestCase(3010)]
         public void HelperRecordsExactExitAndNeverClaimsSuccess(int exit)
         {
             this.operations.ExitCode = exit;
-            this.Run();
+            this.coordinator.Launch(this.staged.AttemptId);
+            Assert.That(this.coordinator.RunHelper(this.staged.AttemptId), Is.EqualTo(exit == 0 ? 0 : 1));
             Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.InstallerExited));
             Assert.That(this.Read().InstallerExitCode, Is.EqualTo(exit));
             Assert.That(this.Read().HelperProcessId, Is.EqualTo(Environment.ProcessId));
@@ -294,6 +418,8 @@ namespace GVFS.UnitTests.Service
             Assert.That(this.Read().InstallerExitCode, Is.Null);
             Assert.That(this.Read().ResultMessage, Does.Contain("revoked"));
             Assert.That(this.Read().CleanupComplete, Is.True);
+            Assert.That(this.tracer.RelatedWarningEvents, Has.Some.Contains("CryptographicException"));
+            Assert.That(this.tracer.RelatedEventNames, Does.Contain("UpdateFinalized"));
         }
 
         [Test]
@@ -306,6 +432,33 @@ namespace GVFS.UnitTests.Service
             Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Running));
             Assert.That(File.Exists(this.staged.StagedInstallerPath), Is.True);
             Assert.That(this.operations.Installs, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void KnownExitSurvivesMoreThanFiveTransientResultWriteFailures()
+        {
+            int failures = 0;
+            UpdateCoordinator tested = new UpdateCoordinator(
+                this.records, this.operations, this.tracer,
+                (id, revision, state, message, pid, birth, exit) =>
+                {
+                    if (state == UpdateAttemptState.InstallerExited && ++failures <= 7)
+                    {
+                        throw new IOException("transient result failure");
+                    }
+
+                    return this.records.Transition(id, revision, state, message, pid, birth, exit);
+                },
+                () => { });
+            this.operations.ExitCode = 17;
+            tested.Launch(this.staged.AttemptId);
+            tested.RunHelper(this.staged.AttemptId);
+            Assert.That(this.Read().InstallerExitCode, Is.EqualTo(17));
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.InstallerExited));
+            Assert.That(this.operations.Installs, Is.EqualTo(1));
+            int trace = this.tracer.RelatedEventNames.IndexOf("UpdateInstallerExited");
+            Assert.That(trace, Is.GreaterThanOrEqualTo(0));
+            Assert.That(this.tracer.RelatedEventMetadata[trace]["InstallerExitCode"], Is.EqualTo(17));
         }
 
         [TestCase(false)]
@@ -387,6 +540,134 @@ namespace GVFS.UnitTests.Service
         }
 
         [Test]
+        public void TerminalStateMustRecommitBeforeAnyStagedBytesAreDiscarded()
+        {
+            this.coordinator.Launch(this.staged.AttemptId);
+            this.records.Transition(this.staged.AttemptId, this.Read().Revision, UpdateAttemptState.Failed, "launch failed");
+            using (FileStream held = new FileStream(
+                Path.Combine(this.root, "update-record.tmp"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.Throws<ProtectedStateBusyException>(() => this.records.CleanupTerminal(this.staged.AttemptId));
+                Assert.That(File.Exists(this.staged.StagedInstallerPath), Is.True);
+            }
+
+            this.coordinator.CheckCompletion();
+            Assert.That(this.Read().CleanupComplete, Is.True);
+        }
+
+        [Test]
+        public void RestartCompletesActiveCleanupJournalEvenAfterCleanupCompleteMarker()
+        {
+            this.coordinator.Launch(this.staged.AttemptId);
+            UpdateAttempt failed = this.records.Transition(
+                this.staged.AttemptId, this.Read().Revision, UpdateAttemptState.Failed, "launch failed");
+            failed.CleanupComplete = true;
+            File.WriteAllText(Path.Combine(this.root, UpdateRecordStore.ActiveFileName), JsonSerializer.Serialize(failed));
+            this.coordinator.CheckCompletion();
+            Assert.That(File.Exists(Path.Combine(this.root, UpdateRecordStore.ActiveFileName)), Is.False);
+            Assert.That(this.Read().CleanupComplete, Is.True);
+            Assert.That(File.Exists(this.staged.StagedInstallerPath), Is.False);
+        }
+
+        [Test]
+        public void PersistentMonitorFailureBacksOffAndDoesNotRepeatTheSameWarning()
+        {
+            File.WriteAllText(Path.Combine(this.root, UpdateRecordStore.ActiveFileName), "corrupt record");
+            int waits = 0;
+            int lastDelay = 0;
+            this.coordinator.RunCompletionMonitor(delay =>
+            {
+                ++waits;
+                Assert.That(delay, Is.GreaterThanOrEqualTo(lastDelay));
+                lastDelay = delay;
+                if (waits == 8)
+                {
+                    this.coordinator.Stop();
+                }
+            });
+            Assert.That(this.tracer.RelatedWarningEvents, Has.Count.EqualTo(1));
+            Assert.That(lastDelay, Is.EqualTo(60000));
+        }
+
+        [Test]
+        public void CompletedHistoryDoesNotNeedMonitorReads()
+        {
+            this.Run();
+            this.coordinator.CheckCompletion();
+            File.WriteAllText(Path.Combine(this.root, UpdateRecordStore.LatestFileName), "newer incompatible history");
+            Assert.DoesNotThrow(() => this.coordinator.CheckCompletion());
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task RunHandlerRejectsNetworkOrMissingCallerBeforeLaunch(bool missing)
+        {
+            bool impersonated = false;
+            NamedPipeMessages.RunUpdateRequest.Response result = await this.SendRun(
+                new NamedPipeMessages.RunUpdateRequest { AttemptId = this.staged.AttemptId.ToString("N") }.ToMessage(),
+                () =>
+                {
+                    using (WindowsIdentity identity = WindowsIdentity.GetCurrent(true))
+                    {
+                        impersonated = identity != null;
+                    }
+
+                    return missing ? null : new IdentityReferenceCollection
+                    {
+                        new SecurityIdentifier(WellKnownSidType.NetworkSid, null)
+                    };
+                });
+            Assert.That(impersonated, Is.True);
+            Assert.That(result.State, Is.EqualTo(NamedPipeMessages.CompletionState.Failure));
+            Assert.That(result.ErrorMessage, Does.Contain("local Windows caller"));
+            Assert.That(this.operations.Launches, Is.Zero);
+            Assert.That(this.Read().State, Is.EqualTo(UpdateAttemptState.Staged));
+        }
+
+        [Test]
+        public async Task RunHandlerRevertsBeforeProtectedLaunchAndReturnsCanonicalAttempt()
+        {
+            this.operations.OnLaunch = () =>
+            {
+                using (WindowsIdentity caller = WindowsIdentity.GetCurrent(true))
+                {
+                    Assert.That(caller, Is.Null);
+                }
+            };
+            NamedPipeMessages.RunUpdateRequest.Response response = await this.SendRun(
+                new NamedPipeMessages.RunUpdateRequest { AttemptId = this.staged.AttemptId.ToString("N") }.ToMessage());
+            Assert.That(response.State, Is.EqualTo(NamedPipeMessages.CompletionState.Success));
+            Assert.That(response.AttemptId, Is.EqualTo(this.staged.AttemptId.ToString("N")));
+            Assert.That(this.operations.Launches, Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task RunHandlerRedactsProtectedFailuresAndExposesRetryableBusy()
+        {
+            using (FileStream gate = new FileStream(Path.Combine(this.root, UpdateRecordStore.ActiveFileName), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                NamedPipeMessages.RunUpdateRequest.Response response = await this.SendRun(
+                    new NamedPipeMessages.RunUpdateRequest { AttemptId = this.staged.AttemptId.ToString("N") }.ToMessage());
+                Assert.That(response.State, Is.EqualTo(NamedPipeMessages.CompletionState.Failure));
+                Assert.That(response.Retryable, Is.True);
+                Assert.That(response.ErrorMessage, Does.Not.Contain(this.root));
+                Assert.That(response.ErrorMessage, Does.Contain("Query update status"));
+                Assert.That(this.operations.Launches, Is.Zero);
+            }
+        }
+
+        [Test]
+        public async Task OversizedRunBodyNeverReachesCallerOrLaunch()
+        {
+            NamedPipeMessages.RunUpdateRequest.Response response = await this.SendRun(
+                new NamedPipeMessages.Message(NamedPipeMessages.RunUpdateRequest.Header, new string(' ', 1025)),
+                () => throw new InvalidOperationException("The caller probe must not run."));
+            Assert.That(response.State, Is.EqualTo(NamedPipeMessages.CompletionState.Failure));
+            Assert.That(response.ErrorMessage, Does.Contain("too large"));
+            Assert.That(this.operations.Launches, Is.Zero);
+        }
+
+        [Test]
         public void InstallerArgumentsAreFixedAndLogIsOneArgument()
         {
             System.Diagnostics.ProcessStartInfo start = WindowsUpdateOperations.CreateInstallerStartInfo(
@@ -417,6 +698,33 @@ namespace GVFS.UnitTests.Service
         {
             this.coordinator.Launch(this.staged.AttemptId);
             this.coordinator.RunHelper(this.staged.AttemptId);
+        }
+
+        private async Task<NamedPipeMessages.RunUpdateRequest.Response> SendRun(
+            NamedPipeMessages.Message request, Func<IdentityReferenceCollection> groups = null)
+        {
+            groups ??= () =>
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent(true))
+                {
+                    return identity?.Groups;
+                }
+            };
+            string name = "GVFS.RunUpdateTests." + Guid.NewGuid().ToString("N");
+            using (NamedPipeServerStream server = new NamedPipeServerStream(
+                name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096))
+            using (NamedPipeClient client = new NamedPipeClient(name))
+            {
+                Task connected = server.WaitForConnectionAsync();
+                Assert.That(client.Connect(), Is.True);
+                await connected;
+                client.SendRequest(request);
+                NamedPipeServer.Connection connection = new NamedPipeServer.Connection(server, this.tracer, () => false);
+                new RunUpdateHandler(this.coordinator, groups).Run(this.tracer, connection.ReadMessage(), connection);
+                NamedPipeMessages.Message message = client.ReadResponse();
+                Assert.That(message.Header, Is.EqualTo("RunUpdateRequestResponse"));
+                return NamedPipeMessages.RunUpdateRequest.Response.FromMessage(message);
+            }
         }
 
         private sealed class Operations : IUpdateOperations

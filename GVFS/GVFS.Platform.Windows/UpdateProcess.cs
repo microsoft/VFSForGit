@@ -30,48 +30,14 @@ namespace GVFS.Platform.Windows
             using (SafeProcessHandle processHandle = new SafeProcessHandle(process.Process, true))
             using (SafeWaitHandle threadHandle = new SafeWaitHandle(process.Thread, true))
             {
-                if (!GetProcessTimes(processHandle, out long birth, out _, out _, out _))
+                try
                 {
-                    throw new UpdateProcessStartedException("The update helper started, but its process identity could not be read.",
-                        new Win32Exception(Marshal.GetLastPInvokeError()));
+                    return (checked((int)process.ProcessId), ProcessHandleHelper.GetCreationTimeUtc(processHandle));
                 }
-
-                return (checked((int)process.ProcessId), new DateTimeOffset(DateTime.FromFileTimeUtc(birth)));
-            }
-        }
-
-        public static bool IsSameProcessAlive(int processId, DateTimeOffset birth)
-        {
-            using (SafeProcessHandle process = OpenProcess(0x00101000, false, processId))
-            {
-                if (process.IsInvalid)
+                catch (Win32Exception error)
                 {
-                    int error = Marshal.GetLastPInvokeError();
-                    if (error == 87)
-                    {
-                        return false;
-                    }
-
-                    throw new Win32Exception(error, "Could not inspect the update helper process.");
+                    throw new UpdateProcessStartedException("The update helper started, but its process identity could not be read.", error);
                 }
-
-                if (!GetProcessTimes(process, out long actualBirth, out _, out _, out _))
-                {
-                    throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not read the update helper birth time.");
-                }
-
-                if (new DateTimeOffset(DateTime.FromFileTimeUtc(actualBirth)) != birth)
-                {
-                    return false;
-                }
-
-                uint wait = WaitForSingleObject(process, 0);
-                if (wait != 0 && wait != 0x102)
-                {
-                    throw new Win32Exception(Marshal.GetLastPInvokeError(), "Could not inspect update helper liveness.");
-                }
-
-                return wait == 0x102;
             }
         }
 
@@ -112,12 +78,6 @@ namespace GVFS.Platform.Windows
             string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes,
             bool inheritHandles, uint flags, IntPtr environment, string directory,
             ref StartupInfo startup, out ProcessInformation process);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool GetProcessTimes(SafeProcessHandle process, out long creation, out long exit, out long kernel, out long user);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int processId);
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint WaitForSingleObject(SafeProcessHandle process, uint milliseconds);
     }
 
     internal sealed class UpdateProcessStartedException : IOException

@@ -6,6 +6,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 
 namespace GVFS.UnitTests.Service
@@ -19,15 +21,16 @@ namespace GVFS.UnitTests.Service
             using (Process self = Process.GetCurrentProcess())
             {
                 DateTimeOffset birth = new DateTimeOffset(self.StartTime.ToUniversalTime());
-                Assert.That(UpdateProcess.IsSameProcessAlive(self.Id, birth), Is.True);
-                Assert.That(UpdateProcess.IsSameProcessAlive(self.Id, birth.AddTicks(-1)), Is.False);
+                Assert.That(ProcessHandleHelper.IsSameProcessAlive(self.Id, birth), Is.True);
+                Assert.That(ProcessHandleHelper.IsSameProcessAlive(self.Id, birth.AddTicks(-1)), Is.False);
             }
         }
 
-        [Test]
-        public void ExitedHelperIsNotAliveEvenWhileItsKernelObjectExists()
+        [TestCase(0)]
+        [TestCase(259)]
+        public void ExitedHelperIsNotAliveEvenWhileItsKernelObjectExists(int exit)
         {
-            using (Process child = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c exit 0")
+            using (Process child = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/c exit " + exit)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true
@@ -35,7 +38,42 @@ namespace GVFS.UnitTests.Service
             {
                 DateTimeOffset birth = new DateTimeOffset(child.StartTime.ToUniversalTime());
                 child.WaitForExit();
-                Assert.That(UpdateProcess.IsSameProcessAlive(child.Id, birth), Is.False);
+                Assert.That(ProcessHandleHelper.IsSameProcessAlive(child.Id, birth), Is.False);
+            }
+        }
+
+        [Test]
+        public void ReusedQueryableProcessThatDeniesSynchronizeIsNotTheOriginalHelper()
+        {
+            string id = Guid.NewGuid().ToString("N");
+            using (EventWaitHandle ready = new EventWaitHandle(false, EventResetMode.ManualReset, EventName(id, "ready")))
+            using (EventWaitHandle stop = new EventWaitHandle(false, EventResetMode.ManualReset, EventName(id, "stop")))
+            using (EventWaitHandle done = new EventWaitHandle(false, EventResetMode.ManualReset, EventName(id, "done")))
+            {
+                ProcessStartInfo start = new ProcessStartInfo(Environment.ProcessPath) { UseShellExecute = false, CreateNoWindow = true };
+                start.ArgumentList.Add("--run-update");
+                start.ArgumentList.Add(id);
+                using (Process child = Process.Start(start))
+                {
+                    try
+                    {
+                        Assert.That(ready.WaitOne(TimeSpan.FromSeconds(30)), Is.True);
+                        DateTimeOffset birth = ProcessHandleHelper.GetCreationTimeUtc(child.SafeHandle);
+                        string sid = WindowsIdentity.GetCurrent().User.Value;
+                        RawSecurityDescriptor security = new RawSecurityDescriptor(
+                            $"D:P(D;;0x00100000;;;{sid})(A;;GA;;;{sid})");
+                        byte[] bytes = new byte[security.BinaryLength];
+                        security.GetBinaryForm(bytes, 0);
+                        Assert.That(SetKernelObjectSecurity(child.SafeHandle, 4, bytes), Is.True);
+                        Assert.That(ProcessHandleHelper.IsSameProcessAlive(child.Id, birth.AddTicks(-1)), Is.False);
+                    }
+                    finally
+                    {
+                        stop.Set();
+                        Assert.That(done.WaitOne(TimeSpan.FromSeconds(30)), Is.True);
+                        child.WaitForExit();
+                    }
+                }
             }
         }
 
@@ -85,6 +123,12 @@ namespace GVFS.UnitTests.Service
 
         internal static bool TryRunChild(string[] args)
         {
+            if (args.Length == 2 && args[0] == "--update-exit-probe" && args[1] == "17")
+            {
+                Environment.ExitCode = 17;
+                return true;
+            }
+
             if (args.Length == 2 && args[0] == "--run-update" && Guid.TryParseExact(args[1], "N", out _))
             {
                 using (EventWaitHandle ready = EventWaitHandle.OpenExisting(EventName(args[1], "ready")))
@@ -202,5 +246,8 @@ namespace GVFS.UnitTests.Service
         private static extern bool SetInformationJobObject(SafeWaitHandle job, int informationClass, ref ExtendedLimits limits, int size);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AssignProcessToJobObject(SafeWaitHandle job, IntPtr process);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool SetKernelObjectSecurity(SafeProcessHandle process, uint information, byte[] descriptor);
     }
 }

@@ -62,6 +62,14 @@ namespace GVFS.Platform.Windows
             return HasSafeAccess(security, privateDirectory, null, out error);
         }
 
+        internal static void VerifyPublicDirectory(SafeFileHandle directory, SecurityIdentifier additionalTrustedOwner)
+        {
+            if (!HasSafeAccess(ReadSecurity(directory, true), false, additionalTrustedOwner, out string error))
+            {
+                throw new UnauthorizedAccessException("The directory handle has unsafe ownership or access: " + error);
+            }
+        }
+
         public FileStream OpenFile(string name, FileMode mode, FileAccess access, FileShare share)
         {
             return this.OpenFile(name, mode, access, share, 0);

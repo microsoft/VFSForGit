@@ -337,6 +337,15 @@ namespace GVFS.Service.Updates
                     throw new UpdateConflictException("The update must have a durable terminal result before package cleanup.");
                 }
 
+                UpdateAttempt active = this.ReadActive();
+                if (active?.AttemptId != id)
+                {
+                    return record;
+                }
+
+                // A reader can see a terminal rename whose final flush failed.
+                // Confirm durability under this gate before deleting its input.
+                this.WriteFile(ActiveFileName, record);
                 this.store.staging.Discard(record.PackageId);
                 if (!record.CleanupComplete)
                 {
@@ -348,7 +357,7 @@ namespace GVFS.Service.Updates
                 // Archive before release. A crash at any earlier point leaves
                 // the active record as a retryable cleanup journal.
                 this.WriteFile(record.WasStaged ? GetArchiveName(id) : LastFailureFileName, record);
-                UpdateAttempt active = this.ReadActive();
+                active = this.ReadActive();
                 if (active?.AttemptId == id)
                 {
                     this.WriteFile(LatestFileName, record);
