@@ -26,6 +26,8 @@ namespace GVFS.Common
         public static class GitConfig
         {
             public const string GVFSPrefix = "gvfs.";
+            public const string LogRotation = GVFSPrefix + "log-rotation";
+            public const bool LogRotationDefault = false;
             public const string MaxRetriesConfig = GVFSPrefix + "max-retries";
             public const string TimeoutSecondsConfig = GVFSPrefix + "timeout-seconds";
             public const string ReadTimeoutSecondsConfig = GVFSPrefix + "read-timeout-seconds";

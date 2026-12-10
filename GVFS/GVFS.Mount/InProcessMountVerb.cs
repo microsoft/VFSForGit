@@ -175,6 +175,7 @@ namespace GVFS.Mount
                 };
 
                 using GitConfigOptionsProvider optionsProvider = new GitConfigOptionsProvider(tracer, enlistment);
+                tracer.SetLogRotationOptions(optionsProvider.GetLogRotationOptions());
 
                 InProcessMount mountHelper = new InProcessMount(tracer, mountResources, enlistment, mountId, primaryEnlistmentId, cacheServer, optionsProvider, this.ShowDebugWindow);
 

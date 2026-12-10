@@ -35,7 +35,7 @@ namespace GVFS.UnitTests.Common
             {
                 "gvfs.max-retries", "gvfs.timeout-seconds", "gvfs.read-timeout-seconds",
                 "gvfs.status-cache-backoff-seconds", "gvfs.max-active-enumerations",
-                "gvfs.log-max-bytes",
+                "gvfs.log-rotation", "gvfs.log-max-bytes",
             }, options.RequestedNames);
             options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(backoff));
             options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(maximum);

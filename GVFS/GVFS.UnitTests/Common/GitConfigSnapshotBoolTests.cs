@@ -26,6 +26,7 @@ namespace GVFS.UnitTests.Common
         [TestCase(" 1", true)]
         [TestCase("2147483647", true)]
         [TestCase("-2147483648", true)]
+        [TestCase("-2g", true)]
         public void GitBooleanShapesKeepTheirMeaning(string raw, bool expected)
         {
             GitConfigSnapshot snapshot = new GitConfigSnapshot(new Dictionary<string, string> { ["gvfs.log-rotation"] = raw });
@@ -46,6 +47,9 @@ namespace GVFS.UnitTests.Common
         [TestCase("2147483648")]
         [TestCase("-2147483649")]
         [TestCase("2g")]
+        [TestCase("2147483647k")]
+        [TestCase("9223372036854775807")]
+        [TestCase("-9223372036854775808")]
         [TestCase("\u4e2d")]
         public void InvalidBooleansDoNotBecomeFalseOrExposeRawValues(string raw)
         {
