@@ -88,8 +88,9 @@ namespace GVFS.Platform.Windows
                     Attributes = 0x40,
                     SecurityDescriptor = descriptor,
                 };
+                // Write sharing permits child-file publication. The private DACL and denied delete sharing protect the leaf.
                 int status = NtCreateFile(out SafeFileHandle leaf, 0x100081, ref attributes, out _,
-                    IntPtr.Zero, 0x10, 1, 2, 0x200021, IntPtr.Zero, 0);
+                    IntPtr.Zero, 0x10, 3, 2, 0x200021, IntPtr.Zero, 0);
                 if (status < 0)
                 {
                     leaf?.Dispose();

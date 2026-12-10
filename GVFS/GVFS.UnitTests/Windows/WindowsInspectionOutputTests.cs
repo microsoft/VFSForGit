@@ -57,6 +57,11 @@ namespace GVFS.UnitTests.Windows
                 using (IDisposable reservation = WindowsInspectionOutput.CreateNewDirectory(output))
                 {
                     Assert.Throws<IOException>(() => Directory.Move(output, Path.Combine(parent, "replaced")));
+                    string staged = Path.Combine(output, "staged.json");
+                    string published = Path.Combine(output, "report.json");
+                    File.WriteAllText(staged, "{}");
+                    File.Move(staged, published);
+                    Assert.That(File.ReadAllText(published), Is.EqualTo("{}"));
                     DirectorySecurity security = new DirectoryInfo(output).GetAccessControl();
                     Assert.That(security.AreAccessRulesProtected, Is.True);
                     AuthorizationRuleCollection rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));

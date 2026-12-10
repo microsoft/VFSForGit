@@ -165,6 +165,8 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         [TestCase("NoBody")]
         [TestCase("MissingEntries")]
         [TestCase("AncestorFile")]
+        [TestCase("FolderSuffix")]
+        [TestCase("FolderDoubleSlash")]
         [TestCase("Oversized")]
         [TestCase("EarlyClose")]
         public async Task InvalidInspectionFramesRemainAnUnavailableSource(string scenario)
@@ -193,6 +195,15 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     {
                         response.ModifiedPaths.Status = "Complete";
                         response.ModifiedPaths.Entries.Add(new InspectionEntry { Path = "folder", Kind = "File" });
+                    }
+                    if (scenario == "FolderSuffix" || scenario == "FolderDoubleSlash")
+                    {
+                        response.ModifiedPaths.Status = "Complete";
+                        response.ModifiedPaths.Entries.Add(new InspectionEntry
+                        {
+                            Path = scenario == "FolderSuffix" ? "folder" : "folder//",
+                            Kind = "RecursiveFolder",
+                        });
                     }
                     string message = scenario == "WrongHeader" ? "UnexpectedResponse"
                         : new NamedPipeMessages.Message("InspectPathResponse", GVFSJsonOptions.Serialize(response)).ToString();

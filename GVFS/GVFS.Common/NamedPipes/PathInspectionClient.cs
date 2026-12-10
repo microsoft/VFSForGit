@@ -124,7 +124,9 @@ namespace GVFS.Common.NamedPipes
                     (entry.Sha != null && !SHA1Util.IsValidShaFormat(entry.Sha)) ||
                     (projection ? entry.Kind != "File" && entry.Kind != "Folder" : entry.Kind != "File" && entry.Kind != "RecursiveFolder") ||
                     (projection && entry.Kind == "File" && entry.Sha == null) ||
-                    (!projection && entry.Kind == "File" && !entry.Path.Equals(requestedPath, GVFSPlatform.Instance.Constants.PathComparison)))
+                    (!projection && entry.Kind == "File" && !entry.Path.Equals(requestedPath, GVFSPlatform.Instance.Constants.PathComparison)) ||
+                    (!projection && entry.Kind == "RecursiveFolder" &&
+                        (!entry.Path.EndsWith("/", StringComparison.Ordinal) || entry.Path.EndsWith("//", StringComparison.Ordinal))))
                 {
                     return false;
                 }
