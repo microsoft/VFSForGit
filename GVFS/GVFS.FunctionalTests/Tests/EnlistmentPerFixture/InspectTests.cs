@@ -101,6 +101,12 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                         .Single(entry => entry.GetProperty("IsTarget").GetBoolean());
                     Assert.That(target.GetProperty("ReparseTag").GetString(), Is.EqualTo("0x9000001C"));
                     Assert.That(target.GetProperty("ProjFsReparseData").GetProperty("Status").GetString(), Is.EqualTo("Decoded"));
+                    JsonElement databaseEntry = report.RootElement.GetProperty("PlaceholderDatabase").GetProperty("Entries").EnumerateArray()
+                        .Single(entry => entry.GetProperty("Path").GetString() == ".gitignore");
+                    Assert.That(databaseEntry.GetProperty("Kind").GetString(), Is.EqualTo("File"));
+                    Assert.That(string.Equals(databaseEntry.GetProperty("Sha").GetString(),
+                        report.RootElement.GetProperty("Index").GetProperty("Entries")[0].GetProperty("Sha").GetString(),
+                        StringComparison.OrdinalIgnoreCase), Is.True);
                     using (JsonDocument saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "report.json"))))
                     {
                         int index = 0;

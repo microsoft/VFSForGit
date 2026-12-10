@@ -42,10 +42,13 @@ namespace GVFS.Common
                                         throw new InvalidDataException("The placeholder database contains an invalid row.");
                                     }
 
+                                    long pathType = reader.GetInt64(1);
                                     result.Entries.Add(new InspectionEntry
                                     {
                                         Path = reader.GetString(0),
-                                        Kind = ((PlaceholderTable.PlaceholderData.PlaceholderType)reader.GetInt32(1)).ToString(),
+                                        Kind = pathType >= 0 && pathType <= 3
+                                            ? ((PlaceholderTable.PlaceholderData.PlaceholderType)pathType).ToString()
+                                            : "Unknown(" + pathType.ToString(System.Globalization.CultureInfo.InvariantCulture) + ")",
                                         Sha = reader.IsDBNull(2) ? null : reader.GetString(2),
                                     });
                                 }

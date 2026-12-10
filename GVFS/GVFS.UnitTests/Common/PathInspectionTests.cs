@@ -69,7 +69,7 @@ namespace GVFS.UnitTests.Common
                 PlaceholderTable.CreateTable(connection, caseSensitiveFileSystem: false);
                 using (SqliteCommand command = connection.CreateCommand())
                 {
-                    command.CommandText = "INSERT INTO Placeholder VALUES ('folder', 1, NULL), ('folder\\a%''b.txt', 0, '0123456789012345678901234567890123456789'), ('folder\\other.txt', 0, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');";
+                    command.CommandText = "INSERT INTO Placeholder VALUES ('folder', 1, NULL), ('folder\\a%''b.txt', 0, '0123456789012345678901234567890123456789'), ('folder\\other.txt', 0, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), ('folder\\wide.txt', 9223372036854775807, NULL);";
                     command.ExecuteNonQuery();
                 }
             }
@@ -82,6 +82,10 @@ namespace GVFS.UnitTests.Common
                 Is.EqualTo("0123456789012345678901234567890123456789"));
             Assert.That(result.Entries.Single(entry => entry.Path == "folder").Kind, Is.EqualTo("PartialFolder"));
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+            InspectionSource wide = PathInspectionReader.ReadPlaceholders(this.root, "folder/wide.txt");
+            Assert.That(wide.Status, Is.EqualTo("Complete"));
+            Assert.That(wide.Entries.Single(entry => entry.Path.EndsWith("wide.txt", StringComparison.Ordinal)).Kind,
+                Is.EqualTo("Unknown(9223372036854775807)"));
         }
 
         [TestCase]
