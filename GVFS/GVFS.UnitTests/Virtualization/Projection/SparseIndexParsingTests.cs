@@ -337,6 +337,36 @@ namespace GVFS.UnitTests.Virtualization.Projection
             string.Join(Environment.NewLine, messages).ShouldContain("sparse-directory entry 'src/'", ExpandIndexCommand);
         }
 
+        [TestCase]
+        public void PathInspectionReportsLiveProjectionAndInvalidationWithoutRebuilding()
+        {
+            MockGVFSEnlistment enlistment = this.CreateEnlistmentWithMetadata();
+            File.WriteAllBytes(enlistment.GitIndexPath, GitIndexV4Writer.Create(new Entry("README.md"), new Entry("src/file.txt")));
+            Mock<IPlaceholderCollection> placeholders = new Mock<IPlaceholderCollection>(MockBehavior.Strict);
+            GitIndexProjection projection = this.CreateProjection(placeholders.Object);
+            try
+            {
+                projection.Initialize(backgroundFileSystemTaskRunner: null);
+                long generation = projection.ProjectionGeneration;
+                MountPathInspection inspected = projection.InspectProjection("src/file.txt");
+                Assert.That(inspected.Status, Is.EqualTo("Complete"), inspected.Error);
+                Assert.That(inspected.Projection.Entries.Select(entry => entry.Path), Is.EqualTo(new[] { "src", "src/file.txt" }));
+                Assert.That(inspected.ProjectionGeneration, Is.EqualTo(generation));
+                Assert.That(projection.ProjectionGeneration, Is.EqualTo(generation));
+
+                projection.InvalidateProjection();
+                MountPathInspection invalid = projection.InspectProjection("src/file.txt");
+                Assert.That(invalid.Status, Is.EqualTo("Busy"));
+                Assert.That(invalid.ProjectionInvalid, Is.True);
+                Assert.That(invalid.Projection.Entries, Is.Empty);
+            }
+            finally
+            {
+                projection.Shutdown();
+                projection.Dispose();
+            }
+        }
+
         private static void SetSupportsFileMode(bool value)
         {
             ((MockPlatformFileSystem)GVFSPlatform.Instance.FileSystem).SupportsFileMode = value;

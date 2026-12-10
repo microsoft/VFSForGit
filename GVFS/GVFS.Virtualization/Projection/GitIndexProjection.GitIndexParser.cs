@@ -342,7 +342,8 @@ namespace GVFS.Virtualization.Projection
                 ITracer tracer,
                 Stream indexStream,
                 GitIndexEntry resuableParsedIndexEntry,
-                Func<GitIndexEntry, FileSystemTaskResult> entryAction)
+                Func<GitIndexEntry, FileSystemTaskResult> entryAction,
+                bool readMode = false)
             {
                 this.indexStream = indexStream;
                 this.indexStream.Position = 0;
@@ -375,7 +376,7 @@ namespace GVFS.Virtualization.Projection
                 resuableParsedIndexEntry.ClearLastParent();
                 int previousPathLength = 0;
 
-                bool parseMode = GVFSPlatform.Instance.FileSystem.SupportsFileMode;
+                bool parseMode = readMode || GVFSPlatform.Instance.FileSystem.SupportsFileMode;
                 FileSystemTaskResult result = FileSystemTaskResult.Success;
                 for (int i = 0; i < entryCount; i++)
                 {

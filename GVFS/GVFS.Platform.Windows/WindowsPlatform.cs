@@ -401,6 +401,8 @@ namespace GVFS.Platform.Windows
 
         public override Dictionary<string, string> GetPhysicalDiskInfo(string path, bool sizeStatsOnly) => WindowsPhysicalDiskInfo.GetPhysicalDiskInfo(path, sizeStatsOnly);
 
+        public override FileSystemPathInspection InspectFileSystemPath(string fullPath, string workingDirectoryRoot) => WindowsPathInspector.Inspect(fullPath, workingDirectoryRoot);
+
         public override bool IsGitStatusCacheSupported()
         {
             return File.Exists(Path.Combine(GVFSPlatform.Instance.GetSecureDataRootForGVFSComponent(GVFSConstants.Service.ServiceName), GVFSConstants.GitStatusCache.EnableGitStatusCacheTokenFile));

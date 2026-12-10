@@ -1,0 +1,86 @@
+# Inspect a path
+
+`gvfs inspect path` reports state for one file or directory.
+It reports separate sources without repair or recovery operations.
+
+```powershell
+gvfs inspect path .\folder\file.txt
+gvfs inspect path C:\repo\src\folder\file.txt --json
+gvfs inspect path .\folder\file.txt --output C:\diagnostics\file-state
+```
+
+Relative paths start at the current directory.
+The command discovers the enlistment from a physical ancestor.
+The target does not need to exist on disk.
+Directory inspection does not scan descendants.
+
+## Capture evidence before recovery
+
+1. Keep applications idle.
+2. Run the command before checkout retries, repair, dehydration, remount, or `gvfs diagnose`.
+3. If you need raw evidence, specify `--output` with a new directory outside the working tree.
+4. Review the report before you share it.
+
+The report contains local paths, file identities, and raw reparse data.
+The output directory must use plain local directories, without reparse ancestors.
+The command does not overwrite an existing output directory.
+
+## Sources
+
+| Source | Report |
+| --- | --- |
+| Filesystem | Physical entries and ancestors, native errors, attributes, file identities, and raw reparse data. |
+| Git index | The matching index entries, SHA, file type, permission mode, merge stage, and skip-worktree bit. |
+| Live projection | Matching entries and ancestors from the mount's current projection, with its generation and invalidation state. |
+| Placeholder DB | Matching records and ancestor records, with the recorded type and SHA. |
+| ModifiedPaths | Exact file ownership or recursive ownership from an ancestor folder. |
+
+Filesystem capture precedes enlistment discovery and the other source queries.
+The command does not request file contents, hydration, downloads, reconciliation, mount, or unmount.
+It does not initialize or repair the databases.
+
+The snapshot is best effort, not atomic.
+Metadata queries can race with filesystem changes.
+The command cannot guarantee an unchanged snapshot during concurrent activity.
+An index metadata change during its read produces a partial result.
+
+The mount request has a three-second deadline.
+A busy projection returns a busy result instead of a wait for reconciliation.
+Without a compatible mount, the live projection remains unavailable.
+The command does not substitute an index-derived reconstruction for live projection state.
+ModifiedPaths can fall back to replay of its on-disk add and delete records.
+
+The index reader uses GVFS's existing version-4 parser.
+A parser failure produces an explicit source failure.
+
+## Interpret the results
+
+`Complete` means that a source query completed.
+It does not mean that the file is healthy.
+An empty result means that the source contained no matching records at capture time.
+A failed, unavailable, unsupported, or busy query does not establish absence.
+
+Source differences do not alone establish corruption.
+A projected file can lack a physical placeholder and a placeholder DB record.
+ModifiedPaths membership indicates Git ownership, not necessarily changed content.
+
+The ProjFS reparse decoder uses a private, versioned layout.
+Its interpretation is provisional.
+The raw bytes remain the primary evidence.
+An unknown layout remains undecoded, rather than a corruption diagnosis.
+The decoder distinguishes NUL content IDs from valid hexadecimal zero SHAs.
+
+## Output
+
+The default output shows each source and its matching records.
+`--json` writes the structured report to standard output.
+`--output` saves `report.json` and numbered `.reparse.bin` files.
+The report maps each raw buffer to its entry through list order.
+The initial report preserves filesystem evidence before the other queries.
+
+Exit code `0` means that the command produced a report.
+Source failures remain visible in that report.
+A command, path, enlistment, or output failure returns a nonzero exit code.
+
+`gvfs diagnose` retains its existing archive and mount behavior.
+This command does not add a path mode to `diagnose`.

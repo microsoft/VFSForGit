@@ -875,6 +875,10 @@ namespace GVFS.Mount
                         this.HandleGetHydrationStatusRequest(connection);
                         break;
 
+                    case PathInspectionClient.RequestHeader:
+                        this.HandleInspectPathRequest(message, connection);
+                        break;
+
                     default:
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("Area", "Mount");
@@ -894,6 +898,26 @@ namespace GVFS.Mount
                 this.tracer.RelatedError(10371, metadata, "HandleRequest: Unhandled exception in request handler");
                 throw;
             }
+        }
+
+        private void HandleInspectPathRequest(NamedPipeMessages.Message message, NamedPipeServer.Connection connection)
+        {
+            PathInspectionRequest request;
+            try
+            {
+                request = GVFSJsonOptions.Deserialize<PathInspectionRequest>(message.Body);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                request = null;
+            }
+
+            MountPathInspection result = request == null || !request.IsValid()
+                ? new MountPathInspection { Status = "Failed", Error = "Invalid path inspection request." }
+                : this.fileSystemCallbacks.InspectPath(request.Path);
+            connection.TrySendResponse(new NamedPipeMessages.Message(
+                PathInspectionClient.ResponseHeader,
+                GVFSJsonOptions.Serialize(result)));
         }
 
         private void HandleGetHydrationStatusRequest(NamedPipeServer.Connection connection)
@@ -1569,6 +1593,7 @@ namespace GVFS.Mount
             MountState state = this.currentState;
 
             NamedPipeMessages.GetStatus.Response response = new NamedPipeMessages.GetStatus.Response();
+            response.SupportsPathInspection = true;
             response.EnlistmentRoot = this.enlistment.WorkingDirectoryRoot;
             response.LocalCacheRoot = !string.IsNullOrWhiteSpace(this.enlistment.LocalCacheRoot) ? this.enlistment.LocalCacheRoot : this.enlistment.GitObjectsRoot;
             response.RepoUrl = this.enlistment.RepoUrl;

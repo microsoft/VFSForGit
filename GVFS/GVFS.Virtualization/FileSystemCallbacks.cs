@@ -151,6 +151,26 @@ namespace GVFS.Virtualization
 
         public GitIndexProjection GitIndexProjection { get; private set; }
 
+        public MountPathInspection InspectPath(string relativePath)
+        {
+            MountPathInspection result = this.GitIndexProjection.InspectProjection(relativePath);
+            foreach (string path in InspectionPaths.Ancestors(relativePath))
+            {
+                if (this.modifiedPaths.Contains(path, isFolder: true))
+                {
+                    result.ModifiedPaths.Entries.Add(new InspectionEntry { Path = path + "/", Kind = "RecursiveFolder" });
+                }
+                else if (path.Equals(relativePath, GVFSPlatform.Instance.Constants.PathComparison) &&
+                    this.modifiedPaths.Contains(path, isFolder: false))
+                {
+                    result.ModifiedPaths.Entries.Add(new InspectionEntry { Path = path, Kind = "File" });
+                }
+            }
+
+            result.ModifiedPaths.Status = "Complete";
+            return result;
+        }
+
         /// <summary>
         /// Returns true for paths that begin with ".git\" (regardless of case)
         /// </summary>

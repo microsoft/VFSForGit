@@ -122,6 +122,16 @@ namespace GVFS.Common
 
         public abstract Dictionary<string, string> GetPhysicalDiskInfo(string path, bool sizeStatsOnly);
 
+        /// <summary>
+        /// Collects read-only physical metadata for <paramref name="fullPath"/> and each ancestor,
+        /// starting at <paramref name="workingDirectoryRoot"/> (which can be a drive root).
+        /// Implementations must not read content, hydrate, or create placeholders.
+        /// </summary>
+        public virtual FileSystemPathInspection InspectFileSystemPath(string fullPath, string workingDirectoryRoot)
+        {
+            return FileSystemPathInspection.CreateUnsupported("Physical path inspection is not supported on " + this.Name + ".");
+        }
+
         public abstract bool TryKillProcessTree(int processId, out int exitCode, out string error);
 
         public abstract bool TryGetGVFSEnlistmentRoot(string directory, out string enlistmentRoot, out string errorMessage);

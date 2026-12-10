@@ -1,0 +1,123 @@
+using GVFS.Common.FileSystem;
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace GVFS.Common
+{
+    public class PathInspection
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string Path { get; set; }
+        public string RelativePath { get; set; }
+        public string WorkingTree { get; set; }
+        public DateTime StartedUtc { get; set; }
+        public DateTime CompletedUtc { get; set; }
+        public string Consistency { get; set; } = "BestEffort";
+        public FileSystemPathInspection FileSystem { get; set; }
+        public IndexPathInspection Index { get; set; }
+        public MountPathInspection Mount { get; set; }
+        public InspectionSource PlaceholderDatabase { get; set; }
+        public InspectionSource ModifiedPaths { get; set; }
+    }
+
+    public class InspectionSource
+    {
+        public string Status { get; set; } = "Unavailable";
+        public string Source { get; set; }
+        public string Error { get; set; }
+        public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
+        public List<InspectionEntry> Entries { get; set; } = new List<InspectionEntry>();
+    }
+
+    public class InspectionEntry
+    {
+        public string Path { get; set; }
+        public string Kind { get; set; }
+        public string Sha { get; set; }
+        public int? Stage { get; set; }
+        public bool? SkipWorktree { get; set; }
+        public string Mode { get; set; }
+    }
+
+    public class IndexPathInspection : InspectionSource
+    {
+        public long? Length { get; set; }
+        public DateTime? LastWriteUtc { get; set; }
+        public bool? ChangedDuringRead { get; set; }
+    }
+
+    public class MountPathInspection
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string Status { get; set; } = "Unavailable";
+        public string Error { get; set; }
+        public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
+        public string Path { get; set; }
+        public long? ProjectionGeneration { get; set; }
+        public bool? ProjectionInvalid { get; set; }
+        public InspectionSource Projection { get; set; } = new InspectionSource { Source = "LiveProjection" };
+        public InspectionSource ModifiedPaths { get; set; } = new InspectionSource { Source = "LiveModifiedPaths" };
+    }
+
+    public static class InspectionPaths
+    {
+        public static string NormalizeTarget(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !System.IO.Path.IsPathFullyQualified(path))
+            {
+                throw new ArgumentException("Specify a fully qualified file or directory path.", nameof(path));
+            }
+
+            string fullPath = System.IO.Path.GetFullPath(path);
+            if (fullPath.Length > 32767 || fullPath.IndexOfAny(new[] { '*', '?', '\0', '"', '<', '>', '|' }) >= 0 ||
+                fullPath.StartsWith(@"\\", StringComparison.Ordinal) ||
+                fullPath.Substring(System.IO.Path.GetPathRoot(fullPath).Length).Contains(':'))
+            {
+                throw new ArgumentException("Device paths, network paths, wildcards, and alternate data streams are not supported.", nameof(path));
+            }
+
+            foreach (char character in fullPath)
+            {
+                if (character < 32)
+                {
+                    throw new ArgumentException("Control characters are not supported in inspection paths.", nameof(path));
+                }
+            }
+
+            return System.IO.Path.TrimEndingDirectorySeparator(fullPath);
+        }
+
+        public static string RelativeToWorkingTree(string fullPath, string workingTree)
+        {
+            string relative = System.IO.Path.GetRelativePath(workingTree, fullPath);
+            if (System.IO.Path.IsPathRooted(relative) || relative == ".." ||
+                relative.StartsWith(".." + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            {
+                throw new ArgumentException("The path is outside the working tree.", nameof(fullPath));
+            }
+
+            return relative == "." ? string.Empty : relative.Replace('\\', '/');
+        }
+
+        public static List<string> Ancestors(string relativePath)
+        {
+            List<string> result = new List<string>();
+            string current = relativePath.Replace('\\', '/').TrimEnd('/');
+            while (current.Length > 0)
+            {
+                result.Add(current);
+                int separator = current.LastIndexOf('/');
+                current = separator < 0 ? string.Empty : current.Substring(0, separator);
+            }
+
+            return result;
+        }
+
+        public static bool IsExpectedReadException(Exception exception)
+        {
+            return exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException ||
+                exception is Database.GVFSDatabaseException || exception is Microsoft.Data.Sqlite.SqliteException;
+        }
+    }
+}

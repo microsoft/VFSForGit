@@ -1,0 +1,126 @@
+using GVFS.Common;
+using GVFS.Common.Database;
+using GVFS.Common.NamedPipes;
+using Microsoft.Data.Sqlite;
+using NUnit.Framework;
+using System;
+using System.IO;
+using System.Linq;
+
+namespace GVFS.UnitTests.Common
+{
+    [TestFixture]
+    public class PathInspectionTests
+    {
+        private string root;
+
+        [SetUp]
+        public void SetUp()
+        {
+            this.root = Path.Combine(Path.GetTempPath(), "PathInspectionTests-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(this.root, "databases"));
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            Directory.Delete(this.root, recursive: true);
+        }
+
+        [TestCase("folder/../secret")]
+        [TestCase("folder\\secret")]
+        [TestCase("C:/secret")]
+        [TestCase("folder/file:stream")]
+        [TestCase("folder/\u0003secret")]
+        [TestCase("folder/*")]
+        [TestCase("/absolute")]
+        public void RejectsUnsafeMountRequestPaths(string path)
+        {
+            Assert.That(new PathInspectionRequest { Path = path }.IsValid(), Is.False);
+        }
+
+        [TestCase("")]
+        [TestCase("folder/file [1].txt")]
+        [TestCase("folder/\u00e9.txt")]
+        public void AcceptsLiteralRelativePaths(string path)
+        {
+            Assert.That(new PathInspectionRequest { Path = path }.IsValid(), Is.True);
+        }
+
+        [TestCase]
+        public void MissingPlaceholderDatabaseDoesNotCreateOne()
+        {
+            InspectionSource result = PathInspectionReader.ReadPlaceholders(this.root, "folder/file");
+            Assert.That(result.Status, Is.EqualTo("Failed"));
+            Assert.That(result.Error, Is.Not.Empty);
+            Assert.That(Directory.GetFiles(Path.Combine(this.root, "databases")), Is.Empty);
+        }
+
+        [TestCase]
+        public void PlaceholderQueryIncludesAncestorsAndLiteralSqlCharactersOnly()
+        {
+            string path = Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.VFSForGit);
+            using (SqliteConnection connection = new SqliteConnection("Data Source=" + path + ";Pooling=False"))
+            {
+                connection.Open();
+                PlaceholderTable.CreateTable(connection, caseSensitiveFileSystem: false);
+                using (SqliteCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = "INSERT INTO Placeholder VALUES ('folder', 1, NULL), ('folder\\a%''b.txt', 0, '0123456789012345678901234567890123456789'), ('folder\\other.txt', 0, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');";
+                    command.ExecuteNonQuery();
+                }
+            }
+
+            byte[] before = File.ReadAllBytes(path);
+            InspectionSource result = PathInspectionReader.ReadPlaceholders(this.root, "folder/a%'b.txt");
+            Assert.That(result.Status, Is.EqualTo("Complete"));
+            Assert.That(result.Entries.Select(entry => entry.Path), Is.EquivalentTo(new[] { "folder", "folder\\a%'b.txt" }));
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
+        }
+
+        [TestCase]
+        public void ReplaysModifiedPathRemovalsAndRecursiveAncestorOwnership()
+        {
+            File.WriteAllText(
+                Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.ModifiedPaths),
+                "A folder/file.txt\r\nD folder/file.txt\r\nA folder/\r\nA other/file.txt\r\n");
+            InspectionSource result = PathInspectionReader.ReadModifiedPaths(this.root, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Complete"));
+            Assert.That(result.Entries.Count, Is.EqualTo(1));
+            Assert.That(result.Entries[0].Path, Is.EqualTo("folder/"));
+            Assert.That(result.Entries[0].Kind, Is.EqualTo("RecursiveFolder"));
+        }
+
+        [TestCase]
+        public void InvalidModifiedPathRecordsAreNotReportedAsAnEmptyDatabase()
+        {
+            File.WriteAllText(Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.ModifiedPaths), "not a database record\r\n");
+            InspectionSource result = PathInspectionReader.ReadModifiedPaths(this.root, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Failed"));
+            Assert.That(result.Error, Does.Contain("invalid record"));
+        }
+
+        [TestCase]
+        public void IncompleteAppendIsNotReportedAsACompleteModifiedPathSnapshot()
+        {
+            File.WriteAllText(Path.Combine(this.root, GVFSConstants.DotGVFS.Databases.ModifiedPaths), "A folder/file.txt");
+            InspectionSource result = PathInspectionReader.ReadModifiedPaths(this.root, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Failed"));
+            Assert.That(result.Error, Does.Contain("incomplete record"));
+        }
+
+        [TestCase]
+        public void StructuredReportsRoundTripThroughTheAotSerializer()
+        {
+            PathInspection result = GVFSJsonOptions.Deserialize<PathInspection>(GVFSJsonOptions.Serialize(new PathInspection
+            {
+                Path = @"C:\repo\src\file.txt",
+                Mount = new MountPathInspection { Status = "Busy", Error = "The projection is busy." },
+                Index = new IndexPathInspection { Status = "Complete" },
+            }));
+            Assert.That(result.SchemaVersion, Is.EqualTo(1));
+            Assert.That(result.Mount.Status, Is.EqualTo("Busy"));
+            Assert.That(result.Index.Status, Is.EqualTo("Complete"));
+        }
+    }
+}
