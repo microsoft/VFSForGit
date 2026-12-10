@@ -169,12 +169,15 @@ namespace GVFS.Common.Git
 
         public IOptionsMonitor<ActiveEnumerationConfig> GetActiveEnumerationOptions() => this.GetOptions<ActiveEnumerationConfig>();
 
+        public IOptionsMonitor<LogRotationOptions> GetLogRotationOptions() => this.GetOptions<LogRotationOptions>();
+
         internal static GitConfigOptionsRegistration[] CreateRegistrations(ITracer tracer) =>
             new GitConfigOptionsRegistration[]
             {
                 RetryConfig.CreateOptionsRegistration(tracer),
                 GitStatusCacheConfig.CreateOptionsRegistration(tracer),
                 ActiveEnumerationConfig.CreateOptionsRegistration(),
+                LogRotationOptions.CreateOptionsRegistration(),
             };
 
         internal IOptionsMonitor<TOptions> GetOptions<

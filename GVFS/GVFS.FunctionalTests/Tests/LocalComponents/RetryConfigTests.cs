@@ -10,6 +10,9 @@ using NUnit.Framework;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using IsolatedTestProcess = GVFS.FunctionalTests.Tools.IsolatedTestProcess;
 
@@ -18,6 +21,170 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
     [TestFixture]
     public class RetryConfigTests
     {
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LogRotationUsesLiveMountOptionsWithoutAnotherReadLoop(bool useGit)
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tlog-rotation = false\n");
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                using MockTracer tracer = new MockTracer();
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                    tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                string path = Path.Combine(repo.WorkingDirectory, "logs", "gvfs_mount_process_20261207_120000.log");
+                TraceEventMessage message = CreateRotationMessage(0);
+                using (LogFileEventListener listener = CreateRotationListener(path, message, enabled: false))
+                {
+                    listener.SetRotationOptions(provider.GetLogRotationOptions());
+                    for (int i = 0; i < 30; ++i)
+                    {
+                        listener.RecordMessage(CreateRotationMessage(i));
+                    }
+
+                    Directory.GetFiles(Path.GetDirectoryName(path)).Length.ShouldEqual(1);
+                    string config = Path.Combine(repo.WorkingDirectory, ".git", "config");
+                    File.WriteAllText(config, "[gvfs]\n\tlog-rotation = true\n");
+                    provider.Refresh();
+                    listener.RecordMessage(CreateRotationMessage(30));
+                    Directory.GetFiles(Path.GetDirectoryName(path)).Length.ShouldEqual(2);
+                    File.WriteAllText(config, "[gvfs]\n\tlog-rotation = invalid\n");
+                    provider.Refresh();
+                    provider.GetLogRotationOptions().CurrentValue.Enabled.ShouldBeTrue();
+                    File.WriteAllText(config, "[gvfs]\n\tlog-rotation = false\n");
+                    provider.Refresh();
+                    for (int i = 31; i < 91; ++i)
+                    {
+                        listener.RecordMessage(CreateRotationMessage(i));
+                    }
+
+                    Directory.GetFiles(Path.GetDirectoryName(path)).Length.ShouldEqual(2);
+                    File.WriteAllText(config, string.Empty);
+                    provider.Refresh();
+                    provider.GetLogRotationOptions().CurrentValue.Enabled.ShouldBeFalse();
+                    File.WriteAllText(config, "[gvfs]\n\tlog-rotation = yes\n");
+                    provider.Refresh();
+                    listener.RecordMessage(CreateRotationMessage(91));
+                    Directory.GetFiles(Path.GetDirectoryName(path)).Length.ShouldEqual(3);
+                }
+
+                CollectionAssert.AreEqual(Enumerable.Range(0, 92), ReadRotationSequences(Path.GetDirectoryName(path)));
+            });
+        }
+
+        [TestCase]
+        [Category("ExceptionExpected")]
+        public void RealLogRotationPreservesCollisionHistoryAndActiveWriterLocks()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(string.Empty);
+                string directory = Path.Combine(repo.WorkingDirectory, "logs");
+                Directory.CreateDirectory(directory);
+                string path = Path.Combine(directory, "gvfs_mount_process_20261207_120000.log");
+                File.WriteAllText(path, "base history");
+                string active;
+                string collision;
+                using (LogFileEventListener listener = CreateRotationListener(path, CreateRotationMessage(0), enabled: true))
+                {
+                    active = Directory.GetFiles(directory).Single(file => file != path);
+                    collision = active.Substring(0, active.Length - 4) + "_part000001.log";
+                    File.WriteAllText(collision, "part history");
+                    Assert.Throws<IOException>(() => File.Open(active, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
+                    for (int i = 0; i < 100; ++i)
+                    {
+                        listener.RecordMessage(CreateRotationMessage(i));
+                    }
+
+                    string latest = Directory.GetFiles(directory).OrderByDescending(file => file, StringComparer.Ordinal).First();
+                    Assert.Throws<IOException>(() => File.Open(latest, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
+                    Directory.GetFiles(directory).Where(file => file != path && file != collision)
+                        .All(file => new FileInfo(file).Length <= 4096).ShouldBeTrue();
+                }
+
+                File.ReadAllText(path).ShouldEqual("base history");
+                File.ReadAllText(collision).ShouldEqual("part history");
+                CollectionAssert.AreEqual(Enumerable.Range(0, 100), ReadRotationSequences(directory));
+                File.WriteAllText(Path.Combine(directory, "parent-file"), "not a directory");
+                Assert.Throws<IOException>(() => CreateRotationListener(
+                    Path.Combine(directory, "parent-file", "log.log"), CreateRotationMessage(0), enabled: true));
+            });
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LiveSnapshotBooleansMatchGitAcrossBothBackends(bool useGit)
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(string.Empty);
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                using MockTracer tracer = new MockTracer();
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                    tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                GitProcess git = new GitProcess(Settings.Default.PathToGit, repo.WorkingDirectory);
+                bool accepted = false;
+                foreach (string value in new[]
+                {
+                    null, "", "true", "YeS", "ON", "false", "No", "OFF", "2", "-2", "+0", "-0",
+                    "0x10", "010", "1k", "0G", " 1", "2147483647", "-2147483648", "invalid",
+                    " true ", "1 ", "08", "0x", "+", "1.0", "2147483648", "-2147483649", "2g", "k", "0xk",
+                })
+                {
+                    string entry = value == null ? "log-rotation" : "log-rotation = \"" + value + "\"";
+                    File.WriteAllText(Path.Combine(repo.WorkingDirectory, ".git", "config"), "[gvfs]\n\t" + entry + "\n");
+                    bool valid = git.TryGetBoolFromConfig("gvfs.log-rotation", GitConfigBoolScope.Merged,
+                        TimeSpan.FromSeconds(5), tracer, out bool? parsed, out string error);
+                    provider.Refresh();
+                    if (valid)
+                    {
+                        accepted = parsed ?? false;
+                    }
+
+                    provider.GetLogRotationOptions().CurrentValue.Enabled.ShouldEqual(accepted, "Raw value: " + value + "; Git error: " + error);
+                }
+            });
+        }
+
+        private static TraceEventMessage CreateRotationMessage(int sequence)
+        {
+            return new TraceEventMessage(11409)
+            {
+                EventName = "RotationRecord",
+                Level = EventLevel.Informational,
+                Keywords = Keywords.Any,
+                Payload = "{\"Sequence\":" + sequence + ",\"Text\":\"" + new string('\u00e9', 128) + "\"}",
+            };
+        }
+
+        private static LogFileEventListener CreateRotationListener(string path, TraceEventMessage source, bool enabled)
+        {
+            return new LogFileEventListener(
+                source.TracepointId, path, EventLevel.Verbose, Keywords.Any, null, enabled, 4096,
+                (file, mode) => File.Open(file, mode, FileAccess.ReadWrite, FileShare.Read),
+                File.Delete,
+                directory => Directory.CreateDirectory(directory),
+                () => DateTime.UtcNow);
+        }
+
+        private static int[] ReadRotationSequences(string directory)
+        {
+            List<int> sequences = new List<int>();
+            foreach (string path in Directory.GetFiles(directory).OrderBy(file => file, StringComparer.Ordinal))
+            {
+                foreach (string line in File.ReadLines(path))
+                {
+                    if (line.Contains("] RotationRecord ", StringComparison.Ordinal))
+                    {
+                        using JsonDocument document = JsonDocument.Parse(line.Substring(line.IndexOf('{')));
+                        sequences.Add(document.RootElement.GetProperty("Sequence").GetInt32());
+                    }
+                }
+            }
+
+            return sequences.ToArray();
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void RuntimePoliciesRefreshTogetherThroughBothGitBackends(bool useGit)

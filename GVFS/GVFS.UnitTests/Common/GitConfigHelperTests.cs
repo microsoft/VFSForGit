@@ -9,6 +9,35 @@ namespace GVFS.UnitTests.Common
     [TestFixture]
     public class GitConfigHelperTests
     {
+        [TestCase("010", 8L)]
+        [TestCase("0x10", 16L)]
+        [TestCase("  +1K", 1024L)]
+        [TestCase("-2g", -2147483648L)]
+        [TestCase("2147483648", 2147483648L)]
+        [TestCase("9223372036854775807", long.MaxValue)]
+        [TestCase("-9223372036854775808", long.MinValue)]
+        [TestCase("-8589934592g", long.MinValue)]
+        public void GitIntegersSupportBasesSuffixesAndInt64Boundaries(string raw, long expected)
+        {
+            GitConfigHelper.TryParseInt64(raw, out long value).ShouldBeTrue();
+            value.ShouldEqual(expected);
+        }
+
+        [TestCase(null)]
+        [TestCase("")]
+        [TestCase("08")]
+        [TestCase("1 ")]
+        [TestCase("k")]
+        [TestCase("0xk")]
+        [TestCase("9223372036854775808")]
+        [TestCase("-9223372036854775809")]
+        [TestCase("8589934592g")]
+        public void GitIntegersRejectMissingDigitsMalformedValuesAndOverflow(string raw)
+        {
+            GitConfigHelper.TryParseInt64(raw, out long value).ShouldBeFalse();
+            value.ShouldEqual(0L);
+        }
+
         [TestCase(null, 5)]
         [TestCase("", 5)]
         [TestCase("  ", 5)]
