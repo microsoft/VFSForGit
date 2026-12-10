@@ -1,11 +1,14 @@
 using GVFS.Common;
 using GVFS.Common.Database;
+using GVFS.Common.FileSystem;
 using GVFS.Common.NamedPipes;
 using Microsoft.Data.Sqlite;
 using NUnit.Framework;
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace GVFS.UnitTests.Common
 {
@@ -72,9 +75,12 @@ namespace GVFS.UnitTests.Common
             }
 
             byte[] before = File.ReadAllBytes(path);
-            InspectionSource result = PathInspectionReader.ReadPlaceholders(this.root, "folder/a%'b.txt");
+            InspectionSource result = PathInspectionReader.ReadPlaceholders(this.root, "FOLDER/a%'b.txt");
             Assert.That(result.Status, Is.EqualTo("Complete"));
             Assert.That(result.Entries.Select(entry => entry.Path), Is.EquivalentTo(new[] { "folder", "folder\\a%'b.txt" }));
+            Assert.That(result.Entries.Single(entry => entry.Path.EndsWith(".txt", StringComparison.Ordinal)).Sha,
+                Is.EqualTo("0123456789012345678901234567890123456789"));
+            Assert.That(result.Entries.Single(entry => entry.Path == "folder").Kind, Is.EqualTo("PartialFolder"));
             Assert.That(File.ReadAllBytes(path), Is.EqualTo(before));
         }
 
@@ -114,13 +120,96 @@ namespace GVFS.UnitTests.Common
         {
             PathInspection result = GVFSJsonOptions.Deserialize<PathInspection>(GVFSJsonOptions.Serialize(new PathInspection
             {
-                Path = @"C:\repo\src\file.txt",
+                Path = @"mock:\repo\src\file.txt",
                 Mount = new MountPathInspection { Status = "Busy", Error = "The projection is busy." },
                 Index = new IndexPathInspection { Status = "Complete" },
+                FileSystem = new FileSystemPathInspection
+                {
+                    Status = "Complete",
+                    Entries = new System.Collections.Generic.List<FileSystemPathEntry>
+                    {
+                        new FileSystemPathEntry
+                        {
+                            Path = @"mock:\repo\src\file.txt",
+                            ReparseDataBase64 = "AAECAwQ=",
+                            ProjFsReparseData = new ProjFsReparseData { Status = "Decoded", ContentIdKind = "AllNul" },
+                        },
+                    },
+                },
             }));
             Assert.That(result.SchemaVersion, Is.EqualTo(1));
             Assert.That(result.Mount.Status, Is.EqualTo("Busy"));
             Assert.That(result.Index.Status, Is.EqualTo("Complete"));
+            Assert.That(result.FileSystem.Entries[0].ReparseDataBase64, Is.EqualTo("AAECAwQ="));
+            Assert.That(result.FileSystem.Entries[0].ProjFsReparseData.ContentIdKind, Is.EqualTo("AllNul"));
+        }
+
+        [TestCase]
+        public void DiscoveryDoesNotUseAnAncestorWithUnknownReparseState()
+        {
+            FileSystemPathInspection snapshot = new FileSystemPathInspection();
+            snapshot.Entries.Add(new FileSystemPathEntry { Path = @"mock:\repo", Presence = "Present", IsDirectory = true, ReparseTagValue = 0 });
+            snapshot.Entries.Add(new FileSystemPathEntry { Path = @"mock:\repo\unsafe", Presence = "Present", IsDirectory = true });
+            Assert.That(InspectionPaths.GetDiscoveryDirectory(snapshot), Is.EqualTo(@"mock:\repo"));
+        }
+
+        [TestCase]
+        public void TeardownCannotOverlapAnInspection()
+        {
+            PathInspectionGate gate = new PathInspectionGate();
+            using (ManualResetEventSlim entered = new ManualResetEventSlim())
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            {
+                bool tornDown = false;
+                Task capture = Task.Run(() => gate.Inspect("file.txt", () =>
+                {
+                    entered.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException(); }
+                    Assert.That(tornDown, Is.False);
+                    return new MountPathInspection { Status = "Complete" };
+                }));
+                try
+                {
+                    Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                    Task teardown = Task.Run(() => gate.ExcludeInspection(() => tornDown = true));
+                    Assert.That(teardown.Wait(100), Is.False);
+                    release.Set();
+                    Assert.That(Task.WaitAll(new[] { capture, teardown }, 10000), Is.True);
+                    Assert.That(tornDown, Is.True);
+                }
+                finally
+                {
+                    release.Set();
+                    capture.GetAwaiter().GetResult();
+                }
+            }
+        }
+
+        [TestCase]
+        public void InspectionReturnsBusyDuringCallbackTeardown()
+        {
+            PathInspectionGate gate = new PathInspectionGate();
+            using (ManualResetEventSlim entered = new ManualResetEventSlim())
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            {
+                Task teardown = Task.Run(() => gate.ExcludeInspection(() =>
+                {
+                    entered.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(10))) { throw new TimeoutException(); }
+                }));
+                try
+                {
+                    Assert.That(entered.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                    MountPathInspection result = gate.Inspect("file.txt", () => throw new InvalidOperationException("Capture must not run."));
+                    Assert.That(result.Status, Is.EqualTo("Busy"));
+                    Assert.That(result.Path, Is.EqualTo("file.txt"));
+                }
+                finally
+                {
+                    release.Set();
+                    teardown.GetAwaiter().GetResult();
+                }
+            }
         }
     }
 }

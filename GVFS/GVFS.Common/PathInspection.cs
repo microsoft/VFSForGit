@@ -2,6 +2,7 @@ using GVFS.Common.FileSystem;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace GVFS.Common
 {
@@ -14,6 +15,7 @@ namespace GVFS.Common
         public DateTime StartedUtc { get; set; }
         public DateTime CompletedUtc { get; set; }
         public string Consistency { get; set; } = "BestEffort";
+        public string CommandError { get; set; }
         public FileSystemPathInspection FileSystem { get; set; }
         public IndexPathInspection Index { get; set; }
         public MountPathInspection Mount { get; set; }
@@ -26,6 +28,7 @@ namespace GVFS.Common
         public string Status { get; set; } = "Unavailable";
         public string Source { get; set; }
         public string Error { get; set; }
+        public string DiagnosticDetails { get; set; }
         public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
         public List<InspectionEntry> Entries { get; set; } = new List<InspectionEntry>();
     }
@@ -52,6 +55,7 @@ namespace GVFS.Common
         public int SchemaVersion { get; set; } = 1;
         public string Status { get; set; } = "Unavailable";
         public string Error { get; set; }
+        public string DiagnosticDetails { get; set; }
         public DateTime CapturedUtc { get; set; } = DateTime.UtcNow;
         public string Path { get; set; }
         public long? ProjectionGeneration { get; set; }
@@ -62,6 +66,36 @@ namespace GVFS.Common
 
     public static class InspectionPaths
     {
+        public const uint ProjFsReparseTag = 0x9000001C;
+
+        public static string GetDiscoveryDirectory(FileSystemPathInspection snapshot)
+        {
+            return snapshot.Entries
+                .Where(entry => entry.Presence == FileSystemPathEntry.PresencePresent && entry.IsDirectory == true &&
+                    (entry.ReparseTagValue == 0 || entry.ReparseTagValue == ProjFsReparseTag))
+                .OrderByDescending(entry => entry.Path.Length)
+                .Select(entry => entry.Path)
+                .FirstOrDefault();
+        }
+
+        public static List<InspectionEntry> GetModifiedEntries(string relativePath, Func<string, bool, bool> contains)
+        {
+            List<InspectionEntry> result = new List<InspectionEntry>();
+            foreach (string path in Ancestors(relativePath))
+            {
+                if (contains(path, true))
+                {
+                    result.Add(new InspectionEntry { Path = path + "/", Kind = "RecursiveFolder" });
+                }
+                else if (path.Equals(relativePath, GVFSPlatform.Instance.Constants.PathComparison) && contains(path, false))
+                {
+                    result.Add(new InspectionEntry { Path = path, Kind = "File" });
+                }
+            }
+
+            return result;
+        }
+
         public static string NormalizeTarget(string path)
         {
             if (string.IsNullOrWhiteSpace(path) || !System.IO.Path.IsPathFullyQualified(path))
@@ -83,6 +117,7 @@ namespace GVFS.Common
                 {
                     throw new ArgumentException("Control characters are not supported in inspection paths.", nameof(path));
                 }
+
             }
 
             return System.IO.Path.TrimEndingDirectorySeparator(fullPath);
@@ -119,5 +154,16 @@ namespace GVFS.Common
             return exception is IOException || exception is InvalidDataException || exception is UnauthorizedAccessException ||
                 exception is Database.GVFSDatabaseException || exception is Microsoft.Data.Sqlite.SqliteException;
         }
+    }
+
+    public static class InspectionStatus
+    {
+        public const string Complete = "Complete";
+        public const string Partial = "Partial";
+        public const string Failed = "Failed";
+        public const string Unavailable = "Unavailable";
+        public const string Unsupported = "Unsupported";
+        public const string Busy = "Busy";
+        public const string TimedOut = "TimedOut";
     }
 }

@@ -17,20 +17,27 @@ namespace GVFS.Common.NamedPipes
             using (CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
             using (NamedPipeClientStream pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
             {
+                bool connected = false;
                 try
                 {
                     await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
+                    connected = true;
                     await pipe.WriteAsync(Encoding.UTF8.GetBytes(NamedPipeMessages.GetStatus.Request + "\x03"), timeout.Token).ConfigureAwait(false);
                     NamedPipeMessages.GetStatus.Response status = GVFSJsonOptions.Deserialize<NamedPipeMessages.GetStatus.Response>(
                         await ReadFrameAsync(pipe, timeout.Token).ConfigureAwait(false));
-                    if (status == null || !status.SupportsPathInspection)
+                    if (status == null)
                     {
-                        return new MountPathInspection { Status = "Unsupported", Error = "The running mount does not support path inspection." };
+                        throw new InvalidDataException("The mount returned an empty status response.");
+                    }
+
+                    if (!status.SupportsPathInspection)
+                    {
+                        return new MountPathInspection { Status = InspectionStatus.Unsupported, Error = "The running mount does not support path inspection." };
                     }
 
                     if (status.MountStatus != NamedPipeMessages.GetStatus.Ready)
                     {
-                        return new MountPathInspection { Status = "Busy", Error = "The mount is not ready: " + status.MountStatus };
+                        return new MountPathInspection { Status = InspectionStatus.Busy, Error = "The mount is not ready: " + status.MountStatus };
                     }
 
                     byte[] request = Encoding.UTF8.GetBytes(new NamedPipeMessages.Message(
@@ -41,12 +48,13 @@ namespace GVFS.Common.NamedPipes
                         await ReadFrameAsync(pipe, timeout.Token).ConfigureAwait(false));
                     if (message.Header != ResponseHeader)
                     {
-                        return new MountPathInspection { Status = "Unavailable", Error = "The mount did not accept path inspection: " + message.Header };
+                        return new MountPathInspection { Status = InspectionStatus.Unavailable, Error = "The mount did not accept path inspection: " + message.Header };
                     }
 
                     MountPathInspection result = GVFSJsonOptions.Deserialize<MountPathInspection>(message.Body);
                     if (result == null || result.SchemaVersion != 1 || result.Path != relativePath ||
-                        result.Projection == null || result.ModifiedPaths == null)
+                        result.Projection == null || result.ModifiedPaths == null ||
+                        result.Projection.Entries == null || result.ModifiedPaths.Entries == null)
                     {
                         throw new InvalidDataException("The mount returned an invalid inspection response.");
                     }
@@ -58,8 +66,11 @@ namespace GVFS.Common.NamedPipes
                 {
                     return new MountPathInspection
                     {
-                        Status = exception is OperationCanceledException ? "TimedOut" : "Unavailable",
-                        Error = exception is OperationCanceledException ? "The mount did not respond within three seconds." : exception.Message,
+                        Status = exception is OperationCanceledException && connected ? "TimedOut" : "Unavailable",
+                        Error = exception is OperationCanceledException
+                            ? (connected ? "The mount did not respond within three seconds." : "No connection to the mount was available within three seconds.")
+                            : exception.Message,
+                        DiagnosticDetails = exception.ToString(),
                     };
                 }
             }
@@ -79,6 +90,11 @@ namespace GVFS.Common.NamedPipes
                     }
 
                     int end = Array.IndexOf(buffer, (byte)3, 0, count);
+                    if (response.Length + (end < 0 ? count : end) > 1024 * 1024)
+                    {
+                        throw new InvalidDataException("The mount inspection response exceeded one megabyte.");
+                    }
+
                     response.Write(buffer, 0, end < 0 ? count : end);
                     if (end >= 0)
                     {

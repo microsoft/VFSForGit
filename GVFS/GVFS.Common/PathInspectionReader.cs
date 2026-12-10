@@ -46,12 +46,13 @@ namespace GVFS.Common
                     }
                 }
 
-                result.Status = "Complete";
+                result.Status = InspectionStatus.Complete;
             }
             catch (Exception exception) when (InspectionPaths.IsExpectedReadException(exception))
             {
-                result.Status = "Failed";
+                result.Status = InspectionStatus.Failed;
                 result.Error = exception.Message;
+                result.DiagnosticDetails = exception.ToString();
             }
 
             return result;
@@ -65,9 +66,11 @@ namespace GVFS.Common
             try
             {
                 string filePath = Path.Combine(dotGVFSRoot, GVFSConstants.DotGVFS.Databases.ModifiedPaths);
+                bool changedDuringRead;
                 using (FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (StreamReader reader = new StreamReader(stream))
                 {
+                    long initialLength = stream.Length;
                     if (stream.Length > 0)
                     {
                         stream.Position = stream.Length - 1;
@@ -101,16 +104,26 @@ namespace GVFS.Common
                                 matches.Remove(path);
                             }
                         }
+
                     }
+
+                    changedDuringRead = stream.Length != initialLength;
                 }
 
-                result.Entries.AddRange(matches.Values);
-                result.Status = "Complete";
+                result.Entries = InspectionPaths.GetModifiedEntries(
+                    relativePath,
+                    (path, folder) => matches.ContainsKey(path + (folder ? "/" : string.Empty)));
+                result.Status = changedDuringRead ? InspectionStatus.Partial : InspectionStatus.Complete;
+                if (changedDuringRead)
+                {
+                    result.Error = "The modified paths file changed during inspection.";
+                }
             }
             catch (Exception exception) when (InspectionPaths.IsExpectedReadException(exception))
             {
-                result.Status = "Failed";
+                result.Status = InspectionStatus.Failed;
                 result.Error = exception.Message;
+                result.DiagnosticDetails = exception.ToString();
             }
 
             return result;

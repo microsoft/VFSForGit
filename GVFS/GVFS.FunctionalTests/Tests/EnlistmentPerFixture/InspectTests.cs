@@ -1,3 +1,4 @@
+using GVFS.FunctionalTests.Tools;
 using NUnit.Framework;
 using System;
 using System.Diagnostics;
@@ -11,10 +12,13 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
     [TestFixture]
     public class InspectTests : TestsWithEnlistmentPerFixture
     {
-        [TestCase]
+        [TestCase, Order(0)]
         public void ReportsIndexAndLiveProjectionWithoutReadingFileContents()
         {
             const string relativePath = "Scripts/CreateCommonAssemblyVersion.bat";
+            string database = Path.Combine(this.Enlistment.DotGVFSRoot, "databases", "VFSForGit.sqlite");
+            string before = GVFSHelpers.GetAllSQLitePlaceholdersAsString(database);
+            Assert.That(before, Does.Not.Contain("Scripts\\CreateCommonAssemblyVersion.bat" + GVFSHelpers.PlaceholderFieldDelimiter));
             using (JsonDocument first = this.Inspect(relativePath))
             using (JsonDocument second = this.Inspect(relativePath))
             {
@@ -22,6 +26,11 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 Assert.That(first.RootElement.GetProperty("Index").GetProperty("Entries").GetArrayLength(), Is.EqualTo(1));
                 Assert.That(first.RootElement.GetProperty("Mount").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
                 Assert.That(first.RootElement.GetProperty("Mount").GetProperty("Projection").GetProperty("Entries").GetArrayLength(), Is.GreaterThanOrEqualTo(1));
+                Assert.That(first.RootElement.GetProperty("FileSystem").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
+                Assert.That(first.RootElement.GetProperty("PlaceholderDatabase").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
+                Assert.That(first.RootElement.GetProperty("ModifiedPaths").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
+                Assert.That(first.RootElement.GetProperty("FileSystem").GetProperty("Entries").EnumerateArray()
+                    .Single(entry => entry.GetProperty("IsTarget").GetBoolean()).GetProperty("Presence").GetString(), Is.EqualTo("NotOnDisk"));
                 Assert.That(
                     first.RootElement.GetProperty("FileSystem").GetProperty("Entries").GetRawText(),
                     Is.Not.Empty);
@@ -43,6 +52,8 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     second.RootElement.GetProperty("ModifiedPaths").GetProperty("Entries").GetRawText(),
                     Is.EqualTo(first.RootElement.GetProperty("ModifiedPaths").GetProperty("Entries").GetRawText()));
             }
+
+            Assert.That(GVFSHelpers.GetAllSQLitePlaceholdersAsString(database), Is.EqualTo(before));
         }
 
         [TestCase]
@@ -53,7 +64,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             {
                 using (JsonDocument report = this.Inspect("missing-inspect-directory/file.txt"))
                 {
-                    Assert.That(report.RootElement.GetProperty("Mount").GetProperty("Status").GetString(), Is.EqualTo("TimedOut"));
+                    Assert.That(report.RootElement.GetProperty("Mount").GetProperty("Status").GetString(), Is.EqualTo("Unavailable"));
                     Assert.That(report.RootElement.GetProperty("Index").GetProperty("Status").GetString(), Is.EqualTo("Complete"));
                     Assert.That(report.RootElement.GetProperty("Index").GetProperty("Entries").GetArrayLength(), Is.EqualTo(0));
                     Assert.That(Directory.Exists(Path.Combine(this.Enlistment.RepoRoot, "missing-inspect-directory")), Is.False);
@@ -65,7 +76,56 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             }
         }
 
-        private JsonDocument Inspect(string relativePath)
+        [TestCase]
+        public void ExportsRawPlaceholderEvidenceAndRejectsExistingOrInTreeOutput()
+        {
+            string output = Path.Combine(Path.GetTempPath(), "inspect-export-" + Guid.NewGuid().ToString("N"));
+            string inTree = "inspect-output-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (JsonDocument report = this.Inspect(".gitignore", output))
+                {
+                    JsonElement target = report.RootElement.GetProperty("FileSystem").GetProperty("Entries").EnumerateArray()
+                        .Single(entry => entry.GetProperty("IsTarget").GetBoolean());
+                    Assert.That(target.GetProperty("ReparseTag").GetString(), Is.EqualTo("0x9000001C"));
+                    Assert.That(target.GetProperty("ProjFsReparseData").GetProperty("Status").GetString(), Is.EqualTo("Decoded"));
+                    using (JsonDocument saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(output, "report.json"))))
+                    {
+                        int index = 0;
+                        foreach (JsonElement entry in saved.RootElement.GetProperty("FileSystem").GetProperty("Entries").EnumerateArray())
+                        {
+                            if (entry.TryGetProperty("ReparseDataBase64", out JsonElement raw) && raw.ValueKind == JsonValueKind.String)
+                            {
+                                Assert.That(File.ReadAllBytes(Path.Combine(output, index.ToString("D4") + ".reparse.bin")),
+                                    Is.EqualTo(Convert.FromBase64String(raw.GetString())));
+                            }
+
+                            ++index;
+                        }
+                    }
+                }
+
+                byte[] original = File.ReadAllBytes(Path.Combine(output, "report.json"));
+                using (JsonDocument rejected = this.Inspect(".gitignore", output, expectedExitCode: 3))
+                {
+                    Assert.That(rejected.RootElement.GetProperty("CommandError").GetString(), Does.Contain("already exists"));
+                }
+
+                Assert.That(File.ReadAllBytes(Path.Combine(output, "report.json")), Is.EqualTo(original));
+                using (JsonDocument rejected = this.Inspect(".gitignore", Path.Combine(this.Enlistment.RepoRoot, inTree), expectedExitCode: 3))
+                {
+                    Assert.That(rejected.RootElement.GetProperty("CommandError").GetString(), Does.Contain("outside the working tree"));
+                }
+
+                Assert.That(Directory.Exists(Path.Combine(this.Enlistment.RepoRoot, inTree)), Is.False);
+            }
+            finally
+            {
+                if (Directory.Exists(output)) { Directory.Delete(output, recursive: true); }
+            }
+        }
+
+        private JsonDocument Inspect(string relativePath, string outputDirectory = null, int expectedExitCode = 0)
         {
             ProcessStartInfo start = new ProcessStartInfo(GVFSTestConfig.PathToGVFS)
             {
@@ -78,6 +138,12 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             start.ArgumentList.Add("path");
             start.ArgumentList.Add(relativePath);
             start.ArgumentList.Add("--json");
+            if (outputDirectory != null)
+            {
+                start.ArgumentList.Add("--output");
+                start.ArgumentList.Add(outputDirectory);
+            }
+
             using (Process process = Process.Start(start))
             {
                 Task<string> output = process.StandardOutput.ReadToEndAsync();
@@ -89,7 +155,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     Assert.Fail("Path inspection exceeded thirty seconds.");
                 }
 
-                Assert.That(process.ExitCode, Is.EqualTo(0), error.GetAwaiter().GetResult());
+                Assert.That(process.ExitCode, Is.EqualTo(expectedExitCode), error.GetAwaiter().GetResult());
                 return JsonDocument.Parse(output.GetAwaiter().GetResult());
             }
         }

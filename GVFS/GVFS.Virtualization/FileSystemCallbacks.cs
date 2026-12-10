@@ -154,20 +154,8 @@ namespace GVFS.Virtualization
         public MountPathInspection InspectPath(string relativePath)
         {
             MountPathInspection result = this.GitIndexProjection.InspectProjection(relativePath);
-            foreach (string path in InspectionPaths.Ancestors(relativePath))
-            {
-                if (this.modifiedPaths.Contains(path, isFolder: true))
-                {
-                    result.ModifiedPaths.Entries.Add(new InspectionEntry { Path = path + "/", Kind = "RecursiveFolder" });
-                }
-                else if (path.Equals(relativePath, GVFSPlatform.Instance.Constants.PathComparison) &&
-                    this.modifiedPaths.Contains(path, isFolder: false))
-                {
-                    result.ModifiedPaths.Entries.Add(new InspectionEntry { Path = path, Kind = "File" });
-                }
-            }
-
-            result.ModifiedPaths.Status = "Complete";
+            result.ModifiedPaths.Entries = InspectionPaths.GetModifiedEntries(relativePath, this.modifiedPaths.Contains);
+            result.ModifiedPaths.Status = InspectionStatus.Complete;
             return result;
         }
 

@@ -55,5 +55,30 @@ namespace GVFS.UnitTests.Virtualization.Projection
             Assert.That(corrupt.Status, Is.EqualTo("Failed"));
             Assert.That(corrupt.Error, Is.Not.Empty);
         }
+
+        [TestCase]
+        [Category("ExceptionExpected")]
+        public void SparseIndexIsAnUnsupportedSourceRatherThanACommandFailure()
+        {
+            string index = Path.Combine(this.root, "index");
+            File.WriteAllBytes(index, GitIndexV4Writer.Create(new GitIndexV4Writer.Entry("folder/", GitIndexV4Writer.SparseDirectoryMode)));
+            IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Unsupported"));
+            Assert.That(result.Error, Does.Contain("sparse"));
+            Assert.That(result.DiagnosticDetails, Does.Contain("SparseIndexNotSupportedException"));
+        }
+
+        [TestCase]
+        [Category("ExceptionExpected")]
+        public void MalformedCompressedPathIsAnIndexFailureRatherThanACommandFailure()
+        {
+            string index = Path.Combine(this.root, "index");
+            byte[] bytes = GitIndexV4Writer.Create(new GitIndexV4Writer.Entry("folder/file.txt"));
+            bytes[76] = 1;
+            File.WriteAllBytes(index, bytes);
+            IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file.txt");
+            Assert.That(result.Status, Is.EqualTo("Failed"));
+            Assert.That(result.Error, Does.Contain("prefix bounds"));
+        }
     }
 }

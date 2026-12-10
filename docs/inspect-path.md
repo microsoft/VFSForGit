@@ -45,7 +45,8 @@ The command cannot guarantee an unchanged snapshot during concurrent activity.
 An index metadata change during its read produces a partial result.
 
 The mount request has a three-second deadline.
-A busy projection returns a busy result instead of a wait for reconciliation.
+A projection query waits at most 100 milliseconds for its read lock.
+A busy projection returns a busy result without reconciliation.
 Without a compatible mount, the live projection remains unavailable.
 The command does not substitute an index-derived reconstruction for live projection state.
 ModifiedPaths can fall back to replay of its on-disk add and delete records.
@@ -81,6 +82,10 @@ The initial report preserves filesystem evidence before the other queries.
 Exit code `0` means that the command produced a report.
 Source failures remain visible in that report.
 A command, path, enlistment, or output failure returns a nonzero exit code.
+If discovery or output setup fails, standard output retains the captured filesystem evidence.
+Standard error contains the command failure.
+An unavailable connection differs from a connected mount that exceeds the response deadline.
+Structured error details retain exception stacks for diagnosis.
 
 `gvfs diagnose` retains its existing archive and mount behavior.
 This command does not add a path mode to `diagnose`.

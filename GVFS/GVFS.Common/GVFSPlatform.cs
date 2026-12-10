@@ -26,6 +26,11 @@ namespace GVFS.Common
 
         public abstract GVFSPlatformConstants Constants { get; }
         public UnderConstructionFlags UnderConstruction { get; }
+        public virtual void CreateNewInspectionDirectory(string path)
+        {
+            throw new PlatformNotSupportedException("Evidence directory reservation is not supported on this platform.");
+        }
+
         public abstract string Name { get; }
 
         public abstract string GVFSConfigPath { get; }

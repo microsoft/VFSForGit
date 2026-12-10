@@ -365,6 +365,10 @@ namespace GVFS.Virtualization.Projection
                 }
 
                 uint entryCount = this.ReadFromIndexHeader();
+                if (entryCount > Math.Max(0, this.indexStream.Length - 12) / 64)
+                {
+                    throw new InvalidDataException("The index is too short for its declared entry count.");
+                }
 
                 // Don't want to flood the logs on large indexes so only log every 500ms
                 const int LoggingTicksThreshold = 500;
@@ -458,6 +462,12 @@ namespace GVFS.Virtualization.Projection
                     }
 
                     int replaceLength = this.ReadReplaceLength();
+                    if (replaceLength > previousPathLength || resuableParsedIndexEntry.PathLength >= resuableParsedIndexEntry.PathBuffer.Length ||
+                        previousPathLength - replaceLength > resuableParsedIndexEntry.PathLength)
+                    {
+                        throw new InvalidDataException("The index contains invalid path prefix bounds.");
+                    }
+
                     resuableParsedIndexEntry.ReplaceIndex = previousPathLength - replaceLength;
                     int bytesToRead = resuableParsedIndexEntry.PathLength - resuableParsedIndexEntry.ReplaceIndex + 1;
                     this.ReadPath(resuableParsedIndexEntry, resuableParsedIndexEntry.ReplaceIndex, bytesToRead);

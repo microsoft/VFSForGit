@@ -53,6 +53,7 @@ namespace GVFS.Mount
         private readonly string primaryEnlistmentId;
 
         private FileSystemCallbacks fileSystemCallbacks;
+        private readonly PathInspectionGate pathInspectionGate = new PathInspectionGate();
         private GVFSDatabase gvfsDatabase;
         private GVFSEnlistment enlistment;
         private ITracer tracer;
@@ -905,7 +906,7 @@ namespace GVFS.Mount
             PathInspectionRequest request;
             try
             {
-                request = GVFSJsonOptions.Deserialize<PathInspectionRequest>(message.Body);
+                request = string.IsNullOrEmpty(message.Body) ? null : GVFSJsonOptions.Deserialize<PathInspectionRequest>(message.Body);
             }
             catch (System.Text.Json.JsonException)
             {
@@ -913,8 +914,12 @@ namespace GVFS.Mount
             }
 
             MountPathInspection result = request == null || !request.IsValid()
-                ? new MountPathInspection { Status = "Failed", Error = "Invalid path inspection request." }
-                : this.fileSystemCallbacks.InspectPath(request.Path);
+                ? new MountPathInspection { Status = InspectionStatus.Failed, Error = "Invalid path inspection request." }
+                : this.pathInspectionGate.Inspect(
+                    request.Path,
+                    () => this.currentState != MountState.Ready || this.fileSystemCallbacks == null
+                        ? new MountPathInspection { Path = request.Path, Status = InspectionStatus.Busy, Error = "The mount is not ready for inspection." }
+                        : this.fileSystemCallbacks.InspectPath(request.Path));
             connection.TrySendResponse(new NamedPipeMessages.Message(
                 PathInspectionClient.ResponseHeader,
                 GVFSJsonOptions.Serialize(result)));
@@ -2181,15 +2186,18 @@ namespace GVFS.Mount
                 this.heartbeat = null;
             }
 
-            if (this.fileSystemCallbacks != null)
+            this.pathInspectionGate.ExcludeInspection(() =>
             {
-                this.fileSystemCallbacks.Stop();
-                this.fileSystemCallbacks.Dispose();
-                this.fileSystemCallbacks = null;
-            }
+                if (this.fileSystemCallbacks != null)
+                {
+                    this.fileSystemCallbacks.Stop();
+                    this.fileSystemCallbacks.Dispose();
+                    this.fileSystemCallbacks = null;
+                }
 
-            this.gvfsDatabase?.Dispose();
-            this.gvfsDatabase = null;
+                this.gvfsDatabase?.Dispose();
+                this.gvfsDatabase = null;
+            });
 
             if (!willRemountInSameProcess)
             {

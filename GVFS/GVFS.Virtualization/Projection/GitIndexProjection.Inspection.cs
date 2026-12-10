@@ -2,6 +2,7 @@ using GVFS.Common;
 using GVFS.Common.Tracing;
 using GVFS.Virtualization.Background;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -30,10 +31,17 @@ namespace GVFS.Virtualization.Projection
                     result.Error = "The index changed during inspection.";
                 }
             }
+            catch (SparseIndexNotSupportedException exception)
+            {
+                result.Status = InspectionStatus.Unsupported;
+                result.Error = exception.Message;
+                result.DiagnosticDetails = exception.ToString();
+            }
             catch (Exception exception) when (InspectionPaths.IsExpectedReadException(exception) || exception is InvalidOperationException)
             {
-                result.Status = "Failed";
+                result.Status = InspectionStatus.Failed;
                 result.Error = exception.Message;
+                result.DiagnosticDetails = exception.ToString();
             }
 
             return result;
@@ -44,7 +52,7 @@ namespace GVFS.Virtualization.Projection
             MountPathInspection result = new MountPathInspection { Path = relativePath };
             if (!this.projectionReadWriteLock.TryEnterReadLock(100))
             {
-                result.Status = "Busy";
+                result.Status = InspectionStatus.Busy;
                 result.Error = "The projection is busy.";
                 return result;
             }
@@ -55,12 +63,12 @@ namespace GVFS.Virtualization.Projection
                 result.ProjectionInvalid = this.projectionInvalid;
                 if (!this.projectionParseComplete.IsSet || this.projectionInvalid)
                 {
-                    result.Status = "Busy";
+                    result.Status = InspectionStatus.Busy;
                     result.Error = "The projection is not current.";
                     return result;
                 }
 
-                System.Collections.Generic.List<string> ancestors = InspectionPaths.Ancestors(relativePath);
+                List<string> ancestors = InspectionPaths.Ancestors(relativePath);
                 ancestors.Reverse();
                 foreach (string path in ancestors)
                 {
@@ -79,8 +87,8 @@ namespace GVFS.Virtualization.Projection
                     });
                 }
 
-                result.Projection.Status = "Complete";
-                result.Status = "Complete";
+                result.Projection.Status = InspectionStatus.Complete;
+                result.Status = InspectionStatus.Complete;
                 return result;
             }
             finally
