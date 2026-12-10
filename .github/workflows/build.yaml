@@ -1,571 +1,71 @@
-name: VFS for Git
+name: Fatal mount shutdown reproduction
 
-run-name: ${{ inputs.run_name || 'VFS for Git' }}
+run-name: ${{ inputs.run_name || 'Fatal mount shutdown reproduction' }}
 
 on:
-  pull_request:
-    branches: [ master, releases/shipped, vnext ]
-  push:
-    branches: [ master, releases/shipped, vnext ]
   workflow_dispatch:
     inputs:
-      git_version:
-        description: 'Microsoft Git version tag to include in the build (leave empty for default)'
-        required: false
-        type: string
       run_name:
-        description: 'Optional display name for this run (used for cross-repo automation)'
-        required: false
+        description: Experiment label
         type: string
+      source_ref:
+        description: Immutable source revision
+        type: string
+        default: f0d9f4f6ac9daf7a459c00e283c6af0327270f70
+      count:
+        description: Exact-case executions
+        type: string
+        default: '100'
 
 permissions:
   contents: read
-  actions: read
-  checks: read
-
-env:
-  GIT_VERSION: ${{ github.event.inputs.git_version || 'v2.56.1.vfs.0.1' }}
-  AotMsCodeCoverageInstrumentation: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  validate:
+  reproduce:
     runs-on: windows-2025
-    name: Validation
-    outputs:
-      skip: ${{ steps.check.outputs.result }}
-      coverage: ${{ env.AotMsCodeCoverageInstrumentation }}
-
-    steps:
-    - name: Look for prior successful runs
-      id: check
-      if: github.event_name == 'push'
-      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-      with:
-        github-token: ${{secrets.GITHUB_TOKEN}}
-        result-encoding: string
-        script: |
-          /*
-            * It would be nice if GitHub Actions offered a convenient way to avoid running
-            * successful workflow runs _again_ for the respective commit (or for a tree-same one):
-            * We would expect the same outcome in those cases, right?
-            *
-            * Let's check for such a scenario: Look for previous runs that have been successful
-            * and that correspond to the same commit, or at least a tree-same one. If there is
-            * one, skip running the build and tests _again_.
-            *
-            * There are challenges, though: We need to require those _jobs_ to succeed before PRs
-            * can be merged. You can mark workflow _jobs_ as required on GitHub, but not
-            * _workflows_. So if those jobs are now simply skipped, the requirement isn't met and
-            * the PR cannot be merged. We can't just skip the job. Instead, we need to run the job
-            * _but skip every single step_ so that the job can "succeed".
-            */
-            try {
-            // Figure out workflow ID, commit and tree
-            const { data: run } = await github.rest.actions.getWorkflowRun({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              run_id: context.runId,
-            });
-            const workflow_id = run.workflow_id;
-            const head_sha = run.head_sha;
-            const tree_id = run.head_commit.tree_id;
-
-            /*
-             * If the given workflow run was itself a "skip" run that references another
-             * run, follow the chain to find the deepest *actual* successful, non-skipped
-             * run, so we don't end up pointing at a chain of skip-runs.
-             */
-            const SKIP_NOTICE_RE = /^Skipping: There already is a successful run: (.+)$/
-            const RUN_URL_RE = /\/actions\/runs\/(\d+)/
-            const MAX_CHAIN_LENGTH = 10
-            async function resolveSkipChain(initialRunId, initialRunUrl) {
-              let currentRunId = initialRunId
-              let currentRunUrl = initialRunUrl
-              console.log(`Resolving skip chain starting at ${currentRunUrl}`)
-              for (let i = 0; i < MAX_CHAIN_LENGTH; i++) {
-                let referencedUrl = null
-                try {
-                  const { data: jobsData } = await github.rest.actions.listJobsForWorkflowRun({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    run_id: currentRunId,
-                  })
-                  const validationJob = jobsData.jobs.find((j) => j.name === 'Validation')
-                  if (!validationJob) {
-                    console.log(`No 'Validation' job found on ${currentRunUrl}; cannot verify reuse`)
-                    return ''
-                  }
-
-                  const { data: annotations } = await github.rest.checks.listAnnotations({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    check_run_id: validationJob.id,
-                  })
-                  for (const annotation of annotations) {
-                    const match = annotation.message && annotation.message.match(SKIP_NOTICE_RE)
-                    if (match) {
-                      referencedUrl = match[1]
-                      break
-                    }
-                  }
-                } catch (e) {
-                  console.log(`Failed to inspect ${currentRunUrl}: ${e.message}; cannot verify reuse`)
-                  return ''
-                }
-
-                if (!referencedUrl) {
-                  console.log(`${currentRunUrl} is not a skip-run; using it as the resolved run`)
-                  return currentRunUrl
-                }
-
-                console.log(`${currentRunUrl} is a skip-run referencing ${referencedUrl}; following the chain`)
-
-                const idMatch = referencedUrl.match(RUN_URL_RE)
-                if (!idMatch) {
-                  console.log(`Could not parse a run ID from ${referencedUrl}; stopping chain resolution`)
-                  return ''
-                }
-
-                const referencedId = Number(idMatch[1])
-                let referencedRun
-                try {
-                  const response = await github.rest.actions.getWorkflowRun({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    run_id: referencedId,
-                  })
-                  referencedRun = response.data
-                } catch (e) {
-                  console.log(`Could not fetch referenced run ${referencedUrl}: ${e.message}; stopping chain resolution`)
-                  return ''
-                }
-
-                if (referencedRun.status !== 'completed' || referencedRun.conclusion !== 'success') {
-                  console.log(`Referenced run ${referencedUrl} is no longer usable (status=${referencedRun.status}, conclusion=${referencedRun.conclusion}); stopping chain resolution`)
-                  return ''
-                }
-                if (referencedRun.event !== 'push') {
-                  console.log(`Referenced run ${referencedUrl} is not a push build; cannot reuse it`)
-                  return ''
-                }
-
-                currentRunId = referencedRun.id
-                currentRunUrl = referencedRun.html_url
-              }
-              console.log(`Reached MAX_CHAIN_LENGTH (${MAX_CHAIN_LENGTH}); stopping at ${currentRunUrl}`)
-              return ''
-            }
-
-            // See whether there is a successful run for that commit or tree
-            const { data: runs } = await github.rest.actions.listWorkflowRuns({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              per_page: 500,
-              workflow_id,
-              event: 'push',
-            });
-            // first look at commit-same runs, then at finished ones, then at in-progress ones
-            const rank = (a) => (a.status === 'in_progress' ? 0 : (head_sha === a.head_sha ? 2 : 1))
-            const demoteInProgressToEnd = (a, b) => (rank(b) - rank(a))
-            for (const run of runs.workflow_runs.sort(demoteInProgressToEnd)) {
-              if (head_sha !== run.head_sha && tree_id !== run.head_commit?.tree_id) continue
-              if (context.runId === run.id) continue // do not wait for the current run to finish ;-)
-
-              if (run.status === 'in_progress') {
-                // poll until the run is done
-                const pollIntervalInSeconds = 30
-                let seconds = 0
-                for (;;) {
-                  console.log(`Found existing, in-progress run at ${run.html_url}; Waiting for it to finish (waited ${seconds} seconds so far)...`)
-                  await new Promise((resolve) => { setTimeout(resolve, pollIntervalInSeconds * 1000) })
-                  seconds += pollIntervalInSeconds
-
-                  const { data: polledRun } = await github.rest.actions.getWorkflowRun({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    run_id: run.id
-                  })
-                  if (polledRun.status !== 'in_progress') break
-                }
-              }
-
-              if (run.status === 'completed' && run.conclusion === 'success') {
-                console.log(`Found previous successful run at ${run.html_url} (head_sha=${run.head_sha}, tree_id=${run.head_commit?.tree_id})`)
-                const resolvedUrl = await resolveSkipChain(run.id, run.html_url)
-                if (!resolvedUrl) continue
-                core.notice(`Skipping: There already is a successful run: ${resolvedUrl}`)
-                return resolvedUrl
-              }
-            }
-            return ''
-          } catch (e) {
-            core.error(e)
-            core.warning(e)
-          }
-
-    - name: Checkout source
-      if: steps.check.outputs.result == ''
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-    - name: Validate Microsoft Git version
-      if: steps.check.outputs.result == ''
-      shell: pwsh
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        & "$env:GITHUB_WORKSPACE\.github\workflows\scripts\validate_release.ps1" `
-          -Repository microsoft/git `
-          -Tag $env:GIT_VERSION && `
-        Write-Host ::notice title=Validation::Using microsoft/git version $env:GIT_VERSION
-
-    - name: Download microsoft/git installers
-      if: steps.check.outputs.result == ''
-      shell: cmd
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        gh release download %GIT_VERSION% --repo microsoft/git --pattern "Git*.exe" --dir MicrosoftGit
-
-    - name: Create Git install script
-      if: steps.check.outputs.result == ''
-      shell: cmd
-      run: |
-        >MicrosoftGit\install.bat (
-          echo @ECHO OFF
-          echo SETLOCAL
-          echo.
-          echo IF "%%PROCESSOR_ARCHITECTURE%%"=="AMD64" ^(
-          echo     SET GIT_ARCH=64-bit
-          echo ^) ELSE IF "%%PROCESSOR_ARCHITECTURE%%"=="ARM64" ^(
-          echo     SET GIT_ARCH=arm64
-          echo ^) ELSE ^(
-          echo     ECHO Unknown architecture: %%PROCESSOR_ARCHITECTURE%%
-          echo     exit 1
-          echo ^)
-          echo.
-          echo FOR /F "tokens=* USEBACKQ" %%%%F IN ^( `where /R %%~dp0 Git*-%%GIT_ARCH%%.exe` ^) DO SET GIT_INSTALLER=%%%%F
-          echo.
-          echo SET LOGDIR=%%~dp0\logs
-          echo IF EXIST %%LOGDIR%% ^( rmdir /S /Q %%LOGDIR%% ^)
-          echo mkdir %%LOGDIR%%
-          echo.
-          echo ECHO Installing Git ^(%%GIT_ARCH%%^)...
-          echo %%GIT_INSTALLER%% /LOG="%%LOGDIR%%\git.log" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLOWDOWNGRADE=1
-        )
-
-    - name: Upload microsoft/git installers
-      if: steps.check.outputs.result == ''
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: MicrosoftGit
-        path: MicrosoftGit
-
-  build:
-    runs-on: ${{ matrix.architecture == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
-    name: Build and Unit Test
-    needs: validate
+    timeout-minutes: 45
     env:
-      MsCodeCoverageSessionId: gvfs-ci-${{ github.run_id }}
-
-    strategy:
-      matrix:
-        configuration: [ Release ]
-        architecture: [ x64, arm64 ]
-      fail-fast: false
-
+      DOTNET_ROLL_FORWARD: LatestMajor
+      MsCodeCoverageSessionId: fatal-mount-${{ github.run_id }}
     steps:
-    - name: Skip this job if there is a previous successful run
-      if: needs.validate.outputs.skip != ''
-      id: skip
-      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-      with:
-        script: |
-          core.info(`Skipping: There already is a successful run: ${{ needs.validate.outputs.skip }}`)
-          return true
-
-    - name: Checkout source
-      if: steps.skip.outputs.result != 'true'
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        path: src
-        persist-credentials: false
-
-    - name: Install .NET SDK
-      if: steps.skip.outputs.result != 'true'
-      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-      with:
-        global-json-file: src/global.json
-
-    - name: Add MSBuild to PATH
-      if: steps.skip.outputs.result != 'true'
-      uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
-
-    - name: Build VFS for Git
-      if: steps.skip.outputs.result != 'true'
-      shell: cmd
-      env:
-        # The instrumentation tool targets net8.0 but supports newer runtimes.
-        DOTNET_ROLL_FORWARD: LatestMajor
-        TreatCompilerWarningsAsErrors: ${{ github.event_name == 'pull_request' }}
-      run: src\scripts\Build.bat ${{ matrix.configuration }} 0.2.173.2 minimal ${{ matrix.architecture }}
-
-    - name: Validate and export tracepoint catalog
-      if: steps.skip.outputs.result != 'true'
-      shell: pwsh
-      run: src\scripts\Export-Tracepoints.ps1 -Configuration ${{ matrix.configuration }} -Arch ${{ matrix.architecture }}
-
-    - name: Upload tracepoint catalog
-      if: steps.skip.outputs.result != 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: Tracepoints_${{ matrix.configuration }}_${{ matrix.architecture }}
-        path: out/tracepoints-${{ matrix.configuration }}-${{ matrix.architecture }}.json
-        if-no-files-found: error
-
-    - name: Test tracepoint compiler checks
-      if: steps.skip.outputs.result != 'true'
-      shell: pwsh
-      run: |
-        dotnet build src\GVFS\GVFS.Tracepoints.Tests\GVFS.Tracepoints.Tests.csproj -c ${{ matrix.configuration }}
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        dotnet out\GVFS.Tracepoints.Tests\bin\${{ matrix.configuration }}\net10.0\GVFS.Tracepoints.Tests.dll --noresult
-        exit $LASTEXITCODE
-
-    - name: Test PowerShell scripts
-      if: steps.skip.outputs.result != 'true'
-      shell: pwsh
-      run: |
-        Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -ErrorAction Stop
-        Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
-        Invoke-Pester -Path src\scripts\*.Tests.ps1 -CI
-
-    - name: Test tracepoint allocation in Windows PowerShell
-      if: steps.skip.outputs.result != 'true' && matrix.architecture == 'x64'
-      shell: powershell
-      run: |
-        Install-Module Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force -ErrorAction Stop
-        Import-Module Pester -RequiredVersion 5.7.1 -ErrorAction Stop
-        Invoke-Pester -Path src\scripts\New-Tracepoint.Tests.ps1 -CI
-
-    - name: Locate coverage collector
-      if: steps.skip.outputs.result != 'true' && env.AotMsCodeCoverageInstrumentation == 'true'
-      uses: ./src/.github/actions/setup-coverage
-
-    - name: Record compiled coverage manifest
-      if: steps.skip.outputs.result != 'true' && env.AotMsCodeCoverageInstrumentation == 'true'
-      shell: pwsh
-      env:
-        COVERAGE_ARCH: ${{ matrix.architecture }}
-      run: src\scripts\New-CoverageManifest.ps1 -Path coverage-build.json -Repository $env:GITHUB_REPOSITORY -SessionId $env:MsCodeCoverageSessionId -Architecture $env:COVERAGE_ARCH
-
-    - name: Start unit coverage
-      id: unit_coverage
-      if: steps.skip.outputs.result != 'true' && env.AotMsCodeCoverageInstrumentation == 'true'
-      shell: pwsh
-      run: src\scripts\Invoke-Coverage.ps1 -Action Start -Directory unit-coverage -BuildManifest coverage-build.json -Suite Unit
-
-    - name: Run unit tests
-      id: unit_tests
-      if: steps.skip.outputs.result != 'true'
-      shell: pwsh
-      run: |
-        if ($env:AotMsCodeCoverageInstrumentation -eq 'true') {
-          Microsoft.CodeCoverage.Console.exe connect $env:MsCodeCoverageSessionId cmd.exe /d /c src\scripts\RunUnitTests.bat ${{ matrix.configuration }} ${{ matrix.architecture }}
-        } else {
-          cmd.exe /d /c src\scripts\RunUnitTests.bat ${{ matrix.configuration }} ${{ matrix.architecture }}
-        }
-        exit $LASTEXITCODE
-
-    - name: Stop unit coverage
-      if: always() && steps.unit_coverage.outcome == 'success'
-      continue-on-error: ${{ steps.unit_tests.outcome != 'success' }}
-      shell: pwsh
-      timeout-minutes: 3
-      run: src\scripts\Invoke-Coverage.ps1 -Action Stop -Directory unit-coverage -TestOutcome '${{ steps.unit_tests.outcome }}'
-
-    - name: Upload unit coverage
-      if: always() && steps.skip.outputs.result != 'true' && hashFiles('unit-coverage/**') != ''
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: Coverage_Unit_${{ matrix.architecture }}
-        path: unit-coverage
-        if-no-files-found: error
-
-    - name: Create build artifacts
-      if: steps.skip.outputs.result != 'true'
-      shell: cmd
-      run: src\scripts\CreateBuildArtifacts.bat ${{ matrix.configuration }} artifacts ${{ matrix.architecture }}
-
-    - name: Include coverage manifest with installer
-      if: steps.skip.outputs.result != 'true' && env.AotMsCodeCoverageInstrumentation == 'true'
-      shell: pwsh
-      run: Copy-Item coverage-build.json artifacts\GVFS.Installers\coverage-build.json
-
-    - name: Upload functional tests drop
-      if: steps.skip.outputs.result != 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: FunctionalTests_${{ matrix.configuration }}_${{ matrix.architecture }}
-        path: artifacts\GVFS.FunctionalTests
-
-    - name: Upload FastFetch drop
-      if: steps.skip.outputs.result != 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: FastFetch_${{ matrix.configuration }}_${{ matrix.architecture }}
-        path: artifacts\FastFetch
-
-    - name: Upload GVFS installer
-      if: steps.skip.outputs.result != 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: GVFS_${{ matrix.configuration }}_${{ matrix.architecture }}
-        path: artifacts\GVFS.Installers
-
-  functional_tests:
-    name: Functional Tests
-    needs: [validate, build]
-    uses: ./.github/workflows/functional-tests.yaml
-    with:
-      skip: ${{ needs.validate.outputs.skip }}
-
-  upgrade_tests:
-    name: Upgrade Tests
-    needs: [validate, build]
-    uses: ./.github/workflows/upgrade-tests.yaml
-    with:
-      skip: ${{ needs.validate.outputs.skip }}
-
-  coverage_summary:
-    name: Managed Code Coverage
-    runs-on: windows-2025
-    needs: [validate, build, functional_tests, upgrade_tests]
-    if: always() && needs.validate.outputs.skip == '' && needs.validate.outputs.coverage == 'true'
-    steps:
-    - name: Checkout tested source
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        path: src
-        fetch-depth: 0
-        persist-credentials: false
-
-    - name: Install report runtime
-      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
-      with:
-        global-json-file: src/global.json
-
-    - name: Download all coverage workers
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        pattern: Coverage_*
-        path: coverage-inputs
-
-    - name: Verify workers and changed-line evidence
-      shell: pwsh
-      env:
-        BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
-        IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
-      run: |
-        $sourceCommit = git -C src rev-parse HEAD
-        if ($LASTEXITCODE -ne 0) { throw 'Cannot identify tested source.' }
-        $base = $env:BASE_COMMIT
-        if ($env:IS_PULL_REQUEST -eq 'true') {
-          # The event base can lag the target used by the tested merge.
-          $base = git -C src rev-parse "$sourceCommit^1"
-          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the tested merge base.' }
-        }
-        if ($base -match '^0+$') { $base = '' }
-        src\scripts\Merge-Coverage.ps1 -InputDirectory coverage-inputs -OutputDirectory coverage-report -SourceDirectory src -SourceCommit $sourceCommit -Repository $env:GITHUB_REPOSITORY -BaseCommit $base
-        # Keep per-line detail in the artifact to bound the job summary.
-        ((Get-Content coverage-report\ChangedLines.md -Raw) -split '<!-- per-line-evidence -->', 2)[0] >> $env:GITHUB_STEP_SUMMARY
-        Get-Content coverage-report\Summary.md >> $env:GITHUB_STEP_SUMMARY
-
-    - name: Render full managed reports
-      shell: pwsh
-      run: |
-        dotnet tool install dotnet-reportgenerator-globaltool --version 5.5.11 --framework net10.0 --tool-path coverage-tools --configfile src\nuget.config
-        if ($LASTEXITCODE -ne 0) { throw 'Coverage renderer installation failed.' }
-        foreach ($group in Get-ChildItem coverage-report\normalized -Directory) {
-          .\coverage-tools\reportgenerator.exe "-reports:$($group.FullName)\*.cobertura.xml" "-targetdir:coverage-report\$($group.Name)" "-reporttypes:Html;MarkdownSummaryGithub;Cobertura;JsonSummary" "-title:Managed source coverage - $($group.Name)"
-          if ($LASTEXITCODE -ne 0) { throw "Coverage rendering failed for $($group.Name)." }
-        }
-
-    - name: Upload complete coverage reports
-      id: coverage_reports
-      if: always()
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: ManagedCoverage
-        path: coverage-report
-        if-no-files-found: error
-
-    - name: Link source-level coverage reports
-      if: steps.coverage_reports.outcome == 'success'
-      shell: pwsh
-      env:
-        COVERAGE_ARTIFACT_URL: ${{ steps.coverage_reports.outputs.artifact-url }}
-      run: |
-        $report = Get-Content coverage-report\summary.json -Raw | ConvertFrom-Json
-        $attemptUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT"
-        '## Coverage report download' >> $env:GITHUB_STEP_SUMMARY
-        "Tested revision: [``$($report.SourceCommit)``]($env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/commit/$($report.SourceCommit)). Run attempt: [$env:GITHUB_RUN_ATTEMPT]($attemptUrl)." >> $env:GITHUB_STEP_SUMMARY
-        "[Download coverage reports for attempt $env:GITHUB_RUN_ATTEMPT]($env:COVERAGE_ARTIFACT_URL): ChangedLines.md contains per-line evidence and source links." >> $env:GITHUB_STEP_SUMMARY
-        'Separate report folders: unit-x64, unit-arm64, component-x64, component-arm64, functional-x64, functional-arm64, and upgrade-x64.' >> $env:GITHUB_STEP_SUMMARY
-
-  tracepoints:
-    runs-on: windows-2025
-    name: Cross-Architecture Tracepoint IDs
-    needs: [validate, build]
-    steps:
-    - name: Checkout tested source
-      if: needs.validate.outputs.skip == ''
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        path: src
-        persist-credentials: false
-
-    - name: Install .NET SDK
-      if: needs.validate.outputs.skip == ''
-      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-      with:
-        global-json-file: src/global.json
-
-    - name: Download tracepoint manifests
-      if: needs.validate.outputs.skip == ''
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        pattern: Tracepoints_*
-        path: tracepoint-inputs
-        merge-multiple: true
-
-    - name: Check IDs across architectures
-      if: needs.validate.outputs.skip == ''
-      shell: pwsh
-      run: |
-        dotnet build src\GVFS\GVFS.TracepointCatalog\GVFS.TracepointCatalog.csproj -c Release
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $manifests = @('tracepoint-inputs\tracepoints-Release-x64.json', 'tracepoint-inputs\tracepoints-Release-arm64.json')
-        dotnet out\GVFS.TracepointCatalog\bin\Release\net10.0\GVFS.TracepointCatalog.dll --merge tracepoints.json @manifests
-        exit $LASTEXITCODE
-
-  result:
-    runs-on: ubuntu-latest
-    name: Build, Unit and Functional Tests Successful
-    needs: [validate, build, functional_tests, upgrade_tests, tracepoints]
-    # Run even when a needed job failed, was cancelled or timed out: a skipped
-    # job counts as a *passing* required check, so this job must not be skipped.
-    # Jobs in this workflow never skip themselves on purpose (they skip their
-    # steps instead), so anything other than `success` is a failure here.
-    if: always()
-
-    steps:
-      - name: Fail unless every job succeeded
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
-        env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_ref }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: src/global.json
+      - name: Build exact source
+        shell: pwsh
         run: |
-          echo "::error::Not all jobs succeeded: $RESULTS"
-          exit 1
-
-      - name: Success! # for easier identification of successful runs in the Checks Required for Pull Requests
-        run: echo "Workflow run is successful!"
+          dotnet publish src\GVFS\GVFS.CommandLine.Tests\GVFS.CommandLine.Tests.csproj -c Release -r win-x64 /p:PublishAot=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: ./src/.github/actions/setup-coverage
+      - name: Start original unit coverage collector
+        id: coverage
+        shell: pwsh
+        run: |
+          src\scripts\New-CoverageManifest.ps1 -Path coverage-build.json -Repository $env:GITHUB_REPOSITORY -SessionId $env:MsCodeCoverageSessionId -Architecture x64
+          src\scripts\Invoke-Coverage.ps1 -Action Start -Directory evidence\coverage -BuildManifest coverage-build.json -Suite Unit
+      - name: Measure exact failing case
+        id: tests
+        shell: pwsh
+        env:
+          ITERATION_COUNT: ${{ inputs.count }}
+        run: |
+          harness\scripts\Repeat-FatalMountTest.ps1 -Count ([int]$env:ITERATION_COUNT) -CoverageSessionId $env:MsCodeCoverageSessionId
+      - name: Stop coverage collector
+        if: always() && steps.coverage.outcome == 'success'
+        shell: pwsh
+        run: src\scripts\Invoke-Coverage.ps1 -Action Stop -Directory evidence\coverage -TestOutcome '${{ steps.tests.outcome }}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: fatal-mount-${{ github.run_id }}
+          path: evidence
+          if-no-files-found: error
