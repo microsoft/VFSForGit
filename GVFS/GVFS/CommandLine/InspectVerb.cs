@@ -49,6 +49,7 @@ namespace GVFS.CommandLine
             Command inspect = new Command("inspect", "Inspect GVFS state without recovery operations");
             Command path = new Command("path", "Inspect a file or directory across filesystem, index, projection, and GVFS databases");
             Argument<string> target = new Argument<string>("path") { Description = "An absolute path or a path relative to the current directory" };
+            // Bare --json must stay on schema version 1, even after newer schemas exist, so existing scripts remain compatible.
             Option<bool> json = new Option<bool>("--json") { Description = "Write the structured report to standard output" };
             Option<string> output = new Option<string>("--output") { Description = "Save evidence in a new directory outside the working tree" };
             path.Add(target);
