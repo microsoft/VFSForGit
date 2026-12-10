@@ -43,7 +43,7 @@ namespace GVFS.Service.Updates
 
         public bool IsHelperAlive(int processId, DateTimeOffset birth)
         {
-            return UpdateProcess.IsSameProcessAlive(processId, birth);
+            return ProcessHandleHelper.IsSameProcessAlive(processId, birth);
         }
 
         public int Install(UpdateAttempt attempt)
@@ -54,32 +54,46 @@ namespace GVFS.Service.Updates
             {
                 // Reopening retains the protected file and exclusive package lease
                 // until the installer exits. Retention is not authorization.
-                package.Retain();
-                using (InstallerLock installation = InstallerLock.Acquire())
+                return RunInstaller(
+                    InstallerLock.Acquire,
+                    () =>
+                    {
+                        this.VerifyCurrent(ProcessHelper.GetCurrentProcessLocation());
+                        EnsureVersionAbsent(this.installRoot, attempt.ExpectedVersion);
+                    },
+                    () => RunInstallerProcess(CreateInstallerStartInfo(package.Path, package.WorkingDirectory, attempt.InstallerLogPath), Process.Start));
+            }
+        }
+
+        internal static int RunInstaller(Func<IDisposable> acquire, Action preflight, Func<int> execute)
+        {
+            using (IDisposable installation = acquire())
+            {
+                preflight();
+            }
+
+            // Setup takes the same mutex. Never hold it while waiting for Setup.
+            return execute();
+        }
+
+        internal static int RunInstallerProcess(ProcessStartInfo start, Func<ProcessStartInfo, Process> startProcess)
+        {
+            using (Process installer = startProcess(start))
+            {
+                if (installer == null)
                 {
-                    this.VerifyCurrent(ProcessHelper.GetCurrentProcessLocation());
-                    EnsureVersionAbsent(this.installRoot, attempt.ExpectedVersion);
+                    throw new InvalidOperationException("The update installer did not start.");
                 }
 
-                // Setup takes the same mutex. Never hold it while waiting for Setup.
-                ProcessStartInfo start = CreateInstallerStartInfo(package.Path, package.WorkingDirectory, attempt.InstallerLogPath);
-                using (Process installer = Process.Start(start))
+                try
                 {
-                    if (installer == null)
-                    {
-                        throw new InvalidOperationException("The update installer did not start.");
-                    }
-
-                    try
-                    {
-                        installer.WaitForExit();
-                        return installer.ExitCode;
-                    }
-                    catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
-                    {
-                        throw new UpdateExecutionUncertainException(
-                            "The installer started, but its exit code could not be read. An administrator must inspect the update log.", error);
-                    }
+                    installer.WaitForExit();
+                    return installer.ExitCode;
+                }
+                catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
+                {
+                    throw new UpdateExecutionUncertainException(
+                        "The installer started, but its exit code could not be read. An administrator must inspect the update log.", error);
                 }
             }
         }
@@ -93,21 +107,39 @@ namespace GVFS.Service.Updates
 
             string expected = InstallLayout.GetVersionDirectory(this.installRoot, attempt.ExpectedVersion);
             string running = this.GetCurrentProcessPayload();
+            VerifyInstalledPayload(
+                expected, running, attempt.ExpectedVersion, typeof(Program).Assembly.GetName().Version,
+                InstallerLock.Acquire,
+                () =>
+                {
+                    this.VerifyCurrent(expected);
+                    ServiceImage.VerifyRunning(Path.Combine(expected, "GVFS.Service.exe"), Environment.ProcessId);
+                },
+                () => VerifyPayload(expected, attempt.ExpectedVersion, VerifySignature));
+        }
+
+        internal static void VerifyInstalledPayload(
+            string expected, string running, string version, Version runningCode,
+            Func<IDisposable> acquire, Action verifyIdentity, Action verifyPayload)
+        {
             if (!string.Equals(running, expected, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("The running service is not the expected version.");
             }
 
-            VerifyRunningVersion(attempt.ExpectedVersion, typeof(Program).Assembly.GetName().Version);
+            VerifyRunningVersion(version, runningCode);
 
-            // Serialize the snapshot with a subsequent administrator install.
-            using (InstallerLock installation = InstallerLock.Acquire())
+            using (IDisposable installation = acquire())
             {
-                this.VerifyCurrent(expected);
-                ServiceImage.VerifyRunning(Path.Combine(expected, "GVFS.Service.exe"), Environment.ProcessId);
-                VerifyPayload(expected, attempt.ExpectedVersion, VerifySignature);
-                this.VerifyCurrent(expected);
-                ServiceImage.VerifyRunning(Path.Combine(expected, "GVFS.Service.exe"), Environment.ProcessId);
+                verifyIdentity();
+            }
+
+            // Online trust must not hold the installer's mutex. Recheck the
+            // serialized identity snapshot after all signatures pass.
+            verifyPayload();
+            using (IDisposable installation = acquire())
+            {
+                verifyIdentity();
             }
         }
 
@@ -228,8 +260,16 @@ namespace GVFS.Service.Updates
 
         private void VerifyCurrent(string expected)
         {
-            ProtectedDirectory.GetCanonicalPath(expected, null);
-            if (!DirectoryJunction.TryGetTarget(InstallLayout.GetCurrentJunctionPath(this.installRoot), out string current, out string error) ||
+            VerifyCurrentTarget(this.installRoot, expected);
+        }
+
+        internal static void VerifyCurrentTarget(string installRoot, string expected, SecurityIdentifier additionalTrustedOwner = null)
+        {
+            ProtectedDirectory.GetCanonicalPath(expected, additionalTrustedOwner);
+            if (!DirectoryJunction.TryGetTarget(
+                InstallLayout.GetCurrentJunctionPath(installRoot),
+                handle => ProtectedDirectory.VerifyPublicDirectory(handle, additionalTrustedOwner),
+                out string current, out string error) ||
                 !string.Equals(current, expected, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("Current does not point at the intended protected version: " + error);

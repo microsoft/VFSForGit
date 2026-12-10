@@ -148,6 +148,12 @@ namespace GVFS.Platform.Windows
         /// </summary>
         public static bool TryGetTarget(string junctionPath, out string target, out string errorMessage)
         {
+            return TryGetTarget(junctionPath, null, out target, out errorMessage);
+        }
+
+        internal static bool TryGetTarget(
+            string junctionPath, Action<SafeFileHandle> verifyHandle, out string target, out string errorMessage)
+        {
             target = null;
             errorMessage = null;
 
@@ -159,6 +165,7 @@ namespace GVFS.Platform.Windows
                     return false;
                 }
 
+                verifyHandle?.Invoke(handle);
                 IntPtr buffer = Marshal.AllocHGlobal(MaximumReparseDataBufferSize);
                 try
                 {

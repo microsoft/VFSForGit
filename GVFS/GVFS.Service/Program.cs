@@ -1,12 +1,14 @@
 ﻿using GVFS.Common;
 using GVFS.Common.Tracing;
 using GVFS.PlatformLoader;
+using GVFS.Platform.Windows;
 using GVFS.Service.Handlers;
 using GVFS.Service.Updates;
 using Microsoft.Win32;
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.IO;
 using System.Security.Principal;
 using System.ServiceProcess;
 using System.Threading;
@@ -68,7 +70,7 @@ namespace GVFS.Service
             {
                 try
                 {
-                    if (args.Length != 2 || args[0] != RunUpdateFlag)
+                    if (args.Length != 2 || !args[0].Equals(RunUpdateFlag, StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException("--run-update requires exactly one protected attempt ID.");
                     }
@@ -82,7 +84,15 @@ namespace GVFS.Service
                         }
                     }
 
-                    return new UpdateCoordinator(tracer).RunHelper(id);
+                    using (ProtectedDirectory logs = ProtectedDirectory.OpenExisting(SecurePackageStaging.MachineRootPath))
+                    using (FileStream logLease = logs.OpenFile(
+                        "attempt-" + id.ToString("N") + ".helper.log",
+                        FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        tracer.AddLogFileEventListener(
+                            logs.GetChildPath("attempt-" + id.ToString("N") + ".helper.log"), EventLevel.Verbose, Keywords.Any);
+                        return new UpdateCoordinator(tracer).RunHelper(id);
+                    }
                 }
                 catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
                 {
@@ -90,7 +100,10 @@ namespace GVFS.Service
                     using (EventLog log = new EventLog("Application"))
                     {
                         log.Source = "Application";
-                        log.WriteEntry("GVFS update helper failed: " + error, EventLogEntryType.Error);
+                        log.WriteEntry(
+                            $"GVFS update helper failed ({error.GetType().Name}, 0x{error.HResult:X8}). " +
+                            "An administrator can inspect the protected update helper log.",
+                            EventLogEntryType.Error);
                     }
 
                     return 1;
