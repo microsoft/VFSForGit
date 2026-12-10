@@ -97,8 +97,12 @@ namespace GVFS.UnitTests.Service
         }
 
         [Test]
-        public void HeldReadHandleAllowsTestChildToRunAndExit()
+        public void HeldPackageLeaseAndReadHandleAllowTestChildToRunAndExit()
         {
+            using (ProtectedDirectory package = ProtectedDirectory.OpenOrCreate(
+                Path.Combine(this.root, "package-lease"), this.owner))
+            using (FileStream lease = package.OpenFile(
+                StagedPackage.LeaseFileName, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Delete))
             using (FileStream image = new FileStream(
                 Environment.ProcessPath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
@@ -110,7 +114,15 @@ namespace GVFS.UnitTests.Service
                 };
                 start.ArgumentList.Add("--update-exit-probe");
                 start.ArgumentList.Add("17");
-                Assert.That(WindowsUpdateOperations.RunInstallerProcess(start, Process.Start), Is.EqualTo(17));
+                Assert.That(WindowsUpdateOperations.RunInstallerProcess(start, info =>
+                {
+                    Assert.Throws<ProtectedStateBusyException>(() => package.OpenFile(
+                        StagedPackage.LeaseFileName, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete));
+                    Assert.That(lease.CanWrite, Is.True);
+                    Assert.That(image.CanRead, Is.True);
+                    return Process.Start(info);
+                }), Is.EqualTo(17));
+                Assert.That(lease.CanWrite, Is.True);
                 Assert.That(image.CanRead, Is.True);
             }
         }
