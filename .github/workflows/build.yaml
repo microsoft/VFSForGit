@@ -25,7 +25,6 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
-      DOTNET_ROLL_FORWARD: LatestMajor
       MsCodeCoverageSessionId: fatal-mount-${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -42,6 +41,8 @@ jobs:
           global-json-file: src/global.json
       - name: Build exact source
         shell: pwsh
+        env:
+          DOTNET_ROLL_FORWARD: LatestMajor
         run: |
           dotnet publish src\GVFS\GVFS.CommandLine.Tests\GVFS.CommandLine.Tests.csproj -c Release -r win-x64 /p:PublishAot=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
