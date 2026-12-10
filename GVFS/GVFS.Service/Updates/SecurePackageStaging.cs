@@ -196,6 +196,12 @@ namespace GVFS.Service.Updates
             return InstallLayout.GetInstallRoot(ProcessHelper.GetCurrentProcessLocation());
         }
 
+        internal string GetInstallerPath(Guid id)
+        {
+            ValidateId(id);
+            return Path.Combine(this.rootPath, GetDirectoryName(id), StagedPackage.InstallerFileName);
+        }
+
         internal static void ValidateRootForInstall(string root, string installRoot, SecurityIdentifier additionalTrustedOwner)
         {
             string canonicalRoot = ProtectedDirectory.GetCanonicalPath(root, additionalTrustedOwner);
