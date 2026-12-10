@@ -59,7 +59,7 @@ namespace GVFS.UnitTests.Service
             this.floors = new SecurityFloorStore(this.root, owner, this.installRoot);
             this.records = new UpdateRecordStore(this.root, owner, this.installRoot);
             this.verify = _ => new PackageIdentity(
-                PackageAuthorizationPolicy.ExpectedProductName, Candidate, PackageAuthorizationPolicy.GetProcessArchitecture());
+                PackageAuthorizationPolicy.ExpectedProductName, Candidate);
             this.verifier = new InstallerVerifier(
                 this.staging, this.floors,
                 new PackageAuthorizationPolicy(), package => this.verify(package));
@@ -1070,7 +1070,7 @@ namespace GVFS.UnitTests.Service
         private PackageIdentity Identity()
         {
             return new PackageIdentity(
-                PackageAuthorizationPolicy.ExpectedProductName, Candidate, PackageAuthorizationPolicy.GetProcessArchitecture());
+                PackageAuthorizationPolicy.ExpectedProductName, Candidate);
         }
 
         private async Task<NamedPipeMessages.StageUpdateRequest.Response> SendOverPipe(NamedPipeMessages.Message request)
