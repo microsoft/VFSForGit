@@ -6,6 +6,7 @@ using GVFS.Virtualization.Background;
 using GVFS.Virtualization.BlobSize;
 using GVFS.Virtualization.FileSystem;
 using GVFS.Virtualization.Projection;
+using Microsoft.Extensions.Options;
 
 namespace GVFS.UnitTests.Mock.FileSystem
 {
@@ -20,8 +21,9 @@ namespace GVFS.UnitTests.Mock.FileSystem
             BackgroundFileSystemTaskRunner backgroundFileSystemTaskRunner,
             FileSystemVirtualizer fileSystemVirtualizer,
             IPlaceholderCollection placeholderDatabase,
-            ISparseCollection sparseCollection)
-            : base(context, gitObjects, repoMetadata, blobSizes, gitIndexProjection, backgroundFileSystemTaskRunner, fileSystemVirtualizer, placeholderDatabase, sparseCollection)
+            ISparseCollection sparseCollection,
+            IOptionsMonitor<BlockedProcessConfig> blockedProcessOptions = null)
+            : base(context, gitObjects, repoMetadata, blobSizes, gitIndexProjection, backgroundFileSystemTaskRunner, fileSystemVirtualizer, placeholderDatabase, sparseCollection, blockedProcessOptions: blockedProcessOptions)
         {
         }
 

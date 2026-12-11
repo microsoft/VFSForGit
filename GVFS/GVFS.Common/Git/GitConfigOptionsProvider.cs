@@ -165,6 +165,8 @@ namespace GVFS.Common.Git
 
         public IOptionsMonitor<RetryConfig> GetRetryOptions() => this.GetOptions<RetryConfig>();
 
+        public IOptionsMonitor<BlockedProcessConfig> GetBlockedProcessOptions() => this.GetOptions<BlockedProcessConfig>();
+
         public IOptionsMonitor<GitStatusCacheConfig> GetStatusCacheOptions() => this.GetOptions<GitStatusCacheConfig>();
 
         public IOptionsMonitor<ActiveEnumerationConfig> GetActiveEnumerationOptions() => this.GetOptions<ActiveEnumerationConfig>();
@@ -179,6 +181,7 @@ namespace GVFS.Common.Git
                 RetryConfig.CreateOptionsRegistration(tracer),
                 GitStatusCacheConfig.CreateOptionsRegistration(tracer),
                 ActiveEnumerationConfig.CreateOptionsRegistration(),
+                BlockedProcessConfig.CreateOptionsRegistration(tracer),
                 LogRotationOptions.CreateOptionsRegistration(),
                 LogRetentionOptions.CreateOptionsRegistration(),
             };
@@ -332,11 +335,11 @@ namespace GVFS.Common.Git
 
                 if (!LibGit2Repo.EnvironmentChangesGitConfig())
                 {
-                    if (LibGit2Repo.TryGetConfigStrings(NullTracer.Instance, root,
-                        names, out Dictionary<string, string> values, out error))
+                    if (LibGit2Repo.TryGetConfigEntries(NullTracer.Instance, root,
+                        names, out Dictionary<string, List<string>> values, out error))
                     {
                         lastFallbackError = null;
-                        snapshot = new GitConfigSnapshot(values!);
+                        snapshot = GitConfigSnapshot.FromEntries(values);
                         return true;
                     }
 
@@ -367,13 +370,7 @@ namespace GVFS.Common.Git
                     return false;
                 }
 
-                Dictionary<string, string?> selected = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-                foreach (KeyValuePair<string, List<string>> entry in entries)
-                {
-                    selected.Add(entry.Key, entry.Value[entry.Value.Count - 1]);
-                }
-
-                snapshot = new GitConfigSnapshot(selected);
+                snapshot = GitConfigSnapshot.FromEntries(entries);
                 return true;
             };
         }

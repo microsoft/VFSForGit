@@ -6,11 +6,18 @@ using GVFS.Virtualization.FileSystem;
 using Microsoft.Windows.ProjFS;
 using System;
 using System.Globalization;
+using GVFS.Common;
+using Microsoft.Extensions.Options;
 
 namespace GVFS.UnitTests.Windows.Mock
 {
     public class WindowsFileSystemVirtualizerTester : FileSystemVirtualizerTester
     {
+        public WindowsFileSystemVirtualizerTester(CommonRepoSetup repo, string[] projectedFiles, IOptionsMonitor<BlockedProcessConfig> blockedProcessOptions)
+            : base(repo, projectedFiles, blockedProcessOptions)
+        {
+        }
+
         public WindowsFileSystemVirtualizerTester(CommonRepoSetup repo)
             : base(repo)
         {

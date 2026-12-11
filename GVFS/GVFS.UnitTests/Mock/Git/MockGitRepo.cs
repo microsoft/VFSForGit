@@ -22,6 +22,10 @@ namespace GVFS.UnitTests.Mock.Git
             this.AddTree(this.rootSha, ".");
         }
 
+        public Dictionary<string, string[]> MultiValueConfig { get; } = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        public bool ConfigAvailable { get; set; } = true;
+        public Exception ConfigReadException { get; set; }
+
         /// <summary>
         /// Adds an unparented tree to the "repo"
         /// </summary>
