@@ -8,6 +8,11 @@ namespace GVFS.UnitTests.Mock.FileSystem
     {
         public bool SupportsFileMode { get; set; } = true;
 
+        public LogRetentionDirectory OpenLogRetentionDirectory(string path)
+        {
+            throw new NotSupportedException();
+        }
+
         public void FlushFileBuffers(string path)
         {
             throw new NotSupportedException();

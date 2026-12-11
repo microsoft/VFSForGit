@@ -60,6 +60,7 @@ namespace GVFS.Mount
 
         private CacheServerInfo cacheServer;
         private readonly GitConfigOptionsProvider optionsProvider;
+        private LogRetentionController logRetention;
 
         private GVFSContext context;
         private GVFSGitObjects gitObjects;
@@ -150,6 +151,9 @@ namespace GVFS.Mount
 
         private void MountWithLockAcquired(EventLevel verbosity, Keywords keywords, MountProcessResources.Operation startupOperation)
         {
+            this.logRetention = new LogRetentionController(
+                this.enlistment.GVFSLogsRoot, this.tracer, this.optionsProvider.GetLogRetentionOptions());
+
             // Start auth + config query immediately — these are network-bound and don't
             // depend on repo metadata or cache paths. Every millisecond of network latency
             // we can overlap with local I/O is a win.
@@ -2145,6 +2149,11 @@ namespace GVFS.Mount
 
         private void UnmountAndStopWorkingDirectoryCallbacks(bool willRemountInSameProcess = false, bool disposeTracer = true)
         {
+            if (!willRemountInSameProcess)
+            {
+                Interlocked.Exchange(ref this.logRetention, null)?.Dispose();
+            }
+
             if (this.maintenanceScheduler != null)
             {
                 this.maintenanceScheduler.Dispose();

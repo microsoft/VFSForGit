@@ -8,6 +8,7 @@ namespace GVFS.Common.FileSystem
         bool SupportsFileMode { get; }
         void FlushFileBuffers(string path);
         void MoveAndOverwriteFile(string sourceFileName, string destinationFilename);
+        LogRetentionDirectory OpenLogRetentionDirectory(string path);
         bool TryGetNormalizedPath(string path, out string normalizedPath, out string errorMessage);
         void SetDirectoryLastWriteTime(string path, DateTime lastWriteTime, out bool directoryExists);
         void ChangeMode(string path, ushort mode);

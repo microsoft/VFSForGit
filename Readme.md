@@ -75,6 +75,85 @@ AI coding assistants working in this repo: see [AGENTS.md](AGENTS.md) for projec
 This project was formerly known as GVFS (Git Virtual File System). You may occasionally
 see collateral, including code and protocol names, which refer to the previous name.
 
+## Optional log retention
+
+`gvfs.log-max-bytes` sets a byte budget for recognized GVFS logs in one enlistment.
+It is not a Boolean switch or a duration.
+An unset or non-positive value disables cleanup.
+There is no enabled default quota.
+
+To set a 1-GiB log budget for an enlistment, run this command from its `src` directory:
+
+```powershell
+git config --local gvfs.log-max-bytes 1g
+```
+
+The value accepts [Git integers](https://git-scm.com/docs/git-config#Documentation/git-config.txt-integer) with optional `k`, `m`, or `g` suffixes.
+Each suffix uses powers of 1024. For example, `1g` is 1,073,741,824 bytes.
+Invalid values include Boolean values and values outside the signed 64-bit integer range.
+This quota covers managed log files, not repository files or the entire enlistment.
+It counts logical file lengths, not allocated disk blocks.
+
+Repository commands use effective Git configuration, so a local value overrides a global default.
+A global value supplies a separate budget for each enlistment, not one shared machine budget.
+Service log directories are outside this policy.
+
+Running mounts use the shared Git configuration provider to refresh the quota.
+The provider normally refreshes configuration every 10 seconds.
+An accepted positive change reevaluates the directory budget without a remount.
+Invalid values and read failures preserve the last accepted mount value.
+The mount process is the only cleanup owner.
+It starts cleanup after it acquires the existing enlistment mount lock.
+It stops cleanup before it releases that lock.
+Cleanup creates no separate coordination file.
+
+Cleanup inspects only recognized GVFS text logs in that enlistment's log directory.
+It does not recurse or follow directory junctions or file reparse points.
+If the log directory or an ancestor is a reparse point, cleanup skips the directory and records a local warning.
+It excludes Git reflogs, ETL files, diagnostic archives, and unrelated files.
+The maintenance worker runs cleanup at activation, after accepted quota changes, and hourly.
+Mount startup and configuration notifications do not perform directory scans.
+Logs from other enlistment commands still count toward the quota.
+While the enlistment is unmounted, no cleanup runs.
+Its next mount applies the configured quota.
+
+Cleanup deletes eligible files only when managed bytes exceed the configured budget.
+It applies no age limit or file-count limit.
+It preserves history within the budget, regardless of age or file count.
+Cleanup deletes older-session history before closed segments from the current mount.
+Within each group, it deletes the oldest files first, based on UTC last-write time.
+
+Cleanup preserves active writers and the newest usable segment of each distinct log type.
+An incomplete prepared part cannot replace protection for the newest usable segment.
+Mount-process logs and mount-command logs have separate protection.
+The budget includes managed active and protected files.
+Locked files, inaccessible files, reparse points, and protected files can keep usage above the budget.
+Retention retries eligible failures on a later pass.
+This best-effort budget is not an absolute disk quota.
+Retention alone cannot limit a file that an active writer never closes.
+
+Enabled retention emits one aggregate summary for each completed cleanup pass.
+An interrupted pass can report deleted bytes without a retained-byte estimate.
+These summaries include file counts, byte counts, the largest file, deleted bytes, protected bytes, and budget excess.
+They contain no file contents, paths, or usernames.
+If file metadata is inaccessible, the summary marks the byte totals as incomplete.
+Byte totals larger than a signed 64-bit integer remain exact for cleanup decisions.
+Their reported values stop at the signed 64-bit maximum, with an explicit overflow indicator.
+
+To disable retention for a repository, run:
+
+```powershell
+git config --local gvfs.log-max-bytes 0
+```
+
+Mounts that start with a non-positive quota do not scan or delete logs, schedule cleanup, or emit cleanup summaries.
+After a mount accepts a non-positive value, cleanup cancels between file operations and pauses its worker.
+An in-flight file operation can finish.
+The interrupted pass can emit a final canceled summary.
+Permanent unmount joins the worker before it releases the enlistment mount lock.
+The shared configuration provider continues its normal refresh work.
+Disabled retention does not restore deleted files.
+
 # Licenses
 
 The VFS for Git source code in this repo is available under the MIT license.

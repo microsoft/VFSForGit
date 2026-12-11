@@ -71,6 +71,9 @@ namespace GVFS.Common
             public const string OptimisticCloneCheckout = GVFSPrefix + "optimistic-clone-checkout";
             public const bool OptimisticCloneCheckoutDefault = false;
 
+            public const string LogMaxBytes = GVFSPrefix + "log-max-bytes";
+            public const long LogMaxBytesDefault = 0;
+
             /* Gates the CLI mount-progress display layer (progress phase strings surfaced
              * over the named pipe during `gvfs mount`). Disabled by default so stabilization
              * builds keep the reliability-relevant early-pipe infrastructure without shipping
