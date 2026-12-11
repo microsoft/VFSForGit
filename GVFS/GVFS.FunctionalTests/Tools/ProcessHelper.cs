@@ -1,12 +1,16 @@
 ﻿using System;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace GVFS.FunctionalTests.Tools
 {
     public static class ProcessHelper
     {
+        private const int CleanupTimeoutMs = 5000;
+
         /// <summary>
         /// Default timeout in milliseconds for child processes. -1 means infinite.
         /// Set via GVFS_FT_PROCESS_TIMEOUT_SECONDS environment variable (applies to all
@@ -45,111 +49,132 @@ namespace GVFS.FunctionalTests.Tools
         {
             int effectiveTimeout = timeoutMs > 0 ? timeoutMs : DefaultTimeoutMs;
 
-            using (Process executingProcess = new Process())
+            using Process executingProcess = new Process { StartInfo = processInfo };
+            if (executionLock != null)
             {
-                string output = string.Empty;
-                string errors = string.Empty;
-
-                // From https://msdn.microsoft.com/en-us/library/system.diagnostics.process.standardoutput.aspx
-                // To avoid deadlocks, use asynchronous read operations on at least one of the streams.
-                // Do not perform a synchronous read to the end of both redirected streams.
-                executingProcess.StartInfo = processInfo;
-                executingProcess.ErrorDataReceived += (sender, args) =>
+                lock (executionLock)
                 {
-                    if (args.Data != null)
-                    {
-                        errors = errors + args.Data + errorMsgDelimeter;
-                    }
-                };
-
-                if (executionLock != null)
-                {
-                    lock (executionLock)
-                    {
-                        output = StartProcess(executingProcess, inputStream, effectiveTimeout);
-                    }
+                    return StartProcess(executingProcess, inputStream, errorMsgDelimeter, effectiveTimeout);
                 }
-                else
-                {
-                    output = StartProcess(executingProcess, inputStream, effectiveTimeout);
-                }
-
-                return new ProcessResult(output.ToString(), errors.ToString(), executingProcess.ExitCode);
             }
+
+            return StartProcess(executingProcess, inputStream, errorMsgDelimeter, effectiveTimeout);
         }
 
-        private static string StartProcess(Process executingProcess, Stream inputStream, int timeoutMs)
+        private static ProcessResult StartProcess(Process executingProcess, Stream inputStream, string errorMsgDelimiter, int timeoutMs)
         {
+            if (inputStream != null && !executingProcess.StartInfo.RedirectStandardInput)
+            {
+                throw new InvalidOperationException("Standard input must be redirected to supply an input stream.");
+            }
+
             Stopwatch stopwatch = Stopwatch.StartNew();
-            executingProcess.Start();
-
-            if (inputStream != null)
+            using CancellationTokenSource deadline = new CancellationTokenSource(timeoutMs > 0 ? timeoutMs : Timeout.Infinite);
+            if (!executingProcess.Start())
             {
-                inputStream.CopyTo(executingProcess.StandardInput.BaseStream);
-                executingProcess.StandardInput.Close();
+                throw new InvalidOperationException("The child process did not start.");
             }
 
-            if (executingProcess.StartInfo.RedirectStandardError)
+            using StreamReader standardOutput = executingProcess.StartInfo.RedirectStandardOutput ? executingProcess.StandardOutput : null;
+            using StreamReader standardError = executingProcess.StartInfo.RedirectStandardError ? executingProcess.StandardError : null;
+            StreamWriter standardInput = inputStream != null ? executingProcess.StandardInput : null;
+            using Stream inputPipe = standardInput?.BaseStream;
+
+            Task<string> output = standardOutput?.ReadToEndAsync(deadline.Token) ?? Task.FromResult(string.Empty);
+            Task<string> errors = standardError == null
+                ? Task.FromResult(string.Empty)
+                : ReadErrorsAsync(standardError, errorMsgDelimiter, deadline.Token);
+            Task input = standardInput == null
+                ? Task.CompletedTask
+                : CopyInputAsync(inputStream, standardInput, deadline.Token);
+            Task completion = Task.WhenAll(executingProcess.WaitForExitAsync(deadline.Token), output, errors, input);
+            try
             {
-                executingProcess.BeginErrorReadLine();
+                // A redirected pipe can remain open after the process exits.
+                completion.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
+            {
+                _ = completion.ContinueWith(
+                    failed => { _ = failed.Exception; },
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                StopProcess(executingProcess);
+                throw new TimeoutException(
+                    $"Process timed out after {timeoutMs / 1000}s: {FormatProcessDescription(executingProcess)}",
+                    exception);
             }
 
-            string output = string.Empty;
-            if (executingProcess.StartInfo.RedirectStandardOutput)
+            if (timeoutMs > 0 && stopwatch.ElapsedMilliseconds > 30_000)
             {
-                if (timeoutMs > 0)
-                {
-                    // Read stdout asynchronously so we can enforce a timeout on the
-                    // entire process lifecycle. Without this, ReadToEnd() blocks
-                    // indefinitely if the child process hangs.
-                    Task<string> readTask = executingProcess.StandardOutput.ReadToEndAsync();
-                    if (!readTask.Wait(timeoutMs))
-                    {
-                        KillProcessTree(executingProcess);
-                        string processDesc = FormatProcessDescription(executingProcess);
-                        throw new TimeoutException(
-                            $"Process timed out after {timeoutMs / 1000}s: {processDesc}");
-                    }
-
-                    output = readTask.Result;
-                }
-                else
-                {
-                    output = executingProcess.StandardOutput.ReadToEnd();
-                }
+                Console.WriteLine(
+                    $"[{DateTime.Now:HH:mm:ss.fff}] [SLOW-PROCESS] {FormatProcessDescription(executingProcess)} " +
+                    $"completed in {stopwatch.Elapsed.TotalSeconds:F1}s (timeout: {timeoutMs / 1000}s)");
+                Console.Out.Flush();
             }
 
-            executingProcess.WaitForExit();
-
-            if (timeoutMs > 0)
-            {
-                stopwatch.Stop();
-                long elapsedMs = stopwatch.ElapsedMilliseconds;
-                if (elapsedMs > 30_000)
-                {
-                    // Log slow processes to help diagnose intermittent hangs
-                    string processDesc = FormatProcessDescription(executingProcess);
-                    Console.WriteLine(
-                        $"[{DateTime.Now:HH:mm:ss.fff}] [SLOW-PROCESS] {processDesc} " +
-                        $"completed in {elapsedMs / 1000.0:F1}s (timeout: {timeoutMs / 1000}s)");
-                    Console.Out.Flush();
-                }
-            }
-
-            return output;
+            return new ProcessResult(output.Result, errors.Result, executingProcess.ExitCode);
         }
 
-        private static void KillProcessTree(Process process)
+        private static async Task<string> ReadErrorsAsync(StreamReader reader, string delimiter, CancellationToken cancellationToken)
+        {
+            StringBuilder errors = new StringBuilder();
+            string line;
+            while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
+            {
+                errors.Append(line).Append(delimiter);
+            }
+
+            return errors.ToString();
+        }
+
+        private static async Task CopyInputAsync(Stream source, StreamWriter destination, CancellationToken cancellationToken)
+        {
+            using (destination)
+            {
+                await source.CopyToAsync(destination.BaseStream, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        private static void StopProcess(Process process)
         {
             try
             {
-                process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    try
+                    {
+                        process.Kill(entireProcessTree: true);
+                    }
+                    catch (InvalidOperationException) when (process.HasExited)
+                    {
+                    }
+                    catch (Exception exception)
+                    {
+                        LogCleanupWarning($"Failed to kill process tree: {exception}");
+                        if (!process.HasExited)
+                        {
+                            process.Kill();
+                        }
+                    }
+                }
+
+                if (!process.WaitForExit(CleanupTimeoutMs))
+                {
+                    LogCleanupWarning($"Child process did not exit after termination: {FormatProcessDescription(process)}");
+                }
             }
-            catch (Exception ex)
+            catch (Exception exception)
             {
-                Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [WARN] Failed to kill process tree: {ex.Message}");
-                Console.Out.Flush();
+                LogCleanupWarning($"Failed to stop child process: {exception}");
             }
+        }
+
+        private static void LogCleanupWarning(string message)
+        {
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] [WARN] {message}");
+            Console.Out.Flush();
         }
 
         private static string FormatProcessDescription(Process process)

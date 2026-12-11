@@ -13,7 +13,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
+using Microsoft.Extensions.Options;
 
 namespace GVFS.Virtualization
 {
@@ -38,6 +40,9 @@ namespace GVFS.Virtualization
         private ConcurrentDictionary<string, PlaceHolderCreateCounter> filePlaceHolderCreationCount;
         private ConcurrentDictionary<string, PlaceHolderCreateCounter> folderPlaceHolderCreationCount;
         private ConcurrentDictionary<string, PlaceHolderCreateCounter> fileHydrationCount;
+        private readonly IOptionsMonitor<BlockedProcessConfig> blockedProcessOptions;
+        private readonly ConditionalWeakTable<BlockedProcessConfig, ConcurrentDictionary<string, byte>> reportedBlockedProcessOperations = new ConditionalWeakTable<BlockedProcessConfig, ConcurrentDictionary<string, byte>>();
+        private long blockedProcessCallbackCount;
         private long placeholderCreationBlockedForGitCount;
         private BackgroundFileSystemTaskRunner backgroundFileSystemTaskRunner;
         private FileSystemVirtualizer fileSystemVirtualizer;
@@ -57,8 +62,10 @@ namespace GVFS.Virtualization
             FileSystemVirtualizer fileSystemVirtualizer,
             IPlaceholderCollection placeholderDatabase,
             ISparseCollection sparseCollection,
-            GitStatusCache gitStatusCache = null)
+            GitStatusCache gitStatusCache = null,
+            IOptionsMonitor<BlockedProcessConfig> blockedProcessOptions = null)
         {
+            this.blockedProcessOptions = blockedProcessOptions;
             this.logsHeadFileProperties = null;
 
             this.context = context;
@@ -183,6 +190,43 @@ namespace GVFS.Virtualization
             return true;
         }
 
+        public bool IsProcessBlocked(string triggeringProcessImageFileName, uint triggeringProcessId, string relativePath, string operation)
+        {
+            if (string.IsNullOrEmpty(triggeringProcessImageFileName))
+            {
+                return false;
+            }
+
+            BlockedProcessConfig policy = this.blockedProcessOptions?.CurrentValue ?? BlockedProcessConfig.Default;
+            string processName = Path.GetFileName(triggeringProcessImageFileName);
+            if (!policy.IsBlocked(processName))
+            {
+                return false;
+            }
+
+            Interlocked.Increment(ref this.blockedProcessCallbackCount);
+
+            // Weak keys let obsolete live policies and their diagnostic state be collected.
+            ConcurrentDictionary<string, byte> reported = this.reportedBlockedProcessOperations.GetValue(
+                policy, _ => new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase));
+            if (reported.TryAdd(processName + "|" + operation, 0))
+            {
+                EventMetadata metadata = new EventMetadata();
+                metadata.Add("processName", processName);
+                metadata.Add("triggeringProcessId", triggeringProcessId);
+                metadata.Add("relativePath", relativePath);
+                metadata.Add("operation", operation);
+                metadata.Add("configKey", GVFSConstants.GitConfig.BlockedProcesses);
+                metadata.Add(
+                    TracingConstants.MessageKey.WarningMessage,
+                    "Access to projected data was denied by the blocked process list. Change " +
+                    GVFSConstants.GitConfig.BlockedProcesses + " to change this policy.");
+                this.context.Tracer.RelatedEvent(11321, EventLevel.Warning, "BlockedProcess", metadata);
+            }
+
+            return true;
+        }
+
         public void Stop()
         {
             // Shutdown the GitStatusCache before other
@@ -292,6 +336,13 @@ namespace GVFS.Virtualization
             metadata.Add("ModifiedPathsCount", this.modifiedPaths.Count);
             metadata.Add("FilePlaceholderCount", this.placeholderDatabase.GetFilePlaceholdersCount());
             metadata.Add("FolderPlaceholderCount", this.placeholderDatabase.GetFolderPlaceholdersCount());
+
+            long blockedCount = Interlocked.Exchange(ref this.blockedProcessCallbackCount, 0);
+            if (blockedCount > 0)
+            {
+                metadata.Add("BlockedProcessCallbackCount", blockedCount);
+                logToFile = true;
+            }
 
             this.fileSystemVirtualizer?.AddHeartbeatMetadata(metadata);
 

@@ -478,6 +478,11 @@ namespace GVFS.Platform.Windows
         {
             try
             {
+                if (this.FileSystemCallbacks.IsProcessBlocked(triggeringProcessImageFileName, triggeringProcessId, virtualPath, nameof(this.StartDirectoryEnumerationCallback)))
+                {
+                    return HResult.AccessDenied;
+                }
+
                 this.MaybeEvictStaleEnumerations();
 
                 List<ProjectedFileInfo> projectedItems;
@@ -688,6 +693,11 @@ namespace GVFS.Platform.Windows
         {
             try
             {
+                if (this.FileSystemCallbacks.IsProcessBlocked(triggeringProcessImageFileName, triggeringProcessId, virtualPath, nameof(this.GetPlaceholderInfoCallback)))
+                {
+                    return HResult.AccessDenied;
+                }
+
                 if (this.placeholderLockWaitMs > 0)
                 {
                     return this.DeferPlaceholderCreation(commandId, virtualPath, triggeringProcessId, triggeringProcessImageFileName);
@@ -778,6 +788,11 @@ namespace GVFS.Platform.Windows
         {
             try
             {
+                if (this.FileSystemCallbacks.IsProcessBlocked(triggeringProcessImageFileName, triggeringProcessId, virtualPath, nameof(this.GetFileDataCallback)))
+                {
+                    return HResult.AccessDenied;
+                }
+
                 if (contentId == null)
                 {
                     this.Context.Tracer.RelatedError(10478, $"{nameof(this.GetFileDataCallback)} called with null contentId, path: " + virtualPath);

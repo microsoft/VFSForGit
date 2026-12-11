@@ -11,16 +11,54 @@ namespace GVFS.Common.Git
         internal static readonly GitConfigSnapshot Empty = new GitConfigSnapshot(
             new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase));
 
-        private readonly Dictionary<string, string?> _values;
+        private readonly Dictionary<string, IReadOnlyList<string?>> _values;
 
         internal GitConfigSnapshot(IEnumerable<KeyValuePair<string, string?>> values)
         {
-            this._values = new Dictionary<string, string?>(values, StringComparer.OrdinalIgnoreCase);
+            this._values = new Dictionary<string, IReadOnlyList<string?>>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string?> value in values)
+            {
+                this._values.Add(value.Key, Array.AsReadOnly(new[] { value.Value }));
+            }
+        }
+
+        private GitConfigSnapshot(Dictionary<string, IReadOnlyList<string?>> values)
+        {
+            this._values = values;
+        }
+
+        internal static GitConfigSnapshot FromEntries(Dictionary<string, List<string>> entries)
+        {
+            Dictionary<string, IReadOnlyList<string?>> values =
+                new Dictionary<string, IReadOnlyList<string?>>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, List<string>> entry in entries)
+            {
+                if (entry.Value.Count > 0)
+                {
+                    values.Add(entry.Key, Array.AsReadOnly(entry.Value.ToArray()));
+                }
+            }
+
+            return new GitConfigSnapshot(values);
+        }
+
+        internal IReadOnlyList<string?> GetValues(string name)
+        {
+            return this._values.TryGetValue(name, out IReadOnlyList<string?>? values)
+                ? values
+                : Array.Empty<string?>();
         }
 
         internal bool TryGetValue(string name, out string? value)
         {
-            return this._values.TryGetValue(name, out value);
+            if (this._values.TryGetValue(name, out IReadOnlyList<string?>? values))
+            {
+                value = values[values.Count - 1];
+                return true;
+            }
+
+            value = null;
+            return false;
         }
 
         internal bool ReadString(string name, out string? value, out string? error)

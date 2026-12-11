@@ -435,32 +435,6 @@ namespace GVFS.Common.Git
             return pointer == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(pointer);
         }
 
-        private static bool TryReadSnapshotString(IntPtr snapshotHandle, string name, out string value)
-        {
-            value = null;
-            // Copy the UTF-8 value before releasing its entry.
-            Native.ResultCode resultCode = Native.Config.GetEntry(out IntPtr entryPointer, snapshotHandle, name);
-            if (resultCode == Native.ResultCode.NotFound)
-            {
-                return false;
-            }
-
-            if (resultCode != Native.ResultCode.Success)
-            {
-                throw new LibGit2Exception($"Failed to get config value for '{name}': {Native.GetLastError()}");
-            }
-
-            try
-            {
-                value = Marshal.PtrToStructure<Native.Config.GitConfigEntry>(entryPointer).GetValue();
-                return true;
-            }
-            finally
-            {
-                Native.Config.FreeEntry(entryPointer);
-            }
-        }
-
         /// <summary>
         /// Throws when libgit2 reads a different global or XDG config file than git.exe. git for
         /// Windows uses one home directory: HOME, else HOMEDRIVE and HOMEPATH, else USERPROFILE.
@@ -825,11 +799,11 @@ namespace GVFS.Common.Git
             }
         }
 
-        internal static bool TryGetConfigStrings(
+        internal static bool TryGetConfigEntries(
             ITracer tracer,
             string repoPath,
             string[] names,
-            out Dictionary<string, string> values,
+            out Dictionary<string, List<string>> values,
             out string error)
         {
             values = null;
@@ -856,12 +830,14 @@ namespace GVFS.Common.Git
                             {
                                 return ReadConfigSnapshot(configHandle, "configuration group", true, snapshot =>
                                 {
-                                    Dictionary<string, string> entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                    Dictionary<string, List<string>> entries =
+                                        new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
                                     foreach (string name in names)
                                     {
-                                        if (TryReadSnapshotString(snapshot, name, out string value))
+                                        List<string> configuredValues = GetMultiVarConfigValues(snapshot, name);
+                                        if (configuredValues.Count > 0)
                                         {
-                                            entries.Add(name, value);
+                                            entries.Add(name, configuredValues);
                                         }
                                     }
 
@@ -1033,7 +1009,7 @@ namespace GVFS.Common.Git
             Native.ResultCode result = Native.Config.GetMultivarForeach(
                 configHandle,
                 key,
-                regex:"",
+                regex: null,
                 nativeCallback,
                 IntPtr.Zero);
             if (result != Native.ResultCode.Success && result != Native.ResultCode.NotFound)
@@ -1302,12 +1278,6 @@ namespace GVFS.Common.Git
 
                 [DllImport(Git2NativeLibName, EntryPoint = "git_config_get_string")]
                 public static extern ResultCode GetString(out IntPtr value, IntPtr configHandle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
-
-                [DllImport(Git2NativeLibName, EntryPoint = "git_config_get_entry")]
-                public static extern ResultCode GetEntry(out IntPtr entry, IntPtr configHandle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
-
-                [DllImport(Git2NativeLibName, EntryPoint = "git_config_entry_free")]
-                public static extern void FreeEntry(IntPtr entry);
 
                 [DllImport(Git2NativeLibName, EntryPoint = "git_config_get_multivar_foreach")]
                 public static extern ResultCode GetMultivarForeach(

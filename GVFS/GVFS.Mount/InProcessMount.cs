@@ -1685,7 +1685,8 @@ namespace GVFS.Mount
                         fileSystemVirtualizer: virtualizer,
                         placeholderDatabase: new PlaceholderTable(this.gvfsDatabase),
                         sparseCollection: new SparseTable(this.gvfsDatabase),
-                        gitStatusCache: gitStatusCache);
+                        gitStatusCache: gitStatusCache,
+                        blockedProcessOptions: this.optionsProvider.GetBlockedProcessOptions());
                 }, "Failed to create src folder callback listener");
             this.maintenanceScheduler = this.CreateOrReportAndExit(() => new GitMaintenanceScheduler(this.context, this.gitObjects), "Failed to start maintenance scheduler");
 
