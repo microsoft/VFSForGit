@@ -1,6 +1,6 @@
-name: VFS for Git
+name: ARM64 PowerShell diagnostic experiment
 
-run-name: ${{ inputs.run_name || 'VFS for Git' }}
+run-name: ARM64 blocked PowerShell diagnostic - one slice
 
 on:
   pull_request:
@@ -270,7 +270,7 @@ jobs:
     strategy:
       matrix:
         configuration: [ Release ]
-        architecture: [ x64, arm64 ]
+        architecture: [ arm64 ]
       fail-fast: false
 
     steps:
@@ -288,6 +288,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: src
+        ref: ${{ github.event.pull_request.head.sha }}
         persist-credentials: false
 
     - name: Install .NET SDK
@@ -430,6 +431,7 @@ jobs:
       skip: ${{ needs.validate.outputs.skip }}
 
   upgrade_tests:
+    if: false
     name: Upgrade Tests
     needs: [validate, build]
     uses: ./.github/workflows/upgrade-tests.yaml
@@ -440,7 +442,7 @@ jobs:
     name: Managed Code Coverage
     runs-on: windows-2025
     needs: [validate, build, functional_tests, upgrade_tests]
-    if: always() && needs.validate.outputs.skip == '' && needs.validate.outputs.coverage == 'true'
+    if: false
     steps:
     - name: Checkout tested source
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -513,6 +515,7 @@ jobs:
         'Separate report folders: unit-x64, unit-arm64, component-x64, component-arm64, functional-x64, functional-arm64, and upgrade-x64.' >> $env:GITHUB_STEP_SUMMARY
 
   tracepoints:
+    if: false
     runs-on: windows-2025
     name: Cross-Architecture Tracepoint IDs
     needs: [validate, build]
@@ -551,7 +554,7 @@ jobs:
   result:
     runs-on: ubuntu-latest
     name: Build, Unit and Functional Tests Successful
-    needs: [validate, build, functional_tests, upgrade_tests, tracepoints]
+    needs: [validate, build, functional_tests]
     # Run even when a needed job failed, was cancelled or timed out: a skipped
     # job counts as a *passing* required check, so this job must not be skipped.
     # Jobs in this workflow never skip themselves on purpose (they skip their

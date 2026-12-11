@@ -62,8 +62,8 @@ jobs:
     strategy:
       matrix:
         configuration: [ Release ]
-        architecture: [ x64, arm64 ]
-        nr: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] # 12 parallel jobs to speed up the tests
+        architecture: [ arm64 ]
+        nr: [5]
       fail-fast: false # most failures are flaky tests, no need to stop the other jobs from succeeding
 
     steps:
@@ -278,10 +278,33 @@ jobs:
         SET GIT_TRACE2_PERF=C:\temp\git-trace2.log
         SET GVFS_TEST_DIAGNOSTICS_DIR=C:\temp\gvfs-ft-diagnostics
         IF "%COVERAGE_ENABLED%"=="true" (
-          Microsoft.CodeCoverage.Console.exe connect %COMPONENT_SESSION_ID% ft\GVFS.FunctionalTests.exe /result:TestResult.xml --ci --slice=${{ matrix.nr }},12
+          Microsoft.CodeCoverage.Console.exe connect %COMPONENT_SESSION_ID% ft\GVFS.FunctionalTests.exe /result:TestResult.xml --ci --slice=${{ matrix.nr }},12 --workers=4
         ) ELSE (
-          ft\GVFS.FunctionalTests.exe /result:TestResult.xml --ci --slice=${{ matrix.nr }},12
+          ft\GVFS.FunctionalTests.exe /result:TestResult.xml --ci --slice=${{ matrix.nr }},12 --workers=4
         )
+
+    - name: Verify the bounded diagnostic experiment
+      if: always() && steps.functional_tests.outcome != 'skipped'
+      shell: pwsh
+      run: |
+        [xml]$result = Get-Content TestResult.xml -Raw
+        $cases = @($result.SelectNodes('//test-case'))
+        $expected = @(Get-Content src\scripts\diagnostic-arm64-slice5.txt | Sort-Object)
+        $actual = @($cases | ForEach-Object { $_.fullname } | Sort-Object)
+        if ($actual.Count -ne 83 -or (Compare-Object $expected $actual)) {
+          throw 'Diagnostic selection differs from the original 83-case ARM64 slice.'
+        }
+        $logs = @(Get-ChildItem C:\temp\gvfs-ft-diagnostics -File -Filter 'blocked-powershell-*.log')
+        if ($logs.Count -ne 1 -or $logs[0].Length -gt 65536) {
+          throw 'The bounded PowerShell diagnostic artifact is absent or invalid.'
+        }
+        $text = Get-Content $logs[0].FullName -Raw
+        if (-not $text.Contains('|parent-before-start') -or -not $text.Contains('|parent-after-run')) {
+          throw 'The diagnostic does not bracket the observed child lifetime.'
+        }
+        $cases | Select-Object fullname,result,duration |
+          ConvertTo-Json | Set-Content C:\temp\gvfs-ft-diagnostics\diagnostic-cases.json
+        Copy-Item gvfs\coverage-build.json C:\temp\gvfs-ft-diagnostics\compiled-source.json
 
     - name: Stop functional test-process coverage
       if: always() && steps.component_coverage.outcome == 'success'

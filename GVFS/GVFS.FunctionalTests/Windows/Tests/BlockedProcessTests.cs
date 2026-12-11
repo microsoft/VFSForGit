@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading;
 
 namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
@@ -71,13 +72,77 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
             string arguments = shell == "cmd.exe"
                 ? $"/d /c dir /s /b \"{this.Enlistment.RepoRoot}\""
                 : $"-NoProfile -NonInteractive -Command \"Get-ChildItem -LiteralPath '{this.Enlistment.RepoRoot}' -Recurse -ErrorAction Stop\"";
-            ProcessResult blocked = ProcessHelper.Run(
-                shell, arguments, this.Enlistment.RepoRoot, timeoutMs: 30000);
+            ProcessResult blocked;
+            if (shell == "powershell.exe")
+            {
+                string directory = Environment.GetEnvironmentVariable("GVFS_TEST_DIAGNOSTICS_DIR") ??
+                    this.Enlistment.EnlistmentRoot;
+                Directory.CreateDirectory(directory);
+                string diagnostic = Path.Combine(directory, "blocked-powershell-" + Guid.NewGuid().ToString("N") + ".log");
+                File.WriteAllText(diagnostic, DateTime.UtcNow.ToString("O") + "|parent-before-start\n");
+                string command = $"Get-ChildItem -LiteralPath '{this.Enlistment.RepoRoot}' -Recurse -ErrorAction Stop";
+                ProcessStartInfo start = new ProcessStartInfo(shell)
+                {
+                    Arguments = "-NoProfile -NonInteractive -EncodedCommand " +
+                        Convert.ToBase64String(Encoding.Unicode.GetBytes(CreatePowerShellDiagnosticScript(command))),
+                    WorkingDirectory = this.Enlistment.RepoRoot,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                start.Environment["GVFS_POWERSHELL_DIAGNOSTIC"] = diagnostic;
+                try
+                {
+                    blocked = ProcessHelper.Run(start, timeoutMs: 30000);
+                }
+                finally
+                {
+                    File.AppendAllText(diagnostic, DateTime.UtcNow.ToString("O") + "|parent-after-run\n");
+                    Console.WriteLine("PowerShell diagnostic: " + diagnostic);
+                    Console.WriteLine(File.ReadAllText(diagnostic));
+                }
+            }
+            else
+            {
+                blocked = ProcessHelper.Run(shell, arguments, this.Enlistment.RepoRoot, timeoutMs: 30000);
+            }
             blocked.ExitCode.ShouldNotEqual(0);
             this.GetPlaceholderCount().ShouldEqual(before);
 
             Directory.GetFiles(this.Enlistment.RepoRoot).ShouldContain(path => Path.GetFileName(path) == ProjectedFile);
             File.ReadAllText(this.Enlistment.GetVirtualPathTo(ProjectedFile)).Length.ShouldBeAtLeast(1);
+        }
+
+        private static string CreatePowerShellDiagnosticScript(string command)
+        {
+            const string DiagnosticPrefix = @"
+$script:diagnosticPath = $env:GVFS_POWERSHELL_DIAGNOSTIC
+$script:diagnosticCount = 0
+[IO.File]::AppendAllText($script:diagnosticPath, [DateTime]::UtcNow.ToString('O') + '|script-entry|pid=' + $PID + [Environment]::NewLine)
+$ExecutionContext.InvokeCommand.PreCommandLookupAction = {
+    param($sender, $eventArgs)
+    if ($script:diagnosticCount -lt 128) {
+        $script:diagnosticCount++
+        $name = $eventArgs.CommandName
+        $name = $name.Substring(0, [Math]::Min(200, $name.Length))
+        [IO.File]::AppendAllText($script:diagnosticPath, [DateTime]::UtcNow.ToString('O') + '|lookup-start|' + $name + [Environment]::NewLine)
+    }
+}
+$ExecutionContext.InvokeCommand.PostCommandLookupAction = {
+    param($sender, $eventArgs)
+    if ($script:diagnosticCount -lt 128) {
+        $script:diagnosticCount++
+        $name = $eventArgs.CommandName
+        $name = $name.Substring(0, [Math]::Min(200, $name.Length))
+        $kind = if ($null -eq $eventArgs.Command) { 'unresolved' } else { [string]$eventArgs.Command.CommandType }
+        [IO.File]::AppendAllText($script:diagnosticPath, [DateTime]::UtcNow.ToString('O') + '|lookup-end|' + $name + '|' + $kind + [Environment]::NewLine)
+    }
+}
+[IO.File]::AppendAllText($script:diagnosticPath, [DateTime]::UtcNow.ToString('O') + '|before-filesystem-command' + [Environment]::NewLine)
+";
+            return DiagnosticPrefix + "\ntry { " + command +
+                " } finally { [IO.File]::AppendAllText($script:diagnosticPath, [DateTime]::UtcNow.ToString('O') + '|command-finally' + [Environment]::NewLine) }";
         }
 
         [TestCase(false)]
