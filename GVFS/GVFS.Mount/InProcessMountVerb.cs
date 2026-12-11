@@ -215,6 +215,7 @@ namespace GVFS.Mount
                 if (!resources.WaitForTeardown(GetRemainingExitBudget(budget, elapsed)))
                 {
                     tracer.RelatedWarning(11201, "Mount teardown timed out. Process exit will close any remaining mount resources.");
+                    return;
                 }
                 TimeSpan remaining = GetRemainingExitBudget(budget, elapsed);
                 if (remaining > TimeSpan.Zero)
