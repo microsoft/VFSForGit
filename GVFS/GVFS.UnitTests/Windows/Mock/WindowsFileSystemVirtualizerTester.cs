@@ -70,7 +70,7 @@ namespace GVFS.UnitTests.Windows.Mock
                     repo.Context.Tracer,
                     () => repo.Repository.ConfigValues.TryGetValue(GVFS.Common.GVFSConstants.GitConfig.PlaceholderLockWaitMs, out string value) ? value : null))
             {
-                IsRequestDescendant = (_, _, _) => false,
+                IsRequestDescendant = (id, holder, _) => id == holder.PID,
             };
             return this.WindowsVirtualizer;
         }
