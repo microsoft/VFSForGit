@@ -65,10 +65,12 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 try
                 {
                     Assert.Throws<TimeoutException>(() => FunctionalProcessHelper.Run(startInfo, timeoutMs: 5000));
-                    ready.WaitOne(0).ShouldBeTrue("PowerShell did not reach the wait before the deadline.");
+                    // The descendant inherits stderr before its script starts. Allow startup to finish after the helper deadline.
+                    ready.WaitOne(inheritStderr ? TimeSpan.FromSeconds(30) : TimeSpan.Zero)
+                        .ShouldBeTrue("PowerShell did not reach its release wait.");
                     if (inheritStderr)
                     {
-                        finished.WaitOne(0).ShouldBeFalse("The descendant must still hold stderr at the deadline.");
+                        finished.WaitOne(0).ShouldBeFalse("The descendant must still hold stderr before release.");
                     }
                 }
                 finally
