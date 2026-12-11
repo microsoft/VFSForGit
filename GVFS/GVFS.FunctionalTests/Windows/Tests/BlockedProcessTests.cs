@@ -70,7 +70,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
 
             string arguments = shell == "cmd.exe"
                 ? $"/d /c dir /s /b \"{this.Enlistment.RepoRoot}\""
-                : $"-NoProfile -NonInteractive -Command \"Get-ChildItem -LiteralPath '{this.Enlistment.RepoRoot}' -Recurse -ErrorAction Stop\"";
+                : $"-NoProfile -NonInteractive -Command \"Microsoft.PowerShell.Management\\Get-ChildItem -LiteralPath '{this.Enlistment.RepoRoot}' -Recurse -ErrorAction Stop\"";
             ProcessResult blocked = ProcessHelper.Run(
                 shell, arguments, this.Enlistment.RepoRoot, timeoutMs: 30000);
             blocked.ExitCode.ShouldNotEqual(0);
