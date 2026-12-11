@@ -177,6 +177,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 provider.Refresh();
                 provider.GetLogRotationOptions().CurrentValue.Enabled.ShouldBeTrue();
                 provider.GetLogRetentionOptions().CurrentValue.MaximumBytes.ShouldEqual(1073741824L);
+                WaitForRetentionSummary(tracer, 1073741824L);
                 for (int i = 30; i < 60; ++i)
                 {
                     listener.RecordMessage(CreateRotationMessage(i));
@@ -188,14 +189,22 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 string active = segments.Last();
                 File.WriteAllText(config, "[gvfs]\nlog-rotation = true\nlog-max-bytes = 1\n");
                 provider.Refresh();
-                SpinWait.SpinUntil(() => Directory.GetFiles(logs).Length == 1, TimeSpan.FromSeconds(10))
-                    .ShouldBeTrue("Live cleanup did not delete the closed rotated segments.");
+                WaitForRetentionSummary(tracer, 1);
+                Directory.GetFiles(logs).Length.ShouldEqual(1, "Live cleanup did not delete the closed rotated segments.");
                 File.Exists(active).ShouldBeTrue();
                 File.Exists(path).ShouldBeFalse();
                 Assert.Throws<IOException>(() => File.Open(active, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
                 listener.RecordMessage(CreateRotationMessage(60));
                 ReadRotationSequences(logs).Last().ShouldEqual(60);
             });
+        }
+
+        private static void WaitForRetentionSummary(MockTracer tracer, long maximumBytes)
+        {
+            SpinWait.SpinUntil(
+                () => tracer.SnapshotRelatedEvents().Any(entry =>
+                    entry.Name == "LogRetentionSummary" && (long)entry.Metadata["MaximumBytes"] == maximumBytes),
+                TimeSpan.FromSeconds(10)).ShouldBeTrue("Retention did not finish the pass for quota " + maximumBytes + ".");
         }
 
         private static TraceEventMessage CreateRotationMessage(int sequence)
