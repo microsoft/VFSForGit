@@ -35,6 +35,7 @@ namespace GVFS.Common.NamedPipes
             public class Response
             {
                 public string MountStatus { get; set; }
+                public bool SupportsPathInspection { get; set; }
                 public string MountProgress { get; set; }
 
                 /// <summary>

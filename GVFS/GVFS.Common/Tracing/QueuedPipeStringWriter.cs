@@ -27,6 +27,7 @@ namespace GVFS.Common.Tracing
 
         private readonly Func<NamedPipeClientStream> createPipeFunc;
         private readonly IQueuedPipeStringWriterEventSink eventSink;
+        private readonly TimeSpan? writeTimeout;
         private readonly BlockingCollection<(string Message, TaskCompletionSource<bool> FlushCompletion)> queue;
 
         private Thread writerThread;
@@ -34,10 +35,16 @@ namespace GVFS.Common.Tracing
         private QueuedPipeStringWriterState state = QueuedPipeStringWriterState.Unknown;
         private bool isDisposed;
 
-        public QueuedPipeStringWriter(Func<NamedPipeClientStream> createPipeFunc, IQueuedPipeStringWriterEventSink eventSink, int maxQueueSize = DEFAULT_MAX_QUEUE_SIZE)
+        public QueuedPipeStringWriter(Func<NamedPipeClientStream> createPipeFunc, IQueuedPipeStringWriterEventSink eventSink, int maxQueueSize = DEFAULT_MAX_QUEUE_SIZE, TimeSpan? writeTimeout = null)
         {
+            if (writeTimeout.HasValue && writeTimeout.Value <= TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(writeTimeout));
+            }
+
             this.createPipeFunc = createPipeFunc;
             this.eventSink = eventSink;
+            this.writeTimeout = writeTimeout;
             this.queue = new BlockingCollection<(string, TaskCompletionSource<bool>)>(
                 new ConcurrentQueue<(string, TaskCompletionSource<bool>)>(), boundedCapacity: maxQueueSize);
         }
@@ -198,8 +205,19 @@ namespace GVFS.Common.Tracing
                 }
 
                 byte[] data = Encoding.UTF8.GetBytes(message);
-                this.pipeClient.Write(data, 0, data.Length);
-                this.pipeClient.Flush();
+                if (this.writeTimeout.HasValue)
+                {
+                    using (CancellationTokenSource timeout = new CancellationTokenSource(this.writeTimeout.Value))
+                    {
+                        this.pipeClient.WriteAsync(data.AsMemory(), timeout.Token).AsTask().GetAwaiter().GetResult();
+                        this.pipeClient.FlushAsync(timeout.Token).GetAwaiter().GetResult();
+                    }
+                }
+                else
+                {
+                    this.pipeClient.Write(data, 0, data.Length);
+                    this.pipeClient.Flush();
+                }
 
                 this.RaiseStateChanged(QueuedPipeStringWriterState.Healthy, null);
             }
