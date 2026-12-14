@@ -4,6 +4,7 @@ using GVFS.Common.NamedPipes;
 using GVFS.Common.Tracing;
 using GVFS.Platform.Windows;
 using GVFS.Service.Handlers;
+using GVFS.Service.Updates;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -29,6 +30,7 @@ namespace GVFS.Service
         private WindowsRequestHandler requestHandler;
         private INotificationHandler notificationHandler;
         private DeferredTelemetryAttacher telemetryAttacher;
+        private bool isConsoleMode;
 
         public GVFSService(JsonTracer tracer)
         {
@@ -94,6 +96,19 @@ namespace GVFS.Service
                     this.notificationHandler);
                 this.repoRegistry.Upgrade();
                 this.requestHandler = new WindowsRequestHandler(this.tracer, EtwArea, this.repoRegistry);
+                if (!this.isConsoleMode)
+                {
+                    try
+                    {
+                        this.requestHandler.InitializeUpdateBroker();
+                    }
+                    catch (Exception error) when (StageUpdateBroker.IsOperationFailure(error))
+                    {
+                        this.tracer.RelatedWarning(
+                            new EventMetadata { { "Exception", error.ToString() } },
+                            "Update security-floor initialization failed. Update requests will retry initialization.");
+                    }
+                }
 
                 string pipeName = GVFSPlatform.Instance.GetGVFSServiceNamedPipeName(this.serviceName);
                 this.tracer.RelatedInfo("Starting pipe server with name: " + pipeName);
@@ -122,7 +137,7 @@ namespace GVFS.Service
             }
         }
 
-        public void StopRunning()
+        public void StopRunning(Action<TimeSpan> reportPending = null)
         {
             if (this.serviceStopped == null)
             {
@@ -135,6 +150,8 @@ namespace GVFS.Service
                 {
                     this.tracer.RelatedInfo("Stopping");
                 }
+
+                this.requestHandler?.StopUpdateBroker(reportPending);
 
                 if (this.telemetryAttacher != null)
                 {
@@ -204,6 +221,7 @@ namespace GVFS.Service
 
         public void RunInConsoleMode(string[] args)
         {
+            this.isConsoleMode = true;
             if (this.serviceThread != null)
             {
                 throw new InvalidOperationException("Cannot start service twice in a row.");
@@ -289,7 +307,7 @@ namespace GVFS.Service
         {
             try
             {
-                this.StopRunning();
+                this.StopRunning(waitHint => this.RequestAdditionalTime(waitHint));
             }
             catch (Exception e)
             {

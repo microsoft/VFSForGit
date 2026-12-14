@@ -203,6 +203,14 @@ namespace GVFS.Common.NamedPipes
                 get { return !this.isStopping() && this.serverStream.IsConnected; }
             }
 
+            public bool IsStopping => this.isStopping();
+
+            public void RunAsClient(Action action)
+            {
+                ArgumentNullException.ThrowIfNull(action);
+                this.serverStream.RunAsClient(() => action());
+            }
+
             public NamedPipeMessages.Message ReadMessage()
             {
                 return NamedPipeMessages.Message.FromString(this.ReadRequest());

@@ -4,6 +4,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="GVFS.UnitTests" />
+    <InternalsVisibleTo Include="GVFS.Service" />
     <ProjectReference Include="..\GVFS.Virtualization\GVFS.Virtualization.csproj" />
   </ItemGroup>
 

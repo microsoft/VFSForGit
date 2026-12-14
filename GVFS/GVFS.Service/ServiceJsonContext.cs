@@ -9,6 +9,7 @@ namespace GVFS.Service
     /// fallback is not available.
     /// </summary>
     [JsonSerializable(typeof(RepoRegistration))]
+    [JsonSerializable(typeof(Updates.UpdateAttempt))]
     internal partial class ServiceJsonContext : JsonSerializerContext
     {
     }
