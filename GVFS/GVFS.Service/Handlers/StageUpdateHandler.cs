@@ -196,7 +196,7 @@ namespace GVFS.Service.Handlers
                 ? "Package staging failed."
                 : record.InstallerExitCode.HasValue
                     ? $"The update failed after installer exit code {record.InstallerExitCode.Value}."
-                    : "The update failed before installer completion.";
+                    : "The update failed without a confirmed installer outcome. No installer exit code is available.";
             return summary + $" An administrator can inspect attempt {record.AttemptId:N} in the service log.";
         }
 

@@ -5,6 +5,42 @@ namespace GVFS.Common.NamedPipes
     public static partial class NamedPipeMessages
     {
         [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+        public sealed class RunUpdateRequest
+        {
+            public const string Header = nameof(RunUpdateRequest);
+            public string AttemptId { get; set; }
+
+            public static RunUpdateRequest FromMessage(Message message)
+            {
+                return GVFSJsonOptions.Deserialize<RunUpdateRequest>(message.Body);
+            }
+
+            public Message ToMessage()
+            {
+                return new Message(Header, GVFSJsonOptions.Serialize(this));
+            }
+
+            public sealed class Response
+            {
+                public const string Header = RunUpdateRequest.Header + ResponseSuffix;
+                public CompletionState State { get; set; }
+                public string ErrorMessage { get; set; }
+                public bool Retryable { get; set; }
+                public string AttemptId { get; set; }
+
+                public Message ToMessage()
+                {
+                    return new Message(Header, GVFSJsonOptions.Serialize(this));
+                }
+
+                public static Response FromMessage(Message message)
+                {
+                    return GVFSJsonOptions.Deserialize<Response>(message.Body);
+                }
+            }
+        }
+
+        [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
         public sealed class StageUpdateRequest
         {
             public const string Header = nameof(StageUpdateRequest);
