@@ -1,6 +1,7 @@
 using GVFS.Common;
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
+using GVFS.Platform.Windows;
 using GVFS.Tests.Should;
 using GVFS.FunctionalTests.Properties;
 using GVFS.UnitTests.Mock.Common;
@@ -146,6 +147,66 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             });
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category("ExceptionExpected")]
+        public void LiveRetentionCleansClosedRotatedSegmentsAndPreservesTheActiveWriter(bool useGit)
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using RetryConfigTestRepository repo = new RetryConfigTestRepository(
+                    "[gvfs]\nlog-rotation = false\nlog-max-bytes = 0\n");
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                using MockTracer tracer = new MockTracer();
+                using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                    tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
+                string logs = Path.Combine(repo.WorkingDirectory, "logs");
+                string path = Path.Combine(logs, "gvfs_mount_process_20261207_120000.log");
+                using LogFileEventListener listener = CreateRotationListener(path, CreateRotationMessage(0), enabled: false);
+                listener.SetRotationOptions(provider.GetLogRotationOptions());
+                using LogRetentionController retention = new LogRetentionController(
+                    logs, tracer, provider.GetLogRetentionOptions(), () => new WindowsLogRetentionDirectory(logs));
+                for (int i = 0; i < 30; ++i)
+                {
+                    listener.RecordMessage(CreateRotationMessage(i));
+                }
+
+                Directory.GetFiles(logs).Length.ShouldEqual(1);
+                string config = Path.Combine(repo.WorkingDirectory, ".git", "config");
+                File.WriteAllText(config, "[gvfs]\nlog-rotation = true\nlog-max-bytes = 1g\n");
+                provider.Refresh();
+                provider.GetLogRotationOptions().CurrentValue.Enabled.ShouldBeTrue();
+                provider.GetLogRetentionOptions().CurrentValue.MaximumBytes.ShouldEqual(1073741824L);
+                WaitForRetentionSummary(tracer, 1073741824L);
+                for (int i = 30; i < 60; ++i)
+                {
+                    listener.RecordMessage(CreateRotationMessage(i));
+                }
+
+                string[] segments = Directory.GetFiles(logs).OrderBy(file => file, StringComparer.Ordinal).ToArray();
+                segments.Length.ShouldBeAtLeast(3);
+                CollectionAssert.AreEqual(Enumerable.Range(0, 60), ReadRotationSequences(logs));
+                string active = segments.Last();
+                File.WriteAllText(config, "[gvfs]\nlog-rotation = true\nlog-max-bytes = 1\n");
+                provider.Refresh();
+                WaitForRetentionSummary(tracer, 1);
+                Directory.GetFiles(logs).Length.ShouldEqual(1, "Live cleanup did not delete the closed rotated segments.");
+                File.Exists(active).ShouldBeTrue();
+                File.Exists(path).ShouldBeFalse();
+                Assert.Throws<IOException>(() => File.Open(active, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
+                listener.RecordMessage(CreateRotationMessage(60));
+                ReadRotationSequences(logs).Last().ShouldEqual(60);
+            });
+        }
+
+        private static void WaitForRetentionSummary(MockTracer tracer, long maximumBytes)
+        {
+            SpinWait.SpinUntil(
+                () => tracer.SnapshotRelatedEvents().Any(entry =>
+                    entry.Name == "LogRetentionSummary" && (long)entry.Metadata["MaximumBytes"] == maximumBytes),
+                TimeSpan.FromSeconds(10)).ShouldBeTrue("Retention did not finish the pass for quota " + maximumBytes + ".");
+        }
+
         private static TraceEventMessage CreateRotationMessage(int sequence)
         {
             return new TraceEventMessage(11409)
@@ -172,7 +233,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             List<int> sequences = new List<int>();
             foreach (string path in Directory.GetFiles(directory).OrderBy(file => file, StringComparer.Ordinal))
             {
-                foreach (string line in File.ReadLines(path))
+                foreach (string line in Tools.GVFSHelpers.ReadAllTextFromWriteLockedFile(path).Split('\n'))
                 {
                     if (line.Contains("] RotationRecord ", StringComparison.Ordinal))
                     {

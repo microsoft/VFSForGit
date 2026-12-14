@@ -27,9 +27,38 @@ namespace GVFS.UnitTests.Tracing
         public void ContextInspectionIsBoundedAndDoesNotReadTheWholeRecord()
         {
             string text = "[time] LogSegmentContext {}" + Environment.NewLine + new string('x', 8192) + Environment.NewLine;
-            using (MemoryStream stream = new MemoryStream(Encoding.UTF8.GetBytes(text)))
+            using (CountingStream stream = new CountingStream(Encoding.UTF8.GetBytes(text)))
             {
                 Assert.That(LogFileDiscovery.IsCompleteSegment(stream), Is.True);
+                Assert.That(stream.BytesRead, Is.LessThanOrEqualTo(4096 + Encoding.UTF8.GetByteCount(Environment.NewLine)));
+            }
+        }
+
+        private sealed class CountingStream : MemoryStream
+        {
+            public CountingStream(byte[] content)
+                : base(content)
+            {
+            }
+
+            public int BytesRead { get; private set; }
+
+            public override int Read(Span<byte> buffer)
+            {
+                int count = base.Read(buffer);
+                this.BytesRead += count;
+                return count;
+            }
+
+            public override int ReadByte()
+            {
+                int value = base.ReadByte();
+                if (value >= 0)
+                {
+                    this.BytesRead++;
+                }
+
+                return value;
             }
         }
     }
