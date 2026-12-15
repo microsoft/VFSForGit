@@ -1853,6 +1853,52 @@ namespace GVFS.UnitTests.Windows.Virtualization
         }
 
         [TestCase]
+        public void SparseCheckoutFileChangesReachTheCallbacks()
+        {
+            using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo))
+            {
+                string sparseCheckoutPath = Path.Combine(".git", "info", "sparse-checkout");
+
+                tester.MockVirtualization.OnNotifyFileHandleClosedFileModifiedOrDeleted(
+                    sparseCheckoutPath,
+                    isDirectory: false,
+                    isFileModified: true,
+                    isFileDeleted: false,
+                    triggeringProcessId: TriggeringProcessId,
+                    triggeringProcessImageFileName: TriggeringProcessImageFileName);
+                tester.FileSystemCallbacks.OnSparseCheckoutFileChangedCallCount.ShouldEqual(1);
+
+                tester.MockVirtualization.OnNotifyFileHandleClosedFileModifiedOrDeleted(
+                    sparseCheckoutPath,
+                    isDirectory: false,
+                    isFileModified: false,
+                    isFileDeleted: true,
+                    triggeringProcessId: TriggeringProcessId,
+                    triggeringProcessImageFileName: TriggeringProcessImageFileName);
+                tester.FileSystemCallbacks.OnSparseCheckoutFileChangedCallCount.ShouldEqual(2);
+
+                // Git and the mount write the file to a temporary file, and rename it.
+                tester.MockVirtualization.OnNotifyFileRenamed(
+                    Path.Combine(".git", "info", "sparse-checkout.lock"),
+                    sparseCheckoutPath,
+                    isDirectory: false,
+                    triggeringProcessId: TriggeringProcessId,
+                    triggeringProcessImageFileName: TriggeringProcessImageFileName,
+                    notificationMask: out NotificationType notificationType);
+                tester.FileSystemCallbacks.OnSparseCheckoutFileChangedCallCount.ShouldEqual(3);
+
+                tester.MockVirtualization.OnNotifyFileHandleClosedFileModifiedOrDeleted(
+                    Path.Combine(".git", "info", "exclude"),
+                    isDirectory: false,
+                    isFileModified: true,
+                    isFileDeleted: false,
+                    triggeringProcessId: TriggeringProcessId,
+                    triggeringProcessImageFileName: TriggeringProcessImageFileName);
+                tester.FileSystemCallbacks.OnSparseCheckoutFileChangedCallCount.ShouldEqual(3);
+            }
+        }
+
+        [TestCase]
         public void MoveFileIntoDotGitDirectory()
         {
             using (WindowsFileSystemVirtualizerTester tester = new WindowsFileSystemVirtualizerTester(this.Repo))

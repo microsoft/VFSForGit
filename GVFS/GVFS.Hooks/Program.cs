@@ -291,6 +291,15 @@ namespace GVFS.Hooks
                 case "gui":
                     ExitWithError(GVFSHooksPlatform.GetGitGuiBlockedMessage());
                     break;
+
+                case SparseCheckoutCommandGuard.SparseCheckoutCommand:
+                    string[] stopMessage = SparseCheckoutCommandGuard.GetStopMessage(args, ReadAutoSparseIndexFlag);
+                    if (stopMessage != null)
+                    {
+                        ExitWithError(stopMessage);
+                    }
+
+                    break;
             }
         }
 

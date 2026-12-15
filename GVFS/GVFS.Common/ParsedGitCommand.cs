@@ -18,9 +18,11 @@ namespace GVFS.Common
             bool failed,
             string changeDirectory,
             string gitDir,
-            string workTree)
+            string workTree,
+            string subcommand = null)
         {
             this.Command = command;
+            this.Subcommand = subcommand;
             this.Pathspecs = pathspecs ?? NoPathspecs;
             this.PathspecFromFile = pathspecFromFile;
             this.PathspecFileNul = pathspecFileNul;
@@ -36,6 +38,13 @@ namespace GVFS.Common
 
         /// <summary>The Git command (verb), lowercased and with any "git-" prefix removed. Null when absent.</summary>
         public string Command { get; }
+
+        /// <summary>
+        /// The subcommand of a command that dispatches on its first argument, exactly as typed, or
+        /// null. Only set for the commands that <see cref="GitPathspecParser"/> knows to have
+        /// subcommands.
+        /// </summary>
+        public string Subcommand { get; }
 
         /// <summary>The literal pathspecs the command names, in command-line order.</summary>
         public IReadOnlyList<string> Pathspecs { get; }
