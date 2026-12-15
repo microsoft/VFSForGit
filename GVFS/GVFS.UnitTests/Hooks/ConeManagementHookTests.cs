@@ -27,6 +27,7 @@ namespace GVFS.UnitTests.Hooks
         private const int ReplyBudgetMs = 30000;
 
         private bool featureEnabled;
+        private bool coneChangePending;
         private int configReadCount;
         private string coneFileContent;
         private List<MockNamedPipeClient> createdClients;
@@ -36,6 +37,7 @@ namespace GVFS.UnitTests.Hooks
         public void SetUp()
         {
             this.featureEnabled = true;
+            this.coneChangePending = false;
             this.configReadCount = 0;
             this.coneFileContent = ConeWithRecursiveA;
             this.createdClients = new List<MockNamedPipeClient>();
@@ -80,6 +82,57 @@ namespace GVFS.UnitTests.Hooks
 
             this.configReadCount.ShouldEqual(expectedConfigReads);
             this.createdClients.ShouldBeEmpty();
+        }
+
+        [TestCase(null, true, true)]
+        [TestCase("*\n", true, true)]
+        [TestCase("*\n", false, false)]
+        public void FileWithoutConeHeaderIsManagedWhenAConeChangeIsPending(string content, bool enabled, bool expected)
+        {
+            // The mount makes a change pending when the cone file changed outside the mount, so
+            // a hand edit that removes the header does not turn the checks off.
+            this.coneFileContent = content;
+            this.featureEnabled = enabled;
+            this.coneChangePending = true;
+
+            this.CreateHook().IsSparseIndexConeManaged().ShouldEqual(expected);
+            this.configReadCount.ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void WidenWithAPendingChangeAndNoConeHeaderSendsEveryPath()
+        {
+            this.coneFileContent = "*\n";
+            this.coneChangePending = true;
+
+            this.Widen("add", "A/a.txt", "Z/z.txt").ShouldEqual(ConeRequestOutcome.Applied);
+
+            this.GetSingleWidenRequest().Paths.ShouldMatchInOrder("A/a.txt", "Z/z.txt");
+        }
+
+        [TestCase]
+        public void WidenWithAPendingChangeDoesNotTrustTheConeFile()
+        {
+            // A hand edit can add A/ to the cone file. The mount writes its own cone again, so
+            // the hook sends the path that the edited file includes.
+            this.coneChangePending = true;
+
+            this.Widen("add", "A/a.txt").ShouldEqual(ConeRequestOutcome.Applied);
+
+            this.GetSingleWidenRequest().Paths.ShouldMatchInOrder("A/a.txt");
+        }
+
+        [TestCase]
+        public void WidenWithAPendingChangeUsesTheConeFileWhenEveryPathIsTooMany()
+        {
+            this.coneChangePending = true;
+            List<string> command = new List<string> { "add" };
+            command.AddRange(Enumerable.Range(0, AutoSparseIndexConeManager.MaxWidenPaths).Select(i => $"A/file{i}.txt"));
+            command.Add("Z/z.txt");
+
+            this.Widen(command.ToArray()).ShouldEqual(ConeRequestOutcome.Applied);
+
+            this.GetSingleWidenRequest().Paths.ShouldMatchInOrder("Z/z.txt");
         }
 
         [TestCase("status")]
@@ -436,7 +489,8 @@ namespace GVFS.UnitTests.Hooks
                 Root,
                 () => Root,
                 gitPrefix,
-                trace);
+                trace,
+                () => this.coneChangePending);
         }
 
         private NamedPipeMessages.ConeManagement.WidenParameters GetSingleWidenRequest()
