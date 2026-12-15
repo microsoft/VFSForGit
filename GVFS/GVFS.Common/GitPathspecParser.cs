@@ -208,6 +208,8 @@ namespace GVFS.Common
                 leadingRefCount = 0;
             }
 
+            string subcommand = spec.HasSubcommand ? GetSubcommand(tokens, startIndex) : null;
+
             for (int i = startIndex; i < tokens.Count; i++)
             {
                 string token = tokens[i];
@@ -325,7 +327,31 @@ namespace GVFS.Common
                 failed,
                 changeDirectory,
                 gitDir,
-                workTree);
+                workTree,
+                subcommand);
+        }
+
+        /// <summary>
+        /// Return the subcommand of a command that uses Git's <c>OPT_SUBCOMMAND</c> dispatch, or
+        /// null. Git takes the subcommand only from the first argument, and it matches the name
+        /// exactly: it does not accept an abbreviation or another case. A first argument that
+        /// starts with "-" (an option, "--", or "--end-of-options") makes Git stop with an error,
+        /// so it is not a subcommand.
+        /// </summary>
+        private static string GetSubcommand(IReadOnlyList<string> tokens, int startIndex)
+        {
+            for (int i = startIndex; i < tokens.Count; i++)
+            {
+                string token = tokens[i];
+                if (IsInjectedArg(token))
+                {
+                    continue;
+                }
+
+                return token.Length > 1 && token[0] == '-' ? null : token;
+            }
+
+            return null;
         }
 
         private static void ClassifyPositional(
@@ -547,6 +573,10 @@ namespace GVFS.Common
                 longOptionsWithValue: new[] { "--message" },
                 shortOptionsWithValue: new[] { 'm' });
 
+            // The arguments of a sparse-checkout subcommand are directories or patterns of the
+            // sparse-checkout definition, not pathspecs.
+            specs["sparse-checkout"] = new GitCommandSpec(PositionalKind.None, hasSubcommand: true);
+
             // Commands whose paths are only unambiguous after "--".
             specs["diff"] = GitCommandSpec.RefsOnlyDefault;
             specs["log"] = GitCommandSpec.RefsOnlyDefault;
@@ -572,9 +602,11 @@ namespace GVFS.Common
                 int leadingRefCount = 0,
                 IEnumerable<string> longOptionsWithValue = null,
                 IEnumerable<char> shortOptionsWithValue = null,
-                IEnumerable<string> refSuppressingFlags = null)
+                IEnumerable<string> refSuppressingFlags = null,
+                bool hasSubcommand = false)
             {
                 this.PositionalKind = positionalKind;
+                this.HasSubcommand = hasSubcommand;
                 this.LeadingRefCount = leadingRefCount;
                 this.LongOptionsWithValue = longOptionsWithValue == null
                     ? EmptyLongOptions
@@ -596,6 +628,9 @@ namespace GVFS.Common
             public HashSet<char> ShortOptionsWithValue { get; }
 
             public HashSet<string> RefSuppressingFlags { get; }
+
+            /// <summary>True when the first argument is a subcommand (Git's <c>OPT_SUBCOMMAND</c>).</summary>
+            public bool HasSubcommand { get; }
         }
     }
 }

@@ -1,6 +1,7 @@
 using GVFS.Common;
 using GVFS.Tests.Should;
 using NUnit.Framework;
+using System.Collections.Generic;
 
 namespace GVFS.UnitTests.Common
 {
@@ -643,6 +644,55 @@ namespace GVFS.UnitTests.Common
                 new[] { "pre-command", "switch", "-c", "topic", "--", "a.txt" });
             result.Pathspecs.ShouldBeEmpty();
             result.NamesPaths.ShouldBeFalse();
+        }
+
+        // ── sparse-checkout: the first argument is the subcommand ───────
+
+        [TestCase(new[] { "set", "A", "B" }, "set")]
+        [TestCase(new[] { "check-rules", "-z" }, "check-rules")]
+        [TestCase(new[] { "SET" }, "SET")]
+        [TestCase(new[] { "se" }, "se")]
+        [TestCase(new[] { "-" }, "-")]
+        [TestCase(new[] { "--git-pid=123", "add", "A" }, "add")]
+        [TestCase(new[] { "--", "set", "A" }, null)]
+        [TestCase(new[] { "--end-of-options", "set" }, null)]
+        [TestCase(new[] { "-q", "set" }, null)]
+        [TestCase(new[] { "-h" }, null)]
+        [TestCase(new string[0], null)]
+        public void SparseCheckout_SubcommandIsTheFirstArgumentAsTyped(string[] arguments, string expected)
+        {
+            List<string> args = new List<string> { "pre-command", "sparse-checkout" };
+            args.AddRange(arguments);
+            args.Add("--git-pid=456");
+
+            ParsedGitCommand result = GitPathspecParser.ParseHookArgs(args.ToArray());
+            result.Command.ShouldEqual("sparse-checkout");
+            result.Subcommand.ShouldEqual(expected);
+        }
+
+        [TestCase]
+        public void SparseCheckout_GlobalOptionsDoNotChangeTheSubcommand()
+        {
+            ParsedGitCommand result = GitPathspecParser.ParseHookArgs(
+                new[] { "pre-command", "-C", "sub", "-c", "core.x=y", "--git-dir=.git", "sparse-checkout", "set", "A" });
+            result.Command.ShouldEqual("sparse-checkout");
+            result.Subcommand.ShouldEqual("set");
+        }
+
+        [TestCase]
+        public void SparseCheckout_DirectoriesAreNotPathspecs()
+        {
+            ParsedGitCommand result = GitPathspecParser.ParseHookArgs(
+                new[] { "pre-command", "sparse-checkout", "add", "A", "--", "B" });
+            result.Pathspecs.ShouldBeEmpty();
+            result.NamesPaths.ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void CommandsWithoutSubcommands_HaveNoSubcommand()
+        {
+            GitPathspecParser.ParseHookArgs(new[] { "pre-command", "add", "set" }).Subcommand.ShouldBeNull();
+            GitPathspecParser.ParseHookArgs(new[] { "pre-command", "stash", "push" }).Subcommand.ShouldBeNull();
         }
     }
 }

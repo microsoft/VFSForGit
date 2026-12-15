@@ -185,6 +185,10 @@ namespace GVFS.Virtualization.FileSystem
             {
                 this.FileSystemCallbacks.OnExcludeFileChanged();
             }
+            else if (relativePath.Equals(GVFSConstants.DotGit.Info.SparseCheckoutPath, GVFSPlatform.Instance.Constants.PathComparison))
+            {
+                this.FileSystemCallbacks.OnSparseCheckoutFileChanged();
+            }
         }
 
         protected void OnDotGitFileOrFolderDeleted(string relativePath)
@@ -196,6 +200,10 @@ namespace GVFS.Virtualization.FileSystem
             else if (relativePath.Equals(GVFSConstants.DotGit.Info.ExcludePath, GVFSPlatform.Instance.Constants.PathComparison))
             {
                 this.FileSystemCallbacks.OnExcludeFileChanged();
+            }
+            else if (relativePath.Equals(GVFSConstants.DotGit.Info.SparseCheckoutPath, GVFSPlatform.Instance.Constants.PathComparison))
+            {
+                this.FileSystemCallbacks.OnSparseCheckoutFileChanged();
             }
         }
 

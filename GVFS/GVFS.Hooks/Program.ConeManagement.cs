@@ -188,6 +188,16 @@ namespace GVFS.Hooks
                 TraceConeDiagnostic);
         }
 
+        /// <summary>
+        /// Return the value of <c>gvfs.auto-sparse-index</c>, or null when the hook cannot read it.
+        /// </summary>
+        private static bool? ReadAutoSparseIndexFlag()
+        {
+            coneStateReadFailed = false;
+            bool enabled = ReadAutoSparseIndexConfig(out _);
+            return coneStateReadFailed ? null : enabled;
+        }
+
         private static bool ReadAutoSparseIndexConfig(out bool ignoreCase)
         {
             ignoreCase = false;
