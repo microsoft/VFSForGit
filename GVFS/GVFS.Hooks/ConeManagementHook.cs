@@ -51,6 +51,7 @@ namespace GVFS.Hooks
         private readonly Func<string> getWorkingDirectoryRoot;
         private readonly string gitPrefix;
         private readonly Action<string> trace;
+        private readonly Func<bool> isConeChangePending;
 
         /// <param name="readConfig">Reads the feature flag and <c>core.ignoreCase</c>.</param>
         /// <param name="readConeFile">
@@ -65,6 +66,11 @@ namespace GVFS.Hooks
         /// </param>
         /// <param name="gitPrefix">The value of <c>GIT_PREFIX</c>, or null.</param>
         /// <param name="trace">Writes a diagnostic message.</param>
+        /// <param name="isConeChangePending">
+        /// Returns true when the mount's pending file exists. The mount creates it also when the
+        /// cone file changed outside the mount, so the content of the cone file is then not the
+        /// mount's cone. Null means never pending.
+        /// </param>
         public ConeManagementHook(
             ReadSparseIndexConfig readConfig,
             Func<string> readConeFile,
@@ -72,7 +78,8 @@ namespace GVFS.Hooks
             string hookCurrentDirectory,
             Func<string> getWorkingDirectoryRoot,
             string gitPrefix,
-            Action<string> trace)
+            Action<string> trace,
+            Func<bool> isConeChangePending = null)
         {
             this.readConfig = readConfig ?? throw new ArgumentNullException(nameof(readConfig));
             this.readConeFile = readConeFile ?? throw new ArgumentNullException(nameof(readConeFile));
@@ -81,6 +88,7 @@ namespace GVFS.Hooks
             this.getWorkingDirectoryRoot = getWorkingDirectoryRoot ?? throw new ArgumentNullException(nameof(getWorkingDirectoryRoot));
             this.gitPrefix = gitPrefix;
             this.trace = trace ?? (message => { });
+            this.isConeChangePending = isConeChangePending ?? (() => false);
         }
 
         /// <summary>
@@ -208,9 +216,12 @@ namespace GVFS.Hooks
 
             // Check the cone file before the config. Git can use a sparse index only in cone
             // mode, and a file read costs much less than the repository open that a config
-            // read needs. GVFS does not write a cone-mode file unless the feature is on.
+            // read needs. GVFS does not write a cone-mode file unless the feature is on. A file
+            // without the header is managed too when a cone change is pending: the mount then
+            // found a change that it did not make, and it writes its cone again at the next
+            // request.
             coneFileContent = this.readConeFile();
-            if (!ConeCoverage.HasConeHeader(coneFileContent))
+            if (!ConeCoverage.HasConeHeader(coneFileContent) && !this.isConeChangePending())
             {
                 return ConeRequestOutcome.NoConeFile;
             }
@@ -271,8 +282,11 @@ namespace GVFS.Hooks
             }
 
             // When the hook cannot trust the cone file, it sends every path and the mount
-            // decides.
-            if (ConeCoverage.TryParseConeFile(coneFileContent, ignoreCase, out ConePatternSet cone))
+            // decides. A pending change can be a change to the cone file that the mount did not
+            // make, so the hook does not trust the file then either, unless every path would be
+            // more than the mount accepts.
+            bool trustConeFile = !this.isConeChangePending() || paths.Count > AutoSparseIndexConeManager.MaxWidenPaths;
+            if (trustConeFile && ConeCoverage.TryParseConeFile(coneFileContent, ignoreCase, out ConePatternSet cone))
             {
                 paths = new ConeCoverage(cone).GetUncoveredPaths(paths);
                 if (paths.Count == 0)

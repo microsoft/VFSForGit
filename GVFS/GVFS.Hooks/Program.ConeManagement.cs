@@ -21,7 +21,7 @@ namespace GVFS.Hooks
 
         // A cone file larger than this is not read. The hook then does not widen, and Git
         // expands the index for the command.
-        private const long MaxConeFileBytes = 16 * 1024 * 1024;
+        private const long MaxConeFileBytes = ConeCoverage.MaxConeFileBytes;
 
         // True when the pre-command hook took the GVFS lock for the Git command.
         private static bool commandHoldsGVFSLock;
@@ -107,12 +107,14 @@ namespace GVFS.Hooks
         /// <summary>
         /// Return false only when it is known that GVFS does not manage a sparse-index cone for
         /// this worktree. When the hook cannot read the cone file or the feature flag, it cannot
-        /// tell, and a command that writes the index must stop.
+        /// tell, and a command that writes the index must stop. A hand edit can remove the
+        /// cone-mode header while the feature is on, so without the header the hook reads the
+        /// flag. The hook calls this only after a cone request failed.
         /// </summary>
         private static bool MayManageSparseIndexCone()
         {
             coneStateReadFailed = false;
-            return IsSparseIndexConeManaged() || coneStateReadFailed;
+            return IsSparseIndexConeManaged() || coneStateReadFailed || ReadAutoSparseIndexFlag() != false;
         }
 
         /// <summary>
@@ -185,7 +187,28 @@ namespace GVFS.Hooks
                 normalizedCurrentDirectory,
                 GetConeWorkingDirectoryRoot,
                 Environment.GetEnvironmentVariable(GitPrefixEnvironmentVariable),
-                TraceConeDiagnostic);
+                TraceConeDiagnostic,
+                IsConeChangePending);
+        }
+
+        /// <summary>
+        /// Return the value of <c>gvfs.auto-sparse-index</c>, or null when the hook cannot read it.
+        /// </summary>
+        private static bool? ReadAutoSparseIndexFlag()
+        {
+            try
+            {
+                using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, normalizedCurrentDirectory, GitConfigReadRetry.Delay, ConfigReadMaxAttempts))
+                {
+                    // GetConfigBool throws for an unreadable or non-boolean value.
+                    return repo.GetConfigBool(GVFSConstants.GitConfig.AutoSparseIndex) ?? GVFSConstants.GitConfig.AutoSparseIndexDefault;
+                }
+            }
+            catch (Exception e)
+            {
+                TraceConeDiagnostic($"cannot read {GVFSConstants.GitConfig.AutoSparseIndex}: {e.Message}");
+                return null;
+            }
         }
 
         private static bool ReadAutoSparseIndexConfig(out bool ignoreCase)
