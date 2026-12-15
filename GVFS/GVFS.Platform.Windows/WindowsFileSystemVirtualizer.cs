@@ -117,6 +117,7 @@ namespace GVFS.Platform.Windows
                 new NotificationMapping(Notifications.IndexFile, GVFSConstants.DotGit.Index),
                 new NotificationMapping(Notifications.LogsHeadFile, GVFSConstants.DotGit.Logs.Head),
                 new NotificationMapping(Notifications.ExcludeAndHeadFile, GVFSConstants.DotGit.Info.ExcludePath),
+                new NotificationMapping(Notifications.ExcludeAndHeadFile, GVFSConstants.DotGit.Info.SparseCheckoutPath),
                 new NotificationMapping(Notifications.ExcludeAndHeadFile, GVFSConstants.DotGit.Head),
                 new NotificationMapping(Notifications.FilesAndFoldersInRefsHeads, GVFSConstants.DotGit.Refs.Heads.Root),
             };

@@ -7,7 +7,9 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -159,6 +161,7 @@ namespace GVFS.Common.Sparse
         private const string NarrowEventName = "ConeNarrow";
         private const string ApplyEventName = "ConeApply";
         private const string ReconcileEventName = "ConeReconcile";
+        private const string ConeFileChangedEventName = "ConeFileChangedOutsideGVFS";
         private const int MaxTracedPaths = 10;
 
         // The mount does not start Git for a widen later than this after it got the request:
@@ -211,6 +214,25 @@ namespace GVFS.Common.Sparse
         // first request of this mount, and after a failed narrow. The next request then
         // writes the cone file even when no command entry changed.
         private bool coneFileMayBeStale = true;
+
+        // The content of the cone file that this mount wrote last, or null before its first write.
+        // Written under coneLock. The file system callback reads it.
+        private volatile string lastWrittenConeContent;
+
+        // The UTF-8 size of lastWrittenConeContent.
+        private long lastWrittenConeByteCount;
+
+        // True while this mount writes or restores the cone file. A notification then comes from
+        // that write. The check after the write finds a change that another process made then.
+        private volatile bool writingConeFile;
+
+        // 1 when a notification found a change to the cone file that this mount did not make. The
+        // next write consumes it, and Git then applies the cone even when the file does not change.
+        private int coneFileChangedOutside;
+
+        // The content of the last change that the manager reported, so that it reports each
+        // change once. Null after a write of this mount.
+        private string reportedConeContent;
 
         // The deleted files and modified folders that the last widen found inside a
         // sparse-directory entry. The cone leaves them out, so that a narrow does not put them
@@ -338,6 +360,7 @@ namespace GVFS.Common.Sparse
             StateChanged,
             CleanPathChanged,
             DiffFailed,
+            ConeFileChanged,
             Stopped,
         }
 
@@ -549,6 +572,24 @@ namespace GVFS.Common.Sparse
             }
         }
 
+        /// <inheritdoc/>
+        /// <remarks>
+        /// When <c>gvfs.auto-sparse-index</c> is true, the mount manages the cone file. A change
+        /// that the mount did not make (for example a hand edit) is reported, and a cone change
+        /// becomes pending, so the next Git command that reads the index makes the mount write
+        /// its cone again and apply it before Git reads the file. A file that is not in cone mode
+        /// would otherwise make Git use a full index without an error.
+        /// </remarks>
+        public void OnSparseCheckoutFileChanged()
+        {
+            if (this.isStopped || this.writingConeFile)
+            {
+                return;
+            }
+
+            this.CheckForOutsideChange("Notification");
+        }
+
         /// <summary>
         /// A Git command released the GVFS lock. Start a background check for modified files
         /// that match HEAD again (see <see cref="TryReconcile"/>). Returns at once.
@@ -685,6 +726,7 @@ namespace GVFS.Common.Sparse
                 case ConeChange.ApplyFailed:
                 case ConeChange.UnexpectedException:
                 case ConeChange.DiffFailed:
+                case ConeChange.ConeFileChanged:
                     return true;
 
                 default:
@@ -787,11 +829,12 @@ namespace GVFS.Common.Sparse
                 }
 
                 ConeChange change = ConeChange.UnexpectedException;
+                bool coneFileChangedDuringWrite = false;
                 try
                 {
                     // Git must write the index even when the cone does not change, so that it
                     // sets the skip-worktree bit of each file that is no longer a modified path.
-                    change = this.WriteAndApplyCone(processId, startTime, requestPaths, modifiedPaths, mustRunGit: dehydratedPaths.Count > 0, stopwatch, metadata);
+                    change = this.WriteAndApplyCone(processId, startTime, requestPaths, modifiedPaths, mustRunGit: dehydratedPaths.Count > 0, stopwatch, metadata, out coneFileChangedDuringWrite);
                 }
                 finally
                 {
@@ -799,6 +842,15 @@ namespace GVFS.Common.Sparse
                     {
                         this.FinishDehydrate(dehydratedPaths, indexWritten: change == ConeChange.Applied, metadata);
                     }
+                }
+
+                if (coneFileChangedDuringWrite && IsApplied(change))
+                {
+                    // Git can have read a cone file that this mount did not write.
+                    metadata[ConeFileChangedEventName] = true;
+                    this.indexMayDifferFromCone = true;
+                    this.PublishCone(null);
+                    return ConeChange.ConeFileChanged;
                 }
 
                 if (change == ConeChange.Applied || change == ConeChange.ConeUnchanged)
@@ -819,8 +871,13 @@ namespace GVFS.Common.Sparse
         /// Git when the cone file or the index changes, or when <paramref name="mustRunGit"/>.
         /// The caller holds <see cref="coneLock"/>.
         /// </summary>
-        private ConeChange WriteAndApplyCone(int processId, long startTime, IReadOnlyList<string> requestPaths, List<string> modifiedPaths, bool mustRunGit, Stopwatch stopwatch, EventMetadata metadata)
+        /// <param name="coneFileChangedDuringWrite">
+        /// True when the cone file changed outside this mount while it held the cone file lock.
+        /// Git can then have read the other file.
+        /// </param>
+        private ConeChange WriteAndApplyCone(int processId, long startTime, IReadOnlyList<string> requestPaths, List<string> modifiedPaths, bool mustRunGit, Stopwatch stopwatch, EventMetadata metadata, out bool coneFileChangedDuringWrite)
         {
+            coneFileChangedDuringWrite = false;
             // A modified file that exists keeps its content when Git expands its directory.
             // A deleted file, or a modified folder, does not, unless Git changes only the
             // index. Only those need the list of sparse-directory entries, and only when the
@@ -896,53 +953,91 @@ namespace GVFS.Common.Sparse
 
             using (coneFileLock)
             {
-                bool coneFileExisted = this.fileSystem.FileExists(this.sparseCheckoutPath);
-                ConeFileWriteResult writeResult = this.coneFileWriter.Write(this.sparseCheckoutPath, cone, out string backupPath, out Exception writeError);
-                metadata.Add("WriteResult", writeResult.ToString());
-                bool keepBackup = false;
-                try
+                bool changedBeforeWrite = this.BeginConeFileWrite(metadata, out string contentBeforeWrite, out bool contentBeforeWriteKnown);
+                ConeChange change = this.WriteConeFileAndApply(processId, startTime, requestPaths, cone, hiddenSet, mustRunGit, changedBeforeWrite, contentBeforeWrite, contentBeforeWriteKnown, metadata);
+                coneFileChangedDuringWrite = this.EndConeFileWrite();
+                return change;
+            }
+        }
+
+        /// <summary>
+        /// The part of <see cref="WriteAndApplyCone"/> that holds the cone file lock: write the
+        /// cone file, and run Git when the cone file or the index changes. If Git fails, restore
+        /// the previous cone file.
+        /// </summary>
+        private ConeChange WriteConeFileAndApply(
+            int processId,
+            long startTime,
+            IReadOnlyList<string> requestPaths,
+            ConePatternSet cone,
+            HashSet<string> hiddenSet,
+            bool mustRunGit,
+            bool changedBeforeWrite,
+            string contentBeforeWrite,
+            bool contentBeforeWriteKnown,
+            EventMetadata metadata)
+        {
+            bool coneFileExisted = this.fileSystem.FileExists(this.sparseCheckoutPath);
+            ConeFileWriteResult writeResult = this.WriteConeFile(cone, out string backupPath, out Exception writeError);
+            metadata.Add("WriteResult", writeResult.ToString());
+            bool keepBackup = false;
+            try
+            {
+                if (writeResult == ConeFileWriteResult.Failed)
                 {
-                    if (writeResult == ConeFileWriteResult.Failed)
-                    {
-                        metadata.Add("WriteError", writeError?.ToString());
-                        return ConeChange.WriteFailed;
-                    }
+                    metadata.Add("WriteError", writeError?.ToString());
+                    return ConeChange.WriteFailed;
+                }
 
-                    this.hiddenModifiedPaths = hiddenSet;
-                    this.coneFileMayBeStale = false;
-                    if (writeResult == ConeFileWriteResult.Unchanged && !this.indexMayDifferFromCone && !mustRunGit)
-                    {
-                        this.AddTransientPaths(processId, startTime, requestPaths);
-                        this.PublishCone(cone);
-                        return ConeChange.ConeUnchanged;
-                    }
-
-                    // Until Git succeeds, the index can differ from the cone file.
-                    this.indexMayDifferFromCone = true;
-                    if (!this.TryApplyConeToIndex(metadata))
-                    {
-                        keepBackup = !this.TryRollBack(writeResult, coneFileExisted, backupPath, metadata);
-                        this.coneFileMayBeStale = keepBackup;
-                        if (keepBackup)
-                        {
-                            // The cone file now has directories that the index did not expand.
-                            this.PublishCone(null);
-                        }
-
-                        return ConeChange.ApplyFailed;
-                    }
-
-                    this.indexMayDifferFromCone = false;
+                this.hiddenModifiedPaths = hiddenSet;
+                this.coneFileMayBeStale = false;
+                if (writeResult == ConeFileWriteResult.Unchanged && !this.indexMayDifferFromCone && !mustRunGit)
+                {
                     this.AddTransientPaths(processId, startTime, requestPaths);
                     this.PublishCone(cone);
-                    return ConeChange.Applied;
+                    return ConeChange.ConeUnchanged;
                 }
-                finally
+
+                // Until Git succeeds, the index can differ from the cone file.
+                this.indexMayDifferFromCone = true;
+                if (!this.TryApplyConeToIndex(metadata))
                 {
-                    if (!keepBackup)
+                    // Notifications for the restore are ignored until the restored content is
+                    // recorded.
+                    this.writingConeFile = true;
+                    try
                     {
-                        this.DeleteBackup(backupPath, metadata);
+                        keepBackup = !this.TryRollBack(writeResult, coneFileExisted, backupPath, metadata);
+                        if (!keepBackup && writeResult == ConeFileWriteResult.Written)
+                        {
+                            this.OnConeFileRolledBack(changedBeforeWrite, contentBeforeWrite, contentBeforeWriteKnown);
+                        }
                     }
+                    finally
+                    {
+                        this.writingConeFile = false;
+                    }
+
+                    this.coneFileMayBeStale = keepBackup;
+                    if (keepBackup)
+                    {
+                        // The cone file now has directories that the index did not expand.
+                        this.PublishCone(null);
+                    }
+
+                    return ConeChange.ApplyFailed;
+                }
+
+                this.indexMayDifferFromCone = false;
+                this.AddTransientPaths(processId, startTime, requestPaths);
+                this.PublishCone(cone);
+                return ConeChange.Applied;
+            }
+            finally
+            {
+                if (!keepBackup)
+                {
+                    this.DeleteBackup(backupPath, metadata);
                 }
             }
         }
@@ -1010,34 +1105,52 @@ namespace GVFS.Common.Sparse
 
             using (coneFileLock)
             {
-                ConeFileWriteResult writeResult = this.coneFileWriter.Write(this.sparseCheckoutPath, cone, out string backupPath, out Exception writeError);
-                metadata.Add("WriteResult", writeResult.ToString());
-
-                // A narrow does not run Git, so it never restores the previous file.
-                this.DeleteBackup(backupPath, metadata);
-
-                switch (writeResult)
+                bool changedBeforeWrite = this.BeginConeFileWrite(metadata, out _, out _);
+                ConeChange change = this.WriteNarrowerConeFile(cone, hasUnappliedPaths, metadata);
+                this.EndConeFileWrite();
+                if (changedBeforeWrite)
                 {
-                    case ConeFileWriteResult.Failed:
-                        metadata.Add("WriteError", writeError?.ToString());
-                        return ConeChange.WriteFailed;
-
-                    case ConeFileWriteResult.Unchanged:
-                        this.coneFileMayBeStale = false;
-                        this.PublishConeIfKnown(cone);
-                        return ConeChange.ConeUnchanged;
-
-                    default:
-                        this.coneFileMayBeStale = false;
-                        if (hasUnappliedPaths)
-                        {
-                            metadata.Add("HasUnappliedPaths", true);
-                            this.indexMayDifferFromCone = true;
-                        }
-
-                        this.PublishConeIfKnown(cone);
-                        return ConeChange.Narrowed;
+                    // A narrow does not run Git, so the next Git command that reads the index must
+                    // apply the cone.
+                    this.SetPending();
                 }
+
+                return change;
+            }
+        }
+
+        /// <summary>
+        /// The part of <see cref="WriteNarrowerCone"/> that holds the cone file lock.
+        /// </summary>
+        private ConeChange WriteNarrowerConeFile(ConePatternSet cone, bool hasUnappliedPaths, EventMetadata metadata)
+        {
+            ConeFileWriteResult writeResult = this.WriteConeFile(cone, out string backupPath, out Exception writeError);
+            metadata.Add("WriteResult", writeResult.ToString());
+
+            // A narrow does not run Git, so it never restores the previous file.
+            this.DeleteBackup(backupPath, metadata);
+
+            switch (writeResult)
+            {
+                case ConeFileWriteResult.Failed:
+                    metadata.Add("WriteError", writeError?.ToString());
+                    return ConeChange.WriteFailed;
+
+                case ConeFileWriteResult.Unchanged:
+                    this.coneFileMayBeStale = false;
+                    this.PublishConeIfKnown(cone);
+                    return ConeChange.ConeUnchanged;
+
+                default:
+                    this.coneFileMayBeStale = false;
+                    if (hasUnappliedPaths)
+                    {
+                        metadata.Add("HasUnappliedPaths", true);
+                        this.indexMayDifferFromCone = true;
+                    }
+
+                    this.PublishConeIfKnown(cone);
+                    return ConeChange.Narrowed;
             }
         }
 
@@ -1666,6 +1779,272 @@ namespace GVFS.Common.Sparse
                     return;
                 }
             }
+        }
+
+        /// <summary>
+        /// Check the cone file before a write. The caller holds <see cref="coneLock"/> and the cone
+        /// file lock. Report a change that this mount did not make, and make Git apply the cone
+        /// after such a change even when the new file has the same content.
+        /// </summary>
+        /// <returns>
+        /// True when the file changed outside this mount since its last write, or when the mount
+        /// cannot read it.
+        /// </returns>
+        private bool BeginConeFileWrite(EventMetadata metadata, out string contentBeforeWrite, out bool contentBeforeWriteKnown)
+        {
+            bool changed = Interlocked.Exchange(ref this.coneFileChangedOutside, 0) != 0;
+            contentBeforeWriteKnown = this.TryReadConeFile(out contentBeforeWrite, out string readError);
+            if (!contentBeforeWriteKnown)
+            {
+                metadata.Add("ConeFileReadError", readError);
+                changed = true;
+            }
+            else if (this.IsOutsideChange(contentBeforeWrite, this.lastWrittenConeContent))
+            {
+                this.ReportConeFileChange("ConeWrite", contentBeforeWrite);
+                changed = true;
+            }
+
+            if (changed)
+            {
+                // Git can have used the other file and changed the index with it.
+                metadata[ConeFileChangedEventName] = true;
+                this.indexMayDifferFromCone = true;
+            }
+
+            return changed;
+        }
+
+        /// <summary>
+        /// Write the cone file, and record the content when the file has it. Notifications for
+        /// this write are ignored. The caller holds <see cref="coneLock"/> and the cone file lock.
+        /// </summary>
+        private ConeFileWriteResult WriteConeFile(ConePatternSet cone, out string backupPath, out Exception writeError)
+        {
+            this.writingConeFile = true;
+            try
+            {
+                ConeFileWriteResult writeResult = this.coneFileWriter.Write(this.sparseCheckoutPath, cone, out backupPath, out writeError);
+                if (writeResult != ConeFileWriteResult.Failed)
+                {
+                    string content = ConeFileWriter.Serialize(cone);
+                    Interlocked.Exchange(ref this.lastWrittenConeByteCount, Encoding.UTF8.GetByteCount(content));
+                    this.lastWrittenConeContent = content;
+                    Volatile.Write(ref this.reportedConeContent, null);
+                }
+
+                return writeResult;
+            }
+            finally
+            {
+                this.writingConeFile = false;
+            }
+        }
+
+        /// <summary>
+        /// The rollback of a failed apply put back the content from before the write.
+        /// </summary>
+        private void OnConeFileRolledBack(bool changedBeforeWrite, string contentBeforeWrite, bool contentBeforeWriteKnown)
+        {
+            if (!contentBeforeWriteKnown)
+            {
+                // The check after the write reads the restored file and finds the change.
+                return;
+            }
+
+            if (changedBeforeWrite)
+            {
+                // The rollback put back a file that this mount did not write. The next write
+                // replaces it, so the mount does not keep it as its own content.
+                this.lastWrittenConeContent = null;
+                Interlocked.Exchange(ref this.coneFileChangedOutside, 1);
+                this.SetPending();
+            }
+            else
+            {
+                this.lastWrittenConeContent = contentBeforeWrite;
+            }
+        }
+
+        /// <summary>
+        /// Check the cone file after a write and a possible rollback. The caller holds
+        /// <see cref="coneLock"/> and the cone file lock.
+        /// </summary>
+        /// <returns>True when the file changed outside this mount since <see cref="BeginConeFileWrite"/>.</returns>
+        private bool EndConeFileWrite()
+        {
+            bool changed = this.CheckForOutsideChange("AfterConeWrite");
+            return changed || Volatile.Read(ref this.coneFileChangedOutside) != 0;
+        }
+
+        /// <summary>
+        /// Read the cone file, and when this mount did not write its content, report the change
+        /// and make a cone change pending. Never throws, because it runs in a file system callback.
+        /// </summary>
+        /// <returns>True when the file changed outside this mount, or when the mount cannot read it.</returns>
+        private bool CheckForOutsideChange(string source)
+        {
+            try
+            {
+                string expectedBeforeRead = this.lastWrittenConeContent;
+                bool read = this.TryReadConeFile(out string content, out string readError);
+                if (this.writingConeFile)
+                {
+                    // A write started after the notification. Its own check reads the file again.
+                    return false;
+                }
+
+                if (!read)
+                {
+                    EventMetadata metadata = this.CreateMetadata(commandId: null);
+                    metadata.Add("Source", source);
+                    metadata.Add("Error", readError);
+                    this.tracer.RelatedWarning(metadata, "Could not read the sparse-checkout file", Keywords.Telemetry);
+
+                    // The next Git command applies the cone, and that write reads the file again.
+                    Interlocked.Exchange(ref this.coneFileChangedOutside, 1);
+                    this.SetPending();
+                    return true;
+                }
+
+                // A write can end between the reads, so the file can have the content of the write
+                // before or after it.
+                if (!this.IsOutsideChange(content, expectedBeforeRead) || !this.IsOutsideChange(content, this.lastWrittenConeContent))
+                {
+                    // The next change is reported again, also when it has the same content.
+                    Volatile.Write(ref this.reportedConeContent, null);
+                    return false;
+                }
+
+                Interlocked.Exchange(ref this.coneFileChangedOutside, 1);
+                this.ReportConeFileChange(source, content);
+                this.SetPending();
+                return true;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                EventMetadata metadata = this.CreateMetadata(commandId: null);
+                metadata.Add("Source", source);
+                metadata.Add("Exception", e.ToString());
+                this.tracer.RelatedWarning(metadata, nameof(this.CheckForOutsideChange) + " failed", Keywords.Telemetry);
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Return true when <paramref name="content"/> (null for no file) is not
+        /// <paramref name="expected"/>, the content that this mount wrote. Before the first write
+        /// of this mount (<paramref name="expected"/> is null), only a file that is not in cone
+        /// mode is a change: the mount then cannot know the earlier content.
+        /// </summary>
+        private bool IsOutsideChange(string content, string expected)
+        {
+            if (expected != null)
+            {
+                return !string.Equals(content, expected, StringComparison.Ordinal);
+            }
+
+            return content != null && !ConeCoverage.TryParseConeFile(content, this.ignoreCase, out _);
+        }
+
+        /// <summary>
+        /// Read the decoded cone file. Return true with null content when the file does not exist.
+        /// Return false when the file cannot be read, is not a regular file, changes during the
+        /// read, or is larger than <see cref="ConeCoverage.MaxConeFileBytes"/> and the last cone of
+        /// this mount. The next cone write replaces such a file.
+        /// </summary>
+        private bool TryReadConeFile(out string content, out string error)
+        {
+            content = null;
+            error = null;
+            try
+            {
+                if (!this.fileSystem.FileExists(this.sparseCheckoutPath))
+                {
+                    if (this.fileSystem.DirectoryExists(this.sparseCheckoutPath))
+                    {
+                        error = "The sparse-checkout file is a directory";
+                        return false;
+                    }
+
+                    return true;
+                }
+
+                if ((this.fileSystem.GetAttributes(this.sparseCheckoutPath) & (FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Directory)) != 0)
+                {
+                    error = "The sparse-checkout file is not a regular file";
+                    return false;
+                }
+
+                using (Stream stream = this.fileSystem.OpenFileStream(this.sparseCheckoutPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.None, false))
+                {
+                    // A cone of this mount can be larger than the limit.
+                    long limit = Math.Max(ConeCoverage.MaxConeFileBytes, Interlocked.Read(ref this.lastWrittenConeByteCount));
+                    long length = stream.Length;
+                    if (length > limit || length >= int.MaxValue)
+                    {
+                        error = $"The sparse-checkout file is larger than {limit} bytes";
+                        return false;
+                    }
+
+                    // One byte more shows that the file grew during the read.
+                    byte[] bytes = new byte[length + 1];
+                    int read = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+                    if (read > length)
+                    {
+                        error = "The sparse-checkout file changed during the read";
+                        return false;
+                    }
+
+                    content = ConeCoverage.DecodeConeFile(bytes.AsSpan(0, read).ToArray());
+                    return true;
+                }
+            }
+            catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException)
+            {
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                error = e.Message;
+                return false;
+            }
+        }
+
+        private void ReportConeFileChange(string source, string content)
+        {
+            // Report each change once, also when the notification and the next write both see it.
+            // The key does not keep the content, which can be large.
+            string key = content == null ? "D" : "C" + content.Length + ":" + StringComparer.Ordinal.GetHashCode(content);
+            if (string.Equals(Interlocked.Exchange(ref this.reportedConeContent, key), key, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            bool coneMode = content != null && ConeCoverage.TryParseConeFile(content, this.ignoreCase, out _);
+            string message;
+            if (content == null)
+            {
+                message = "The sparse-checkout file was deleted outside VFS for Git.";
+            }
+            else if (!coneMode)
+            {
+                message = "The sparse-checkout file was changed outside VFS for Git, and it is not in cone mode. With this file, Git does not use the sparse index.";
+            }
+            else
+            {
+                message = "The sparse-checkout file was changed outside VFS for Git.";
+            }
+
+            EventMetadata metadata = this.CreateMetadata(commandId: null);
+            metadata.Add("Source", source);
+            metadata.Add("Deleted", content == null);
+            metadata.Add("ConeMode", coneMode);
+            metadata.Add("Length", content?.Length ?? 0);
+            metadata.Add(
+                TracingConstants.MessageKey.WarningMessage,
+                message + $" VFS for Git manages this file while {GVFSConstants.GitConfig.AutoSparseIndex} is true. It writes its own cone again at the next Git command that reads the index.");
+            this.tracer.RelatedEvent(EventLevel.Warning, ConeFileChangedEventName, metadata, Keywords.Telemetry);
         }
 
         private void SetPending()
