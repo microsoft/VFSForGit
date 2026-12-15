@@ -1036,6 +1036,14 @@ namespace GVFS.Virtualization
         }
 
         /// <summary>
+        /// The sparse-checkout file (.git/info/sparse-checkout) was written, replaced, or deleted.
+        /// </summary>
+        public virtual void OnSparseCheckoutFileChanged()
+        {
+            Volatile.Read(ref this.workingDirectoryChangeObserver)?.OnSparseCheckoutFileChanged();
+        }
+
+        /// <summary>
         /// Set the receiver of working-tree changes, or null to stop the notifications. The
         /// receiver runs in file system callbacks.
         /// </summary>

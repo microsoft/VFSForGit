@@ -869,6 +869,10 @@ namespace GVFS.UnitTests.Virtualization
             {
                 this.Changes.Add(isFolder ? relativePath + Path.DirectorySeparatorChar : relativePath);
             }
+
+            public void OnSparseCheckoutFileChanged()
+            {
+            }
         }
 
         /// <summary>

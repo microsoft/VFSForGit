@@ -27,6 +27,7 @@ namespace GVFS.UnitTests.Common.Sparse
         private const string Header = "/*\n!/*/\n";
         private const string ConeWithAB = Header + "/A/\n!/A/*/\n/A/B/\n!/A/B/*/\n";
         private const string ConeWithC = Header + "/C/\n!/C/*/\n";
+        private const string ConeFileChangedEvent = "ConeFileChangedOutsideGVFS";
 
         private const int FirstGit = 100;
         private const int SecondGit = 200;
@@ -1805,6 +1806,265 @@ namespace GVFS.UnitTests.Common.Sparse
             this.environment.IsPending.ShouldBeFalse();
         }
 
+        [TestCase]
+        public void HandEditInConeFormIsReportedAndReplacedAtTheNextWrite()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+
+            this.Widen(SecondGit, "A/B/other.txt").ShouldBeTrue();
+
+            this.ConeFile.ShouldEqual(ConeWithAB);
+            this.environment.ConeFilesAtApply.ShouldMatchInOrder(ConeWithAB, ConeWithAB);
+            MockTracer.RecordedEvent changed = this.ConeFileChangedEvents().ShouldContainSingle(recorded => true);
+            changed.Level.ShouldEqual(EventLevel.Warning);
+            changed.Keyword.ShouldEqual(Keywords.Telemetry);
+            changed.Metadata["Source"].ShouldEqual("ConeWrite");
+            changed.Metadata["ConeMode"].ShouldEqual(true);
+            this.LastEvent("ConeWiden").Metadata[ConeFileChangedEvent].ShouldEqual(true);
+        }
+
+        [TestCase]
+        public void NonConeEditMakesAChangePendingAndTheApplyWritesTheCone()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.Narrow(FirstGit).ShouldBeTrue();
+            this.environment.IsPending.ShouldBeFalse();
+
+            this.fileSystem.WriteAllText(SparseCheckoutPath, "*.txt\n");
+            this.manager.OnSparseCheckoutFileChanged();
+
+            this.environment.IsPending.ShouldBeTrue("The next Git command must apply the cone before it reads the index");
+            MockTracer.RecordedEvent changed = this.ConeFileChangedEvents().ShouldContainSingle(recorded => true);
+            changed.Metadata["Source"].ShouldEqual("Notification");
+            changed.Metadata["ConeMode"].ShouldEqual(false);
+
+            this.Apply(SecondGit).ShouldBeTrue();
+
+            this.ConeFile.ShouldEqual(Header);
+            this.environment.ConeFilesAtApply.Last().ShouldEqual(Header);
+            this.environment.IsPending.ShouldBeFalse();
+            this.ConeFileChangedEvents().Length.ShouldEqual(1, "The write must not report the same change again");
+        }
+
+        [TestCase]
+        public void DeletedConeFileIsReportedAndWrittenAgain()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.fileSystem.DeleteFile(SparseCheckoutPath);
+
+            this.manager.OnSparseCheckoutFileChanged();
+
+            this.environment.IsPending.ShouldBeTrue();
+            this.ConeFileChangedEvents().ShouldContainSingle(recorded => true).Metadata["Deleted"].ShouldEqual(true);
+            this.Apply(SecondGit).ShouldBeTrue();
+            this.ConeFile.ShouldEqual(ConeWithAB);
+        }
+
+        [TestCase]
+        public void NotificationForTheMountsOwnWriteIsNotAChange()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+
+            this.manager.OnSparseCheckoutFileChanged();
+
+            this.environment.IsPending.ShouldBeFalse();
+            this.ConeFileChangedEvents().ShouldBeEmpty();
+        }
+
+        [TestCase]
+        public void ChangeWhileGitAppliesTheConeFailsTheWiden()
+        {
+            this.environment.DuringApply = () =>
+            {
+                this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+                this.manager.OnSparseCheckoutFileChanged();
+            };
+
+            // Git can have read the other file, so the hook must not let the command run.
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeFalse();
+
+            this.ConeFileChangedEvents().ShouldContainSingle(recorded => true).Metadata["Source"].ShouldEqual("Notification");
+            this.LastEvent("ConeWiden").Metadata["Result"].ShouldEqual("ConeFileChanged");
+            this.environment.IsPending.ShouldBeTrue();
+
+            this.environment.DuringApply = null;
+            this.Apply(SecondGit).ShouldBeTrue();
+            this.ConeFile.ShouldEqual(ConeWithAB);
+        }
+
+        [TestCase]
+        public void ChangeBeforeAndDuringTheWriteFailsTheWiden()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.Narrow(FirstGit).ShouldBeTrue();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, "*.txt\n");
+            this.environment.DuringApply = () =>
+            {
+                this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+                this.manager.OnSparseCheckoutFileChanged();
+            };
+
+            this.Widen(SecondGit, "A/B/b.txt").ShouldBeFalse();
+
+            this.LastEvent("ConeWiden").Metadata["Result"].ShouldEqual("ConeFileChanged");
+            this.ConeFileChangedEvents().Length.ShouldEqual(2);
+            this.environment.IsPending.ShouldBeTrue();
+        }
+
+        [TestCase]
+        public void ChangeWithoutANotificationIsFoundAfterTheWrite()
+        {
+            this.environment.DuringApply = () => this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeFalse();
+
+            this.ConeFileChangedEvents().ShouldContainSingle(recorded => true).Metadata["Source"].ShouldEqual("AfterConeWrite");
+            this.environment.IsPending.ShouldBeTrue();
+        }
+
+        [TestCase]
+        public void NotificationDuringTheMountsOwnWriteIsIgnored()
+        {
+            this.fileSystem.WriteAllText(SparseCheckoutPath, Header);
+            this.fileSystem.OnRenameTo = path =>
+            {
+                if (path == SparseCheckoutPath)
+                {
+                    this.manager.OnSparseCheckoutFileChanged();
+                }
+            };
+
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+
+            this.ConeFileChangedEvents().ShouldBeEmpty();
+            this.environment.IsPending.ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void ChangeThatIsUndoneStillMakesGitApplyTheCone()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+            this.manager.OnSparseCheckoutFileChanged();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithAB);
+            this.manager.OnSparseCheckoutFileChanged();
+
+            // Git can have used the other file while it was there, so the next request runs Git
+            // although the cone file does not change.
+            this.Widen(SecondGit, "A/B/other.txt").ShouldBeTrue();
+
+            this.environment.ConeFilesAtApply.ShouldMatchInOrder(ConeWithAB, ConeWithAB);
+            this.ConeFileChangedEvents().Length.ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void TheSameChangeAfterAnUndoIsReportedAgain()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+            this.manager.OnSparseCheckoutFileChanged();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithAB);
+            this.manager.OnSparseCheckoutFileChanged();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+            this.manager.OnSparseCheckoutFileChanged();
+
+            this.ConeFileChangedEvents().Length.ShouldEqual(2);
+        }
+
+        [TestCase]
+        public void ChangeThatANarrowFindsMakesAChangePending()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, "*.txt\n");
+
+            this.Narrow(FirstGit).ShouldBeTrue();
+
+            this.ConeFile.ShouldEqual(Header);
+            this.ConeFileChangedEvents().ShouldContainSingle(recorded => true).Metadata["Source"].ShouldEqual("ConeWrite");
+            this.environment.IsPending.ShouldBeTrue("A narrow does not run Git, so the next Git command must apply the cone");
+
+            this.Apply(SecondGit).ShouldBeTrue();
+            this.environment.ConeFilesAtApply.Last().ShouldEqual(Header);
+        }
+
+        [TestCase]
+        public void ConeFileThatCannotBeReadMakesAChangePendingWithoutAReport()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.fileSystem.FailOpenPath = SparseCheckoutPath;
+
+            this.manager.OnSparseCheckoutFileChanged();
+
+            this.environment.IsPending.ShouldBeTrue();
+            this.ConeFileChangedEvents().ShouldBeEmpty();
+            this.tracer.RelatedWarningEvents.ShouldContain(warning => warning.Contains("Could not read the sparse-checkout file"));
+        }
+
+        [TestCase]
+        public void ConeFileLargerThanTheLimitIsNotRead()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, new string('x', (int)ConeCoverage.MaxConeFileBytes + 1));
+
+            this.manager.OnSparseCheckoutFileChanged();
+
+            this.environment.IsPending.ShouldBeTrue();
+            this.tracer.RelatedWarningEvents.ShouldContain(warning => warning.Contains("Could not read the sparse-checkout file"));
+        }
+
+        [TestCase]
+        public void NotificationAfterStopDoesNothing()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.manager.Stop();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, "*.txt\n");
+
+            this.manager.OnSparseCheckoutFileChanged();
+
+            this.environment.IsPending.ShouldBeFalse();
+            this.ConeFileChangedEvents().ShouldBeEmpty();
+        }
+
+        [TestCase]
+        public void FileBeforeTheFirstWriteIsAChangeOnlyWhenItIsNotInConeMode()
+        {
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.ConeFileChangedEvents().ShouldBeEmpty();
+
+            this.manager.Stop();
+            this.manager = this.CreateManager(ignoreCase: false, changeCheckDelayMs: Timeout.Infinite);
+            this.fileSystem.WriteAllText(SparseCheckoutPath, "/.gitattributes\n");
+            this.Widen(SecondGit, "A/B/b.txt").ShouldBeTrue();
+
+            MockTracer.RecordedEvent changed = this.ConeFileChangedEvents().ShouldContainSingle(recorded => true);
+            changed.Metadata["Source"].ShouldEqual("ConeWrite");
+            changed.Metadata["ConeMode"].ShouldEqual(false);
+            this.ConeFile.ShouldEqual(ConeWithAB);
+        }
+
+        [TestCase]
+        public void RollbackOfAHandEditIsNotReportedAgain()
+        {
+            this.Widen(FirstGit, "A/B/b.txt").ShouldBeTrue();
+            this.Narrow(FirstGit).ShouldBeTrue();
+            this.fileSystem.WriteAllText(SparseCheckoutPath, ConeWithC);
+            this.environment.ApplyExitCode = 1;
+
+            this.Widen(SecondGit, "A/B/b.txt").ShouldBeFalse();
+
+            this.ConeFile.ShouldEqual(ConeWithC, "The rollback restores the earlier file");
+            this.ConeFileChangedEvents().Length.ShouldEqual(1);
+            this.environment.IsPending.ShouldBeTrue("The rollback put back a file that the mount did not write");
+
+            this.environment.ApplyExitCode = 0;
+            this.Widen(SecondGit, "A/B/b.txt").ShouldBeTrue();
+
+            this.ConeFile.ShouldEqual(ConeWithAB);
+            this.ConeFileChangedEvents().Length.ShouldEqual(1);
+        }
+
         private string ConeFile => this.fileSystem.ReadAllText(SparseCheckoutPath);
 
         private void UseMaxElapsedBeforeApply(int milliseconds)
@@ -1815,6 +2075,11 @@ namespace GVFS.UnitTests.Common.Sparse
         private AutoSparseIndexConeManager CreateManager(bool ignoreCase, int changeCheckDelayMs, int dehydrateRetryDelayMs = AutoSparseIndexConeManager.DefaultDehydrateRetryDelayMs)
         {
             return new AutoSparseIndexConeManager(this.tracer, this.fileSystem, SparseCheckoutPath, ignoreCase, this.environment, AutoSparseIndexConeManager.DefaultMaxElapsedBeforeApplyMs, changeCheckDelayMs, dehydrateRetryDelayMs);
+        }
+
+        private MockTracer.RecordedEvent[] ConeFileChangedEvents()
+        {
+            return this.tracer.SnapshotRelatedEvents().Where(recorded => recorded.Name == ConeFileChangedEvent).ToArray();
         }
 
         private bool Apply(int processId)
@@ -1846,6 +2111,10 @@ namespace GVFS.UnitTests.Common.Sparse
 
             public string FailRenameTo { get; set; }
 
+            public string FailOpenPath { get; set; }
+
+            public Action<string> OnRenameTo { get; set; }
+
             public override void MoveAndOverwriteFile(string sourcePath, string destinationPath)
             {
                 if (string.Equals(destinationPath, this.FailRenameTo, StringComparison.OrdinalIgnoreCase))
@@ -1854,6 +2123,17 @@ namespace GVFS.UnitTests.Common.Sparse
                 }
 
                 base.MoveAndOverwriteFile(sourcePath, destinationPath);
+                this.OnRenameTo?.Invoke(destinationPath);
+            }
+
+            public override Stream OpenFileStream(string path, FileMode fileMode, FileAccess fileAccess, FileShare shareMode, FileOptions options, bool flushesToDisk)
+            {
+                if (string.Equals(path, this.FailOpenPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new IOException("Injected open failure");
+                }
+
+                return base.OpenFileStream(path, fileMode, fileAccess, shareMode, options, flushesToDisk);
             }
 
             private static MockDirectory CreateRoot()

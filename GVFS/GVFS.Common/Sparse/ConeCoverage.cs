@@ -24,6 +24,12 @@ namespace GVFS.Common.Sparse
     /// </remarks>
     public sealed class ConeCoverage
     {
+        /// <summary>
+        /// A sparse-checkout file larger than this is not read. The hooks and the mount then do
+        /// not trust it.
+        /// </summary>
+        public const long MaxConeFileBytes = 16 * 1024 * 1024;
+
         private const string HeaderInclude = "/*";
         private const string HeaderExclude = "!/*/";
         private const string ParentOnlySuffix = "/*/";

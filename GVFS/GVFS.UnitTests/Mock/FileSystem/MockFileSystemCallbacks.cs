@@ -29,6 +29,12 @@ namespace GVFS.UnitTests.Mock.FileSystem
         public int OnFolderRenamedCallCount { get; set; }
         public int OnIndexFileChangeCallCount { get; set; }
         public int OnLogsHeadChangeCallCount { get; set; }
+        public int OnSparseCheckoutFileChangedCallCount { get; set; }
+
+        public override void OnSparseCheckoutFileChanged()
+        {
+            this.OnSparseCheckoutFileChangedCallCount++;
+        }
 
         public override void OnFileRenamed(string oldRelativePath, string newRelativePath)
         {
@@ -56,6 +62,7 @@ namespace GVFS.UnitTests.Mock.FileSystem
             this.OnIndexFileChangeCallCount = 0;
             this.OnLogsHeadChangeCallCount = 0;
             this.OnFolderRenamedCallCount = 0;
+            this.OnSparseCheckoutFileChangedCallCount = 0;
         }
     }
 }
