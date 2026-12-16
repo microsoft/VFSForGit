@@ -121,8 +121,7 @@ namespace GVFS.Virtualization.Projection
             private const byte BackslashByte = (byte)'\\';
 
             private const string MountWithoutSparseIndexSupport =
-                "To mount without sparse-index support, run 'git -c core.hookspath= config gvfs.auto-sparse-index false' " +
-                "in the 'src' folder of the enlistment. Then run 'gvfs mount', which shows the steps that expand the index.";
+                "To turn the sparse index off, run 'gvfs sparse-index --disable', and then run 'gvfs mount'.";
 
             private readonly ITracer tracer;
             private readonly bool platformSupportsFileMode;

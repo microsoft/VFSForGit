@@ -22,7 +22,7 @@ namespace GVFS.UnitTests.Hooks
             flagReads.ShouldEqual(1);
             message[0].ShouldContain($"Error: VFS for Git stopped 'git sparse-checkout {arguments[0]}'", "gvfs.auto-sparse-index is true");
             message[1].ShouldContain(reason);
-            message.ShouldContain(line => line == "To turn the sparse index off, use the 'gvfs sparse-index' command of a later version of VFS for Git.");
+            message.ShouldContain(line => line == "To turn the sparse index off, run 'gvfs sparse-index --disable'.");
             message.ShouldContain(line => line.Contains("'git sparse-checkout list'"));
         }
 

@@ -69,9 +69,9 @@ namespace GVFS.Mount
 
         public bool CanWriteIndex(int processId)
         {
-            // While the holder waits in its pre-command hook, no other Git command writes the
-            // index. The virtualizer also blocks a rename to .git\index while no Git command
-            // holds the lock.
+            // While the holder waits for the reply (a Git command in its pre-command hook, or
+            // gvfs sparse-index), no other Git command writes the index. The virtualizer also
+            // blocks a rename to .git\index while no Git command holds the lock.
             NamedPipeMessages.LockData holder = this.context.Repository.GVFSLock.GetExternalHolder();
             return holder != null && holder.PID == processId;
         }
