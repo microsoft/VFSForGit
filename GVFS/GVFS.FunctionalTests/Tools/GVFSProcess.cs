@@ -34,16 +34,17 @@ namespace GVFS.FunctionalTests.Tools
             this.serviceName = serviceName;
         }
 
-        public void Clone(string repositorySource, string branchToCheckout, bool skipPrefetch)
+        public string Clone(string repositorySource, string branchToCheckout, bool skipPrefetch, string extraOptions = null)
         {
             string args = string.Format(
-                "clone \"{0}\" \"{1}\" --branch \"{2}\" --local-cache-path \"{3}\" {4}",
+                "clone \"{0}\" \"{1}\" --branch \"{2}\" --local-cache-path \"{3}\" {4} {5}",
                 repositorySource,
                 this.enlistmentRoot,
                 branchToCheckout,
                 this.localCacheRoot,
-                skipPrefetch ? "--no-prefetch" : string.Empty);
-            this.CallGVFS(args, expectedExitCode: SuccessExitCode);
+                skipPrefetch ? "--no-prefetch" : string.Empty,
+                extraOptions ?? string.Empty);
+            return this.CallGVFS(args, expectedExitCode: SuccessExitCode);
         }
 
         public void Mount(Dictionary<string, string> environmentVariables = null)

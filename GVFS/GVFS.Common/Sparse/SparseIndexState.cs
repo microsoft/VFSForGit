@@ -100,9 +100,11 @@ namespace GVFS.Common.Sparse
     /// every reader uses it.
     /// </para>
     /// <para>
-    /// Only <c>gvfs sparse-index</c> writes and deletes the file. It does this while it holds the
-    /// mount lock, and a mount holds that lock while it runs, so the verb does not change the file
-    /// while a mount runs. The mount refuses to start when the Git config does not agree with the
+    /// Only <c>gvfs sparse-index</c> and <c>gvfs clone --sparse-index</c> write the file, and only
+    /// <c>gvfs sparse-index</c> deletes it. Both do this while they hold the mount lock, and a
+    /// mount holds that lock while it runs, so the file does not change while a mount runs. Clone
+    /// writes the file before the first mount of the new enlistment. The mount refuses
+    /// to start when the Git config does not agree with the
     /// file (see <see cref="GetMismatch"/>). Thus a running mount does what the file records.
     /// While the mount runs, it checks the Git config and the file again when one of them changes
     /// (see <see cref="SparseIndexStateMonitor"/>), and it writes
