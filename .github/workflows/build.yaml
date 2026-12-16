@@ -34,7 +34,7 @@ on:
         required: false
         type: string
       require_sparse_index_tests:
-        description: 'Fail if a sparse-index functional test (AutoSparseIndex*, SparseIndexMountTests, ConeManagementHookTests, SparseCheckoutGuardTests, SparseIndexVerbTests, SparseIndexSettingsDriftTests; not *WithoutGitSupport*) is ignored or skipped, or if none ran'
+        description: 'Fail if a sparse-index functional test (AutoSparseIndex*, SparseIndexMountTests, ConeManagementHookTests, SparseCheckoutGuardTests, SparseIndexVerbTests, SparseIndexSettingsDriftTests, CloneWithSparseIndexTests) is ignored or skipped, or if none ran. Tests for a git without the feature (*WithoutGitSupport*, or a skip reason "This git reports ''feature: vfs-sparse-index''") do not count'
         required: false
         type: boolean
         default: false
@@ -433,7 +433,7 @@ jobs:
         $all = [ordered]@{ passed = 0; failed = 0; ignored = 0 }
         $sparse = [ordered]@{ passed = 0; failed = 0; ignored = 0 }
         $fixtures = @{}
-        $sparseFixtures = 'SparseIndexMountTests', 'ConeManagementHookTests', 'SparseCheckoutGuardTests', 'SparseIndexVerbTests', 'SparseIndexSettingsDriftTests'
+        $sparseFixtures = 'SparseIndexMountTests', 'ConeManagementHookTests', 'SparseCheckoutGuardTests', 'SparseIndexVerbTests', 'SparseIndexSettingsDriftTests', 'CloneWithSparseIndexTests'
         $slices = Get-ChildItem results -Recurse -Filter TestResult.xml
         foreach ($file in $slices) {
           [xml]$xml = Get-Content $file.FullName -Raw
@@ -441,8 +441,11 @@ jobs:
             $outcome = switch ($case.result) { 'Passed' { 'passed' } 'Failed' { 'failed' } default { 'ignored' } }
             $all[$outcome]++
             $fixture = ($case.classname -split '\.')[-1]
-            # *WithoutGitSupport* fixtures test a git without the feature, so they skip themselves here.
-            $isSparse = ($fixture -like 'AutoSparseIndex*' -or $fixture -in $sparseFixtures) -and $fixture -notlike '*WithoutGitSupport*'
+            # A test for a git without the feature skips itself here: a *WithoutGitSupport* fixture, or a
+            # test whose skip reason says that this git has the feature.
+            $reason = "$($case.SelectSingleNode('reason/message').InnerText)"
+            $skipsWithFeature = $outcome -eq 'ignored' -and $reason -like "*This git reports 'feature: vfs-sparse-index'*"
+            $isSparse = ($fixture -like 'AutoSparseIndex*' -or $fixture -in $sparseFixtures) -and $fixture -notlike '*WithoutGitSupport*' -and -not $skipsWithFeature
             if ($isSparse) {
               $sparse[$outcome]++
               if (-not $fixtures.ContainsKey($fixture)) { $fixtures[$fixture] = [ordered]@{ passed = 0; failed = 0; ignored = 0 } }
