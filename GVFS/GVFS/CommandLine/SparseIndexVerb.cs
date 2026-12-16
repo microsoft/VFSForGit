@@ -227,13 +227,10 @@ namespace GVFS.CommandLine
                     if (worktreeRefusal == null)
                     {
                         this.WriteMessage(tracer, "Turning on the sparse index");
-                        foreach (KeyValuePair<string, string> setting in SparseIndexOptIn.EnableSettings)
+                        string settingsError = SparseIndexEnableSteps.SetSettings(git);
+                        if (settingsError != null)
                         {
-                            GitProcess.Result result = git.SetInLocalConfig(setting.Key, setting.Value);
-                            if (result.ExitCodeIsFailure)
-                            {
-                                this.Fail(tracer, $"Error: Cannot set {setting.Key}: {result.Errors}{Environment.NewLine}{GetUndoMessage(enable: true)}");
-                            }
+                            this.Fail(tracer, settingsError + Environment.NewLine + GetUndoMessage(enable: true));
                         }
 
                         this.WriteConeFileOfModifiedPaths(tracer, enlistment, state.IgnoreCase);
@@ -813,14 +810,10 @@ namespace GVFS.CommandLine
 
         private void WriteRecordOrExit(ITracer tracer, GVFSEnlistment enlistment)
         {
-            string recordPath = SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot);
-            if (!new PhysicalFileSystem().TryWriteTempFileAndRename(recordPath, SparseIndexState.OnContent + Environment.NewLine, out Exception error))
+            string error = SparseIndexEnableSteps.WriteRecord(tracer, enlistment);
+            if (error != null)
             {
-                EventMetadata metadata = new EventMetadata();
-                metadata.Add("Path", recordPath);
-                metadata.Add("Exception", error?.ToString());
-                tracer.RelatedError(metadata, "Cannot write the sparse-index state file");
-                this.Fail(tracer, $"Error: Cannot write '{recordPath}': {error?.Message}{Environment.NewLine}{GetUndoMessage(enable: true)}");
+                this.Fail(tracer, error + Environment.NewLine + GetUndoMessage(enable: true));
             }
         }
 
@@ -848,20 +841,10 @@ namespace GVFS.CommandLine
                 }
             }
 
-            string sparseCheckoutPath = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(enlistment);
-            Directory.CreateDirectory(Path.GetDirectoryName(sparseCheckoutPath));
-            ConeFileWriteResult writeResult = new ConeFileWriter(fileSystem).Write(sparseCheckoutPath, cone, out string backupPath, out Exception writeError);
-            if (writeResult == ConeFileWriteResult.Failed)
+            string writeError = SparseIndexEnableSteps.WriteConeFile(tracer, enlistment, cone);
+            if (writeError != null)
             {
-                EventMetadata metadata = new EventMetadata();
-                metadata.Add("Exception", writeError?.ToString());
-                tracer.RelatedError(metadata, "Cannot write the cone file");
-                this.Fail(tracer, $"Error: Cannot write '{sparseCheckoutPath}': {writeError?.Message}{Environment.NewLine}{GetUndoMessage(enable: true)}");
-            }
-
-            if (backupPath != null)
-            {
-                fileSystem.TryDeleteFile(backupPath);
+                this.Fail(tracer, writeError + Environment.NewLine + GetUndoMessage(enable: true));
             }
         }
 
