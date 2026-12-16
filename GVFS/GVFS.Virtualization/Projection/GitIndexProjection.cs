@@ -3,6 +3,7 @@ using GVFS.Common.Database;
 using GVFS.Common.Git;
 using GVFS.Common.Http;
 using GVFS.Common.NamedPipes;
+using GVFS.Common.Sparse;
 using GVFS.Common.Tracing;
 using GVFS.Virtualization.Background;
 using GVFS.Virtualization.BlobSize;
@@ -64,8 +65,8 @@ namespace GVFS.Virtualization.Projection
         private ReaderWriterLockSlim projectionReadWriteLock;
         private ManualResetEventSlim projectionParseComplete;
 
-        // Not null when gvfs.auto-sparse-index is true: the projection expands the sparse-directory
-        // entries of a sparse index. Null when it is false: the projection rejects a sparse index.
+        // Not null when the sparse-index state file records "on" (see SparseIndexState): the projection
+        // expands the sparse-directory entries of a sparse index. Null otherwise: the projection rejects a sparse index.
         private SparseDirectoryExpander sparseDirectoryExpander;
 
         // True when the last projection build expanded at least one sparse-directory entry
@@ -130,8 +131,7 @@ namespace GVFS.Virtualization.Projection
             this.rootSparseFolder = new SparseFolderData();
             this.ClearProjectionCaches();
 
-            if (this.context.Repository != null &&
-                this.context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.AutoSparseIndex, GVFSConstants.GitConfig.AutoSparseIndexDefault))
+            if (this.context.Repository != null && this.IsSparseIndexRecordOn())
             {
                 this.sparseDirectoryExpander = new SparseDirectoryExpander(
                     this.context.Tracer,
@@ -406,8 +406,9 @@ namespace GVFS.Virtualization.Projection
         }
 
         /// <summary>
-        /// True when <c>gvfs.auto-sparse-index</c> was true when the projection was created, so
-        /// the projection expands the sparse-directory entries of a sparse index.
+        /// True when the sparse-index state file recorded "on" when the projection was created
+        /// (see <see cref="SparseIndexState"/>), so the projection expands the sparse-directory
+        /// entries of a sparse index.
         /// </summary>
         public bool IsSparseIndexSupportEnabled => this.sparseDirectoryExpander != null;
 
@@ -998,6 +999,23 @@ namespace GVFS.Virtualization.Projection
                     ? GitIndexParser.SparseDirectoryHandling.Accept
                     : GitIndexParser.SparseDirectoryHandling.Reject;
             }
+        }
+
+        /// <summary>
+        /// Return true when the sparse-index state file records "on". The mount refuses to start
+        /// when the Git config does not agree with the file, so the file is the value that the
+        /// mount and the hooks use.
+        /// </summary>
+        private bool IsSparseIndexRecordOn()
+        {
+            GVFS.Common.FileSystem.PhysicalFileSystem fileSystem = this.context.FileSystem;
+            if (fileSystem == null || this.context.Enlistment == null)
+            {
+                return false;
+            }
+
+            string recordPath = SparseIndexState.GetRecordPath(this.context.Enlistment.PrimaryDotGVFSRoot);
+            return SparseIndexState.ReadRecord(recordPath, path => fileSystem.FileExists(path) ? fileSystem.ReadAllText(path) : null) == SparseIndexMode.On;
         }
 
         /// <summary>

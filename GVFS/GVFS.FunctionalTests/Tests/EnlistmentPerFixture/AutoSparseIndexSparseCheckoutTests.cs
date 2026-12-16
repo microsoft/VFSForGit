@@ -9,7 +9,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
 {
     /// <summary>
     /// Functional tests for <c>git sparse-checkout</c> and for changes to the cone file that the
-    /// mount did not make, while <c>gvfs.auto-sparse-index</c> is true and the index is sparse.
+    /// mount did not make, while the sparse index is on and the index is sparse.
     /// </summary>
     [TestFixture]
     public class AutoSparseIndexSparseCheckoutTests : AutoSparseIndexTestsBase

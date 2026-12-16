@@ -7,9 +7,10 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
 {
     /// <summary>
     /// Functional tests for the pre-command hook check of <c>git sparse-checkout</c>. They do not
-    /// need a Git with the sparse-index feature: the hook decides from <c>gvfs.auto-sparse-index</c>
-    /// alone. The tests run in order, because the last one lets Git change the sparse-checkout
-    /// state of the enlistment.
+    /// need a Git with the sparse-index feature. The enlistment has no sparse-index state file, so
+    /// the tests set <c>gvfs.auto-sparse-index</c> by hand: the settings then do not agree, and
+    /// the hook stops the subcommands that change the cone. The tests run in order, because the
+    /// last one lets Git change the sparse-checkout state of the enlistment.
     /// </summary>
     [TestFixture]
     public class SparseCheckoutGuardTests : TestsWithEnlistmentPerFixture

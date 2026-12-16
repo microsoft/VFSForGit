@@ -57,8 +57,8 @@ namespace GVFS.Virtualization.Projection
             public enum SparseDirectoryHandling
             {
                 /// <summary>
-                /// Throw <see cref="SparseIndexNotSupportedException"/>. The default, when
-                /// gvfs.auto-sparse-index is false.
+                /// Throw <see cref="SparseIndexNotSupportedException"/>. The default, when the
+                /// sparse-index state file does not record "on".
                 /// </summary>
                 Reject,
 
@@ -263,8 +263,9 @@ namespace GVFS.Virtualization.Projection
                 // entry whose tree it cannot read. It also deletes the persisted projection.
                 return
                     $"The git index contains the sparse-directory entry '{EscapeForDisplay(entryPath)}'. " +
-                    "VFS for Git does not support a sparse index (git config index.sparse) while gvfs.auto-sparse-index is off. " +
-                    "To expand the index to the full format, run 'gvfs sparse-index --disable', and then run 'gvfs mount'.";
+                    "VFS for Git does not support a sparse index (git config index.sparse) while the sparse index is off for this enlistment. " +
+                    "To expand the index to the full format, run 'gvfs sparse-index --disable', and then run 'gvfs mount'. " +
+                    "To keep the sparse index, run 'gvfs sparse-index --enable'.";
             }
 
             /// <summary>
