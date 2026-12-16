@@ -38,6 +38,92 @@ namespace GVFS.UnitTests.Git
         [TearDown]
         public void ClearRetryState() => RetryCircuitBreaker.Reset();
 
+        [TestCase("header", true)]
+        [TestCase("length", true)]
+        [TestCase("overflow", true)]
+        [TestCase("range", true)]
+        [TestCase("tail", true)]
+        [TestCase("header", false)]
+        [TestCase("tail", false)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void OrdinaryFramingFailureKeepsTheCompletePredecessor(string damage, bool trustIndex)
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            using MemoryStream response = CreatePrefetchResponse(2, 2);
+            byte[] bytes = response.ToArray();
+            switch (damage)
+            {
+                case "header": bytes = bytes.Take(45).ToArray(); break;
+                case "length": BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(42), -1); break;
+                case "overflow": BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(42), long.MaxValue - 1); break;
+                case "range": BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(34), 253402300800); break;
+                case "tail": bytes = bytes.Append((byte)255).ToArray(); break;
+            }
+            requestor.Streams.Enqueue(new MemoryStream(bytes));
+            requestor.Streams.Enqueue(CreatePrefetchResponse(0));
+            CompletionFileSystem fileSystem = new CompletionFileSystem();
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+
+            Assert.That(objects.TryDownloadPrefetchPacks(null, 0, trustIndex, out List<string> indexes), Is.True);
+            Assert.That(indexes, Has.Count.EqualTo(1));
+            Assert.That(objects.IndexCalls, Is.EqualTo(trustIndex ? 0 : 1));
+            Assert.That(fileSystem.Moves, Has.Count.EqualTo(2));
+            Assert.That(fileSystem.Paths.Any(path => path.EndsWith(".incomplete", StringComparison.Ordinal)), Is.False);
+            Assert.That(requestor.Requests, Has.Count.EqualTo(2));
+            Assert.That(requestor.Requests[1].Query, Is.EqualTo("?lastPackTimestamp=1"));
+            Assert.That(tracer.StartActivityTracer.StopMetadata.Single()["LatestPrefetchPackTimestamp"], Is.EqualTo(1L));
+        }
+
+        [Test]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void FailedPublicationKeepsItsMarkerWhenTheDestinationPackSurvives()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGitProcess process = new MockGitProcess();
+            process.SetExpectedCommandResult("config ", () => new GitProcess.Result("false", "", 0), matchPrefix: true);
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment(process);
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            using MemoryStream response = CreatePrefetchResponse(1);
+            byte[] bytes = response.ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(8), 20);
+            requestor.Streams.Enqueue(new MemoryStream(bytes));
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                MoveFailureForPath = (source, target) => target.EndsWith(".idx", StringComparison.Ordinal)
+                    ? new Win32Exception(5, "index publication failed") : null,
+                DeleteFailureForPath = path => Path.GetDirectoryName(path) == enlistment.GitPackRoot
+                    && path.EndsWith(".pack", StringComparison.Ordinal)
+                    ? new IOException("rollback pack deletion blocked") : null,
+            };
+            string baseline = Path.Combine(enlistment.GitPackRoot, "prefetch-5-existing.pack");
+            fileSystem.AddFile(baseline, new byte[] { 1 });
+            fileSystem.AddFile(Path.ChangeExtension(baseline, ".idx"), new byte[] { 2 });
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem)
+            {
+                PackFiles = fileSystem.PackFiles,
+            };
+
+            Assert.That(objects.TryDownloadPrefetchPacks(null, 5, true, out List<string> indexes), Is.False);
+            Assert.That(indexes, Is.Empty);
+            Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+            string destination = fileSystem.Moves.Single(path => path.EndsWith(".pack", StringComparison.Ordinal));
+            Assert.That(fileSystem.FileExists(destination), Is.True);
+            Assert.That(fileSystem.FileExists(Path.ChangeExtension(destination, ".incomplete")), Is.True);
+            Assert.That(tracer.StartActivityTracer.StopMetadata.Single()["LatestPrefetchPackTimestamp"], Is.EqualTo(5L));
+
+            requestor.Streams.Enqueue(new MemoryStream(new byte[] { 0 }));
+            requestor.Streams.Enqueue(new MemoryStream(new byte[] { 0 }));
+            using GitRepo repository = new GitRepo(tracer, enlistment, fileSystem, () => new DisabledPrefetchConfigRepo(tracer));
+            PrefetchStep step = new PrefetchStep(new GVFSContext(tracer, fileSystem, repository, enlistment), objects, requireCacheLock: false);
+            Assert.That(step.TryPrefetchCommitsAndTrees(out string _, process), Is.False);
+            Assert.That(objects.IndexCalls, Is.Zero);
+            Assert.That(requestor.Requests, Has.Count.EqualTo(3));
+            Assert.That(requestor.Requests.Skip(1).All(uri => uri.Query == "?lastPackTimestamp=5"), Is.True);
+            Assert.That(fileSystem.FileExists(Path.ChangeExtension(destination, ".incomplete")), Is.True);
+        }
+
         [TestCase(false, true, true, true, true, 0)]
         [TestCase(true, false, false, true, true, 0)]
         [TestCase(true, true, false, true, false, 0)]
@@ -72,6 +158,13 @@ namespace GVFS.UnitTests.Git
             {
                 Assert.That(tracer.StartActivityTracer.RelatedWarningEvents.Any(
                     warning => warning.Contains("\"Phase\":\"PackValidation\"", StringComparison.Ordinal)), Is.True);
+                string[] stagedPacks = fileSystem.Paths.Where(
+                    path => path.Contains("tempPacks", StringComparison.Ordinal) && path.EndsWith(".pack", StringComparison.Ordinal)).ToArray();
+                Assert.That(stagedPacks, Has.Length.EqualTo(2));
+                if (trustIndex)
+                {
+                    Assert.That(stagedPacks.All(path => fileSystem.FileExists(Path.ChangeExtension(path, ".idx"))), Is.True);
+                }
                 objects.PackFiles = fileSystem.PackFiles;
                 objects.DeleteStaleTempPrefetchPackAndIdxs();
                 Assert.That(fileSystem.Paths.Any(path => path.Contains("tempPacks", StringComparison.Ordinal)), Is.False);
@@ -110,26 +203,34 @@ namespace GVFS.UnitTests.Git
             Assert.That(tracer.StartActivityTracer.StopMetadata.Single()["LatestPrefetchPackTimestamp"], Is.EqualTo(0L));
         }
 
-        [TestCase(false)]
-        [TestCase(true)]
+        [TestCase(false, false)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
         [Category(CategoryConstants.ExceptionExpected)]
-        public void MismatchedCompleteIndexUsesOnlyTheControlledRecoveryPath(bool cleanupFails)
+        public void MismatchedCompleteIndexUsesOnlyTheControlledRecoveryPath(bool cleanupFails, bool misleadingExistence)
         {
             using MockTracer tracer = new MockTracer();
             MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
             using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
             PackTestData pair = new PackTestData(PackTestData.Create().Pack, PackTestData.Create(1).Index);
             requestor.Streams.Enqueue(CreateValidatedPrefetchResponse(1, pair));
+            bool deletedBeforeGeneration = false;
             CompletionFileSystem fileSystem = new CompletionFileSystem
             {
-                DeleteFailureForPath = path => cleanupFails && path.EndsWith(".idx", StringComparison.Ordinal)
+                DeleteFailureForPath = path => cleanupFails && path.Contains("tempPacks", StringComparison.Ordinal)
+                    && path.EndsWith(".idx", StringComparison.Ordinal)
                     ? new IOException("validation cleanup failed") : null,
             };
+            if (misleadingExistence)
+            {
+                fileSystem.OnFileExists = path => !path.Contains("tempPacks", StringComparison.Ordinal)
+                    && fileSystem.Paths.Contains(path);
+            }
             CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem)
             {
                 IndexResult = path =>
                 {
-                    Assert.That(fileSystem.DeletedPaths, Does.Contain(Path.ChangeExtension(path, ".idx")));
+                    deletedBeforeGeneration = fileSystem.DeletedPaths.Contains(Path.ChangeExtension(path, ".idx"));
                     return new GitProcess.Result("", "", 0);
                 },
             };
@@ -138,6 +239,7 @@ namespace GVFS.UnitTests.Git
             Assert.That(requestor.Requests, Has.Count.EqualTo(1));
             Assert.That(indexes, Has.Count.EqualTo(cleanupFails ? 0 : 1));
             Assert.That(fileSystem.Moves, Has.Count.EqualTo(cleanupFails ? 0 : 2));
+            if (!cleanupFails) Assert.That(deletedBeforeGeneration, Is.True);
             string warning = tracer.StartActivityTracer.RelatedWarningEvents.Single(
                 value => value.Contains("\"Phase\":\"SuppliedIndexValidation\"", StringComparison.Ordinal));
             Assert.That(warning, Does.Contain("\"ValidationStatus\":\"Malformed\""));
@@ -212,9 +314,17 @@ namespace GVFS.UnitTests.Git
             TaskCompletionSource<bool> started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<bool> received = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<bool> release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<bool> validationEntered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<bool> releaseValidation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource<bool> allValidated = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ConcurrentDictionary<string, int> opens = new ConcurrentDictionary<string, int>();
+            object peakLock = new object();
             int active = 0;
             int writers = 0;
             int peak = 0;
+            int activeValidations = 0;
+            int validationPeak = 0;
+            int indexValidations = 0;
             CompletionFileSystem fileSystem = new CompletionFileSystem
             {
                 WriterOpened = path =>
@@ -222,30 +332,69 @@ namespace GVFS.UnitTests.Git
                     if ((path.EndsWith(".pack", StringComparison.Ordinal) || path.EndsWith(".idx", StringComparison.Ordinal))
                         && Interlocked.Increment(ref writers) == 24) received.TrySetResult(true);
                 },
+                ReadFailureForPath = path =>
+                {
+                    if (opens.AddOrUpdate(path, 1, (_, count) => count + 1) != 2) return null;
+                    if (path.EndsWith(".pack", StringComparison.Ordinal))
+                    {
+                        int count = Interlocked.Increment(ref activeValidations);
+                        lock (peakLock) validationPeak = Math.Max(validationPeak, count);
+                        if (count == 2) validationEntered.TrySetResult(true);
+                        try { releaseValidation.Task.GetAwaiter().GetResult(); }
+                        finally { Interlocked.Decrement(ref activeValidations); }
+                    }
+                    else if (path.EndsWith(".idx", StringComparison.Ordinal) && Interlocked.Increment(ref indexValidations) == 12)
+                    {
+                        allValidated.TrySetResult(true);
+                    }
+                    return null;
+                },
             };
             CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem)
             {
                 IndexResult = _ =>
                 {
                     int count = Interlocked.Increment(ref active);
-                    Interlocked.Exchange(ref peak, Math.Max(Volatile.Read(ref peak), count));
+                    lock (peakLock) peak = Math.Max(peak, count);
                     if (count == 2) started.TrySetResult(true);
                     try { release.Task.GetAwaiter().GetResult(); }
                     finally { Interlocked.Decrement(ref active); }
                     return new GitProcess.Result("", "", 0);
                 },
             };
+            using MockTracer validationTracer = new MockTracer();
+            using StreamingPrefetchRequestor validationRequestor = new StreamingPrefetchRequestor(validationTracer, enlistment);
+            validationRequestor.Streams.Enqueue(CreateValidatedPrefetchResponse(1, PackTestData.Create()));
+            CompletingPrefetchGitObjects validationObjects = new CompletingPrefetchGitObjects(
+                validationTracer, enlistment, validationRequestor, new CompletionFileSystem());
             Task<bool> prefetch = Task.Run(() => objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> _, validatePackContents: true));
+            Task<bool> validationOnly = null;
+            bool succeeded = false;
             try
             {
-                await Task.WhenAll(started.Task, received.Task).WaitAsync(TimeSpan.FromSeconds(10));
+                await Task.WhenAll(validationEntered.Task, received.Task).WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.That(activeValidations, Is.EqualTo(2));
+                Assert.That(objects.IndexCalls, Is.Zero);
+                releaseValidation.TrySetResult(true);
+                await Task.WhenAll(started.Task, allValidated.Task).WaitAsync(TimeSpan.FromSeconds(10));
                 Assert.That(objects.IndexCalls, Is.EqualTo(2));
                 Assert.That(active, Is.EqualTo(2));
                 Assert.That(prefetch.IsCompleted, Is.False);
+                validationOnly = Task.Run(() => validationObjects.TryDownloadPrefetchPacks(
+                    null, 0, true, out List<string> _, validatePackContents: true));
+                Assert.That(await validationOnly.WaitAsync(TimeSpan.FromSeconds(10)), Is.True);
+                Assert.That(validationObjects.IndexCalls, Is.Zero);
             }
-            finally { release.TrySetResult(true); }
-            Assert.That(await prefetch.WaitAsync(TimeSpan.FromSeconds(10)), Is.True);
+            finally
+            {
+                releaseValidation.TrySetResult(true);
+                release.TrySetResult(true);
+                succeeded = await prefetch.WaitAsync(TimeSpan.FromSeconds(10));
+                if (validationOnly != null) await validationOnly.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            Assert.That(succeeded, Is.True);
             Assert.That(peak, Is.EqualTo(2));
+            Assert.That(validationPeak, Is.EqualTo(2));
             Assert.That(objects.IndexCalls, Is.EqualTo(12));
         }
 
@@ -318,8 +467,11 @@ namespace GVFS.UnitTests.Git
             Assert.That(indexes, Is.Empty);
             Assert.That(fileSystem.Moves, Is.Empty);
             Assert.That(reads, Is.EqualTo(2));
+            string phase = extension == ".pack" ? "PackValidation" : "SuppliedIndexValidation";
             Assert.That(tracer.StartActivityTracer.RelatedWarningEvents.Any(
-                value => value.Contains("\"Phase\":", StringComparison.Ordinal) && value.Contains("validation device failure", StringComparison.Ordinal)), Is.True);
+                value => value.Contains($"\"Phase\":\"{phase}\"", StringComparison.Ordinal)
+                    && value.Contains("\"RecoveryAction\":\"AbortLocalIO\"", StringComparison.Ordinal)
+                    && value.Contains("validation device failure", StringComparison.Ordinal)), Is.True);
         }
 
         [Test]
@@ -1051,6 +1203,9 @@ namespace GVFS.UnitTests.Git
             Assert.That(objects.IndexCalls, Is.EqualTo(1));
             Assert.That(indexes, Has.Count.EqualTo(1));
             Assert.That(fileSystem.Moves, Has.Count.EqualTo(2));
+            Assert.That(tracer.StartActivityTracer.StopMetadata.Single()["SuppliedIndexFallbacks"], Is.EqualTo(1L));
+            Assert.That(tracer.StartActivityTracer.RelatedWarningEvents.Any(
+                value => value.Contains("\"Phase\":\"SuppliedIndexValidation\"", StringComparison.Ordinal)), Is.False);
         }
 
         [TestCase(true, 2)]
@@ -1259,7 +1414,8 @@ namespace GVFS.UnitTests.Git
 
             Assert.That(indexes, Is.Empty);
             Assert.That(requestor.Requests, Has.Count.EqualTo(1));
-            Assert.That(fileSystem.DeletedPaths.Any(path => path.EndsWith(".incomplete", StringComparison.Ordinal)), Is.EqualTo(!failCleanup));
+            Assert.That(fileSystem.DeletedPaths.Any(path => path.EndsWith(".incomplete", StringComparison.Ordinal)), Is.False);
+            Assert.That(fileSystem.Paths.Any(path => path.EndsWith(".incomplete", StringComparison.Ordinal)), Is.True);
             Assert.That(tracer.StartActivityTracer.StopMetadata.Single()["LatestPrefetchPackTimestamp"], Is.EqualTo(0L));
             if (failCleanup)
             {
@@ -1653,9 +1809,10 @@ namespace GVFS.UnitTests.Git
                 {
                     lock (this.files)
                     {
-                        if (this.MoveFailure != null)
+                        Exception moveFailure = this.MoveFailureForPath?.Invoke(source, target) ?? this.MoveFailure;
+                        if (moveFailure != null)
                         {
-                            throw this.MoveFailure;
+                            throw moveFailure;
                         }
 
                         this.Moves.Add(target);
@@ -1673,6 +1830,7 @@ namespace GVFS.UnitTests.Git
             public Exception DeleteFailure { get; set; }
             public Func<string, Exception> DeleteFailureForPath { get; set; }
             public Exception MoveFailure { get; set; }
+            public Func<string, string, Exception> MoveFailureForPath { get; set; }
             public Exception RestoreFailure { get; set; }
             public bool ReadOnlyIndex { get; set; }
             public Action<string> WriterOpened { get; set; }

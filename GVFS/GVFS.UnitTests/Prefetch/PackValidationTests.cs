@@ -139,6 +139,15 @@ namespace GVFS.UnitTests.Prefetch
             Assert.That(result.Error, Does.Contain("large offset is outside"));
         }
 
+        [Test]
+        public void EnvelopeRejectsUnaddressableLargeTablesWithBoundedReads()
+        {
+            using SparseIndexStream stream = new SparseIndexStream(0x80000001, 0x80000001);
+            Assert.That(PackIndexValidator.Validate(stream, PackIndexValidationLevel.Envelope).Status,
+                Is.EqualTo(PackValidationStatus.Malformed));
+            Assert.That(stream.BytesRead, Is.EqualTo(1032));
+        }
+
         [TestCase(0)]
         [TestCase(4)]
         public void DoesNotGuessLegacyIndexesFromUnknownHeaders(int byteOffset)
@@ -233,6 +242,65 @@ namespace GVFS.UnitTests.Prefetch
                 this.BytesRead += received;
                 return received;
             }
+        }
+
+        private sealed class SparseIndexStream : Stream
+            {
+                private readonly byte[] header = new byte[1032];
+                private long position;
+
+                public SparseIndexStream(uint count, long largeCount)
+                {
+                    PackTestData.SetUInt32(this.header, 0, 0xff744f63);
+                    PackTestData.SetUInt32(this.header, 4, 2);
+                    for (int i = 0; i < 256; i++) PackTestData.SetUInt32(this.header, 8 + (i * 4), count);
+                    this.Length = checked(1072 + (28L * count) + (8 * largeCount));
+                }
+
+                public int BytesRead { get; private set; }
+                public override bool CanRead => true;
+                public override bool CanSeek => true;
+                public override bool CanWrite => false;
+                public override long Length { get; }
+                public override long Position
+                {
+                    get => this.position;
+                    set
+                    {
+                        if (value < 0 || value > this.Length) throw new ArgumentOutOfRangeException(nameof(value));
+                        this.position = value;
+                    }
+                }
+
+                public override int Read(Span<byte> buffer)
+                {
+                    int count = (int)Math.Min(buffer.Length, this.Length - this.position);
+                    buffer.Slice(0, count).Clear();
+                    if (this.position < this.header.Length)
+                    {
+                        int fromHeader = Math.Min(count, this.header.Length - (int)this.position);
+                        this.header.AsSpan((int)this.position, fromHeader).CopyTo(buffer);
+                    }
+                    this.position += count;
+                    this.BytesRead += count;
+                    return count;
+                }
+
+                public override int Read(byte[] buffer, int offset, int count) => this.Read(buffer.AsSpan(offset, count));
+                public override long Seek(long offset, SeekOrigin origin)
+                {
+                    this.Position = origin switch
+                    {
+                        SeekOrigin.Begin => offset,
+                        SeekOrigin.Current => checked(this.Position + offset),
+                        SeekOrigin.End => checked(this.Length + offset),
+                        _ => throw new ArgumentOutOfRangeException(nameof(origin)),
+                    };
+                    return this.Position;
+                }
+                public override void Flush() => throw new NotSupportedException();
+                public override void SetLength(long value) => throw new NotSupportedException();
+                public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
     }
 }

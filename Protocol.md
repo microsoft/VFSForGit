@@ -155,6 +155,8 @@ Each download uses fresh staging files.
 The client retains incomplete markers until response parsing establishes a safe timestamp order.
 A disordered response cannot advance an accepted checkpoint.
 Normal interruption preserves only complete accepted predecessor pairs.
+An incomplete supplied-index transfer requires a new download of the current pair in both trust modes.
+An abrupt process stop during response parsing can require a new download of complete predecessor pairs.
 
 The configuration `gvfs.validate-prefetch-packs` defaults to `false`.
 This soak gate controls new pack and supplied-index content checks, not the framing requirements.
@@ -173,7 +175,8 @@ Incomplete framing and local I/O failures do not use that content-error recovery
 The checks use bounded memory.
 Full pack hashes require a sequential pack read.
 Index structural checks require linear table reads.
-The client checks every large-offset value, including values without a distinct reference.
+The client checks every large-offset slot, including slots that no offset references.
+The 31-bit references limit this table to `2^31` slots.
 Index checksum checks also require a sequential index read.
 Representative latency measurements remain necessary before default enforcement.
 Checksums and offset bounds do not prove object mappings, object boundaries, or CRC correctness against a server that recomputes checksums.

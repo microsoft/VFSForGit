@@ -99,6 +99,7 @@ namespace GVFS.Common.NetworkStreams
                 throw new ArgumentException("The read range exceeds the buffer.");
             }
 
+            ArgumentOutOfRangeException.ThrowIfNegative(this.length);
             int bytesToRead = (int)Math.Min(count, this.length - this.position);
 
             // Some streams like HttpContent.ReadOnlyStream throw InvalidOperationException

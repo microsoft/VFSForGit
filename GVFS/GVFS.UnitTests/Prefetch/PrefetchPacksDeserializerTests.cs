@@ -105,20 +105,38 @@ namespace GVFS.UnitTests.Prefetch
             Assert.Throws<PrefetchFramingException>(() => packs.MoveNext());
         }
 
-        [Test]
-        public void SharedLooseObjectConsumerKeepsMalformedLengthsRetryable()
+        [TestCase(-1L)]
+        [TestCase(long.MinValue)]
+        [TestCase(-4294967296L)]
+        [TestCase(-4294967295L)]
+        public void SharedLooseObjectConsumerKeepsMalformedLengthsRetryable(long length)
         {
             using MemoryStream response = new MemoryStream();
             using (BinaryWriter writer = new BinaryWriter(response, System.Text.Encoding.UTF8, leaveOpen: true))
             {
                 writer.Write(new byte[] { (byte)'G', (byte)'V', (byte)'F', (byte)'S', (byte)' ', 1 });
                 writer.Write(Enumerable.Repeat((byte)1, 20).ToArray());
-                writer.Write(-1L);
+                writer.Write(length);
             }
             response.Position = 0;
             BatchedLooseObjectDeserializer deserializer = new BatchedLooseObjectDeserializer(
                 response, (stream, _) => StreamUtil.CopyToWithBuffer(stream, Stream.Null));
             Assert.Throws<RetryableException>(() => deserializer.ProcessObjects());
+        }
+
+        [Test]
+        public void NonseekableViewsPreserveTheirModeSpecificException()
+        {
+            using NonseekableStream source = new NonseekableStream();
+            using RestrictedStream shared = new RestrictedStream(source, 1);
+            using RestrictedStream strict = new RestrictedStream(source, 1, requireExactLength: true);
+            Assert.Throws<InvalidOperationException>(() => shared.Seek(0, SeekOrigin.End));
+            Assert.Throws<NotSupportedException>(() => strict.Seek(0, SeekOrigin.End));
+        }
+
+        private sealed class NonseekableStream : MemoryStream
+        {
+            public override bool CanSeek => false;
         }
 
         private byte[] CreateResponse()

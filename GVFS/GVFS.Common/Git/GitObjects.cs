@@ -1106,7 +1106,9 @@ namespace GVFS.Common.Git
             {
                 Exception failure = ex is RetryableException ? ex : new FileWriteException("Failed to read the staged pack.", ex);
                 // Retain the pack so existing pack-based stale cleanup can discover the staged pair.
-                this.TraceTempFileFailure(activity, packTempPath, failure, "PackValidation", status, "RejectPack");
+                this.TraceTempFileFailure(
+                    activity, packTempPath, failure, "PackValidation", status,
+                    FileWriteException.IsLocalFailure(failure) ? "AbortLocalIO" : "RejectPack");
                 ExceptionDispatchInfo.Throw(failure);
                 throw;
             }
@@ -1127,7 +1129,6 @@ namespace GVFS.Common.Git
             catch (Exception ex) when (IsRecoverableIndexFailure(ex))
             {
                 await packCompletion.ConfigureAwait(false);
-                this.TraceTempFileFailure(activity, GetIndexForPack(packTempPath), ex, "SuppliedIndexValidation", null, "GenerateLocalIndex");
                 Interlocked.Increment(ref statistics.IndexFallbacks);
                 await this.StartPackIndexAsync(activity, packTempPath, packCompletion).ConfigureAwait(false);
                 return;
@@ -1167,7 +1168,15 @@ namespace GVFS.Common.Git
             if (result.Status != PackValidationStatus.Valid)
             {
                 RetryableException failure = new RetryableException(result.Error);
-                Exception cleanupResult = this.CleanupFailedTempFile(indexPath, failure);
+                Exception cleanupResult = failure;
+                try
+                {
+                    this.fileSystem.DeleteFile(indexPath);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception)
+                {
+                    cleanupResult = new AggregateException(failure, new FileWriteException($"Failed to delete '{indexPath}'.", ex));
+                }
                 this.TraceTempFileFailure(
                     activity, indexPath, cleanupResult, "SuppliedIndexValidation", result.Status,
                     FileWriteException.IsLocalFailure(cleanupResult) ? "AbortLocalIO" : "GenerateLocalIndex");
@@ -1215,7 +1224,8 @@ namespace GVFS.Common.Git
                 string packDestination = Path.Combine(this.Enlistment.GitPackRoot, currentOperation.PackName);
                 if (!TryMovePackAndIdx(currentOperation.PackTempPath, packDestination, out Exception ex))
                 {
-                    throw this.CleanupFailedTempFile(markerFilePath, ex);
+                    // A failed rollback can leave a pack. Retain its marker so it cannot become a checkpoint.
+                    throw ex;
                 }
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception || ex is AggregateException)
