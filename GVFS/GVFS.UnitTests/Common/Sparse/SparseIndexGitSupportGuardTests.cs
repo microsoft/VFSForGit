@@ -73,12 +73,9 @@ namespace GVFS.UnitTests.Common.Sparse
             message.ShouldContain(
                 @"'C:\Program Files\Git\cmd\git.exe', version 2.56.1.vfs.0.1",
                 "'feature: vfs-sparse-index'",
-                "git -c core.hookspath= config --unset-all gvfs.auto-sparse-index",
-                "git -c core.hookspath= config --unset-all index.sparse",
-                "git -c core.hookspath= config core.sparseCheckout false",
-                $"del \"{SparseCheckoutPath}\"",
-                "gvfs mount");
-            message.ShouldNotContain(ignoreCase: false, "gvfs.auto-sparse-index is true");
+                "run 'gvfs sparse-index --disable', then run 'gvfs mount'",
+                "works while the enlistment is not mounted");
+            message.ShouldNotContain(ignoreCase: false, "gvfs.auto-sparse-index is true", "git -c core.hookspath= config", "del \"");
         }
 
         [TestCase]

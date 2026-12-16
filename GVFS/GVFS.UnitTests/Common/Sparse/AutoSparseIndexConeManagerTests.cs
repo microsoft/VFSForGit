@@ -660,6 +660,31 @@ namespace GVFS.UnitTests.Common.Sparse
         }
 
         [TestCase]
+        public void HandleRequestReportsWhetherTheMountManagesTheCone()
+        {
+            NamedPipeMessages.Message status = new NamedPipeMessages.Message(NamedPipeMessages.ConeManagement.StatusRequest, null);
+
+            AutoSparseIndexConeManager.HandleRequest(null, this.tracer, status).ShouldEqual(NamedPipeMessages.ConeManagement.NotEnabledResult);
+            AutoSparseIndexConeManager.HandleRequest(this.manager, this.tracer, status).ShouldEqual(NamedPipeMessages.ConeManagement.SuccessResult);
+            this.environment.LockCount.ShouldEqual(0);
+            this.ConeFile.ShouldEqual(Header);
+        }
+
+        [TestCase]
+        public void WidenWithEveryTopLevelDirectoryIncludesEverySubtree()
+        {
+            // gvfs sparse-index --disable sends these widens before it turns the feature off.
+            List<List<string>> requests = SparseIndexOptIn.GetWidenAllRequests(new[] { "A", "C" });
+            requests.Count.ShouldEqual(1);
+            NamedPipeMessages.Message widen = new NamedPipeMessages.Message(
+                NamedPipeMessages.ConeManagement.WidenRequest,
+                new NamedPipeMessages.ConeManagement.WidenParameters(FirstGit.ToString(), requests[0]).ToBody());
+
+            AutoSparseIndexConeManager.HandleRequest(this.manager, this.tracer, widen).ShouldEqual(NamedPipeMessages.ConeManagement.SuccessResult);
+            this.ConeFile.ShouldEqual(Header + "/A/\n/C/\n");
+        }
+
+        [TestCase]
         public void HandleRequestAppliesValidRequests()
         {
             NamedPipeMessages.Message widen = new NamedPipeMessages.Message(

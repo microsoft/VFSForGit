@@ -10,8 +10,10 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
 {
     /// <summary>
     /// Functional tests for the automatic sparse index with a Git that does not report
-    /// <c>feature: vfs-sparse-index</c>. The mount refuses such an enlistment, and the recovery
-    /// steps in its error make the enlistment work with that Git again.
+    /// <c>feature: vfs-sparse-index</c>. A new clone has no sparse-index settings,
+    /// <c>gvfs sparse-index --enable</c> refuses, the mount refuses an enlistment with the
+    /// sparse index, and <c>gvfs sparse-index --disable</c>, which its error names, makes the
+    /// enlistment work with that Git again.
     /// </summary>
     /// <remarks>
     /// These tests run only with such a Git, which is the Git of the PR validation build.
@@ -25,12 +27,13 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         private const string CommitIdentity = "-c user.name=Test -c user.email=test@example.com";
         private const string RootOnlyCone = "/*\n!/*/\n";
 
-        // The recovery steps in the mount error. The test runs them as they are printed.
-        private static readonly string[] RecoveryGitCommands =
+        // The settings that gvfs sparse-index --enable sets and --disable removes.
+        private static readonly string[] TurnedOffSettings =
         {
-            "-c core.hookspath= config --unset-all gvfs.auto-sparse-index",
-            "-c core.hookspath= config --unset-all index.sparse",
-            "-c core.hookspath= config core.sparseCheckout false",
+            "gvfs.auto-sparse-index",
+            "index.sparse",
+            "core.sparseCheckoutCone",
+            "core.sparseCheckout",
         };
 
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
@@ -65,7 +68,31 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         private string SparseCheckoutPath => this.Enlistment.GetDotGitPath("info", "sparse-checkout");
 
         [TestCase]
-        public void MountRefusesTheSparseIndexAndTheRecoveryStepsWork()
+        [Order(1)]
+        public void ANewEnlistmentHasNoSparseIndexAndEnableIsRefused()
+        {
+            // The sparse index is off by default: a new clone has none of its settings.
+            this.SparseIndexSettingsShouldBeOff();
+            int entryCount = GVFSHelpers.IndexHeaderEntryCount(this.Enlistment);
+            entryCount.ShouldEqual(this.fullEntryCount, "A new clone does not have a full index");
+            this.Enlistment.SparseIndex("--status").ShouldContain(
+                "gvfs.auto-sparse-index: false",
+                "does not support the sparse index",
+                "no sparse-checkout file",
+                "full: no sparse-directory entries",
+                "mounted, does not manage the sparse-index cone");
+
+            string output = this.Enlistment.SparseIndex("--enable", shouldSucceed: false);
+
+            string gitVersion = System.Text.RegularExpressions.Regex.Match(GitProcess.Invoke(this.Enlistment.RepoRoot, "version"), @"\d+\.\d+\.\d+\S*").Value;
+            output.ShouldContain("does not report '" + SparseIndexFeature + "'", "', version " + gitVersion + ")", "Nothing was changed.");
+            this.SparseIndexSettingsShouldBeOff();
+            GVFSHelpers.IndexHeaderEntryCount(this.Enlistment).ShouldEqual(entryCount);
+            this.Enlistment.IsMounted().ShouldBeTrue("The refused enable unmounted the enlistment");
+        }
+
+        [TestCase]
+        public void MountRefusesTheSparseIndexAndDisableTurnsItOff()
         {
             // The settings and the cone file that turn the feature on.
             this.Enlistment.UnmountGVFS();
@@ -88,26 +115,19 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 "does not report '" + SparseIndexFeature + "'",
                 "gvfs.auto-sparse-index is true",
                 "is a cone-mode sparse-checkout file",
-                "del \"");
-            mountOutput.ShouldContain(RecoveryGitCommands.Select(command => "git " + command).ToArray());
+                "run 'gvfs sparse-index --disable', then run 'gvfs mount'");
 
-            foreach (string command in RecoveryGitCommands)
+            // The recovery in the error: the verb works while the enlistment is not mounted, with
+            // this git, and it makes the sparse index on disk full.
+            string disableOutput = this.Enlistment.SparseIndex("--disable");
+            disableOutput.ShouldContain("Expanding the", "The sparse index is off.", "Run 'gvfs mount'", "0 sparse-directory entries");
+            GVFSHelpers.IndexHeaderEntryCount(this.Enlistment).ShouldEqual(this.fullEntryCount, "The index on disk is not full");
+            File.Exists(this.SparseCheckoutPath).ShouldBeFalse("The verb did not delete the cone file");
+            File.Exists(Path.Combine(this.Enlistment.DotGVFSRoot, "GVFS_projection")).ShouldBeFalse("The verb did not delete the persisted projection");
+            foreach (string setting in TurnedOffSettings)
             {
-                ProcessResult result = GitProcess.InvokeProcess(this.Enlistment.RepoRoot, command);
-
-                // "git config --unset-all" exits with 5 when the key is not set.
-                (result.ExitCode == 0 || result.ExitCode == 5).ShouldBeTrue($"git {command} failed: {result.Errors}");
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "config --get " + setting).Output.Trim().ShouldEqual(string.Empty, setting + " is still set");
             }
-
-            File.Delete(this.SparseCheckoutPath);
-
-            // The index is still sparse, so the projection refuses it and gives its own steps.
-            this.Enlistment.TryMountGVFS(out mountOutput).ShouldBeFalse("The mount accepted a sparse index with the feature off: " + mountOutput);
-            mountOutput.ShouldContain(
-                "contains the sparse-directory entry",
-                "git -c core.virtualfilesystem= -c core.hookspath= -c index.sparse=false update-index --force-write-index");
-            this.GitShouldSucceed("-c core.virtualfilesystem= -c core.hookspath= -c index.sparse=false update-index --force-write-index");
-            File.Delete(Path.Combine(this.Enlistment.DotGVFSRoot, "GVFS_projection"));
 
             this.Enlistment.MountGVFS();
 
@@ -133,6 +153,16 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             this.ModifyAddAndCommit(this.deepFiles[1]);
             this.StatusShouldBeClean();
             File.ReadAllText(this.SparseCheckoutPath).ShouldEqual("/.gitattributes\r\n");
+        }
+
+        private void SparseIndexSettingsShouldBeOff()
+        {
+            foreach (string setting in TurnedOffSettings)
+            {
+                GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "config --get " + setting).Output.Trim().ShouldEqual(string.Empty, setting + " is set");
+            }
+
+            File.Exists(this.SparseCheckoutPath).ShouldBeFalse("The enlistment has a sparse-checkout file");
         }
 
         private void ModifyAddAndCommit(string gitPath)

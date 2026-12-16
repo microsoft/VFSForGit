@@ -33,8 +33,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
         private const ushort RegularFileMode = GitIndexV4Writer.RegularFileMode;
         private const ushort SparseDirectoryMode = GitIndexV4Writer.SparseDirectoryMode;
 
-        private const string DisableSparseIndexCommand = "git -c core.hookspath= config --worktree index.sparse false";
-        private const string ExpandIndexCommand = "git -c core.virtualfilesystem= -c core.hookspath= -c index.sparse=false update-index --force-write-index";
+        private const string RecoveryStep = "To expand the index to the full format, run 'gvfs sparse-index --disable', and then run 'gvfs mount'.";
 
         private string testRoot;
 
@@ -84,14 +83,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
 
             SparseIndexNotSupportedException error = Assert.Throws<SparseIndexNotSupportedException>(() => ValidateIndex(index));
 
-            error.Message.ShouldContain(
-                "sparse-directory entry 'src/'",
-                "1. If the enlistment is mounted, run 'gvfs unmount'.",
-                "2. In the 'src' folder of the enlistment, run '" + DisableSparseIndexCommand + "'. " +
-                "If git reports that --worktree cannot be used with multiple working trees, run 'git -c core.hookspath= config index.sparse false' instead.",
-                "3. In the 'src' folder of the enlistment, run '" + ExpandIndexCommand + "'.",
-                "4. Delete '" + Path.Combine(GVFSPlatform.Instance.Constants.DotGVFSRoot, ProjectionIndexBackupName) + "' in the enlistment root.",
-                "5. Run 'gvfs mount'.");
+            error.Message.ShouldContain("sparse-directory entry 'src/'", RecoveryStep);
         }
 
         [TestCase]
@@ -202,12 +194,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
                 SparseIndexNotSupportedException error = Assert.Throws<SparseIndexNotSupportedException>(
                     () => projection.BuildProjectionFromPath(new MockTracer(), indexPath));
 
-                MockGVFSEnlistment enlistment = this.CreateEnlistment();
-                error.Message.ShouldContain(
-                    "sparse-directory entry 'src/'",
-                    "2. In '" + enlistment.WorkingDirectoryRoot + "', run '" + DisableSparseIndexCommand + "'.",
-                    "3. In '" + enlistment.WorkingDirectoryRoot + "', run '" + ExpandIndexCommand + "'.",
-                    "4. Delete '" + Path.Combine(enlistment.DotGVFSRoot, ProjectionIndexBackupName) + "'.");
+                error.Message.ShouldContain("sparse-directory entry 'src/'", RecoveryStep);
             }
             finally
             {
@@ -233,7 +220,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
             {
                 SparseIndexNotSupportedException exception = Assert.Throws<SparseIndexNotSupportedException>(
                     () => projection.Initialize(backgroundFileSystemTaskRunner: null));
-                exception.Message.ShouldContain("sparse-directory entry 'src/'", "4. Delete '" + backupPath + "'.");
+                exception.Message.ShouldContain("sparse-directory entry 'src/'", RecoveryStep);
 
                 // The next mount must rebuild the projection from .git\index, not from the backup.
                 RepoMetadata.Instance.GetProjectionInvalid().ShouldBeTrue();
@@ -334,7 +321,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
             List<string> messages = new List<string>();
 
             repairJob.HasIssue(messages).ShouldEqual(RepairJob.IssueType.CantFix);
-            string.Join(Environment.NewLine, messages).ShouldContain("sparse-directory entry 'src/'", ExpandIndexCommand);
+            string.Join(Environment.NewLine, messages).ShouldContain("sparse-directory entry 'src/'", RecoveryStep);
         }
 
         private static void SetSupportsFileMode(bool value)

@@ -105,6 +105,9 @@ namespace GVFS.Common.Git
         private readonly Action<TimeSpan> configReadDelay;
         private Process executingProcess;
         private bool stopping;
+
+        // The GIT_INDEX_FILE of the next command that this process runs, or null for the default index.
+        private string indexFileOverride;
         private long lastAuthenticationConfigurationTimestamp;
 
         static GitProcess()
@@ -580,13 +583,13 @@ namespace GVFS.Common.Git
             return this.InvokeGitAgainstDotGitFolder("name-rev --name-only HEAD");
         }
 
-        public void DeleteFromLocalConfig(string settingName)
+        public Result DeleteFromLocalConfig(string settingName)
         {
             // git config operations never need the pre-command hook (no
             // working-tree mutation). Skipping it also keeps mount bootstrap
             // robust against a stale hook config that TryUpdateHooks will
             // repair shortly. See GetFromConfig for the longer rationale.
-            this.InvokeGitAgainstDotGitFolder("config --local --unset-all " + settingName, usePreCommandHook: false);
+            return this.InvokeGitAgainstDotGitFolder("config --local --unset-all " + settingName, usePreCommandHook: false);
         }
 
         public Result SetInLocalConfig(string settingName, string value, bool replaceAll = false)
@@ -865,6 +868,76 @@ namespace GVFS.Common.Git
                 parseStdOutLine: null,
                 timeoutMs: -1,
                 usePreCommandHook: false);
+        }
+
+        /// <summary>
+        /// Make the sparse index in <paramref name="indexFile"/> full while the enlistment is not
+        /// mounted, with <see cref="Sparse.SparseIndexOptIn.GetExpandIndexWithoutMountArguments"/>.
+        /// This also works with a Git that does not support the sparse index under a virtual
+        /// file system.
+        /// </summary>
+        /// <param name="indexFile">
+        /// A copy of the index (<c>GIT_INDEX_FILE</c>), so that the caller can check the result
+        /// before it replaces the index.
+        /// </param>
+        /// <param name="missingHooksPath">A folder that does not exist.</param>
+        /// <remarks>
+        /// The read-object hook needs the mount, so it is off. When Git cannot read the tree of a
+        /// sparse-directory entry, it drops the entry without an error, so the caller first checks
+        /// each tree with <see cref="CountTreeEntries"/>.
+        /// </remarks>
+        public Result ExpandSparseIndexWithoutMount(string indexFile, string missingHooksPath)
+        {
+            ArgumentNullException.ThrowIfNull(indexFile);
+            string arguments = Sparse.SparseIndexOptIn.GetExpandIndexWithoutMountArguments(missingHooksPath);
+
+            this.indexFileOverride = indexFile;
+            try
+            {
+                return this.InvokeGitImpl(
+                    arguments,
+                    workingDirectory: this.workingDirectoryRoot,
+                    dotGitDirectory: null,
+                    useReadObjectHook: false,
+                    writeStdIn: null,
+                    parseStdOutLine: null,
+                    timeoutMs: -1,
+                    usePreCommandHook: false);
+            }
+            finally
+            {
+                this.indexFileOverride = null;
+            }
+        }
+
+        /// <summary>
+        /// Count the entries that a sparse-directory entry for <paramref name="treeId"/> stands for,
+        /// with <c>git ls-tree -r</c>: every blob and gitlink in the tree and its subtrees. Git fails
+        /// when a tree is not in the object store.
+        /// </summary>
+        /// <param name="useReadObjectHook">
+        /// True to let the read-object hook download a missing tree. The hook needs the mount.
+        /// </param>
+        public Result CountTreeEntries(string treeId, bool useReadObjectHook, out long count)
+        {
+            long lines = 0;
+            Result result = this.InvokeGitImpl(
+                "ls-tree -r " + treeId,
+                workingDirectory: this.workingDirectoryRoot,
+                dotGitDirectory: null,
+                useReadObjectHook: useReadObjectHook,
+                writeStdIn: null,
+                parseStdOutLine: line =>
+                {
+                    if (!string.IsNullOrEmpty(line))
+                    {
+                        lines++;
+                    }
+                },
+                timeoutMs: -1,
+                usePreCommandHook: false);
+            count = lines;
+            return result;
         }
 
         /// <summary>
@@ -1656,6 +1729,11 @@ namespace GVFS.Common.Git
             if (gitObjectsDirectory != null)
             {
                 processInfo.EnvironmentVariables["GIT_OBJECT_DIRECTORY"] = gitObjectsDirectory;
+            }
+
+            if (this.indexFileOverride != null)
+            {
+                processInfo.EnvironmentVariables["GIT_INDEX_FILE"] = this.indexFileOverride;
             }
 
             if (!useReadObjectHook)

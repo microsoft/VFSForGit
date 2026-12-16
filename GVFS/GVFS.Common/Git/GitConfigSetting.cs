@@ -8,6 +8,7 @@ namespace GVFS.Common.Git
         public const string CoreVirtualFileSystemName = "core.virtualfilesystem";
         public const string CoreIgnoreCaseName = "core.ignorecase";
         public const string CoreSparseCheckoutName = "core.sparsecheckout";
+        public const string CoreSparseCheckoutConeName = "core.sparsecheckoutcone";
         public const string IndexSparseName = "index.sparse";
         public const string CredentialUseHttpPath = "credential.\"https://dev.azure.com\".useHttpPath";
 
