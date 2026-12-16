@@ -43,7 +43,7 @@ namespace GVFS.Hooks
         /// The line that tells the user how to turn the sparse index off.
         /// </summary>
         internal const string TurnOffLine =
-            "To turn the sparse index off, use the 'gvfs sparse-index' command of a later version of VFS for Git.";
+            "To turn the sparse index off, run 'gvfs sparse-index --disable'.";
 
         // Git matches a subcommand exactly (see GitPathspecParser), so this set does too.
         private static readonly HashSet<string> StoppedSubcommands = new HashSet<string>(StringComparer.Ordinal)

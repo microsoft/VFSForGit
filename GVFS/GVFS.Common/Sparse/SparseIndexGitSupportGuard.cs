@@ -96,12 +96,8 @@ namespace GVFS.Common.Sparse
                 "With this Git, commands such as 'git add' can skip files outside the sparse-checkout cone." + newLine +
                 "To mount, do one of these:" + newLine +
                 $"- Install a Git that reports '{AutoSparseIndexConeManager.SparseIndexFeature}', then run 'gvfs mount'." + newLine +
-                "- Turn the sparse index off. In the 'src' folder of the enlistment, run these commands, then run 'gvfs mount':" + newLine +
-                $"    git -c core.hookspath= config --unset-all {GVFSConstants.GitConfig.AutoSparseIndex}" + newLine +
-                "    git -c core.hookspath= config --unset-all index.sparse" + newLine +
-                "    git -c core.hookspath= config core.sparseCheckout false" + newLine +
-                $"    del \"{sparseCheckoutPath}\"" + newLine +
-                "  If 'gvfs mount' then reports a sparse-directory entry in the index, do the steps in that message.";
+                $"- Turn the sparse index off: run 'gvfs {SparseIndexOptIn.VerbName} {SparseIndexOptIn.DisableOption}', then run 'gvfs mount'. " +
+                "This command works while the enlistment is not mounted, and with this Git.";
         }
     }
 }

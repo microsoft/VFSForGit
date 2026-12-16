@@ -256,25 +256,15 @@ namespace GVFS.Virtualization.Projection
             /// Builds the error message for an index that contains a sparse-directory entry.
             /// </summary>
             /// <param name="entryPath">Path of the sparse-directory entry, as stored in the index</param>
-            /// <param name="workingDirectoryRoot">Working directory of the mount, or null if it is not known</param>
-            /// <param name="projectionIndexBackupPath">Path of the persisted projection index, or null if it is not known</param>
-            private static string GetSparseDirectoryEntryErrorMessage(string entryPath, string workingDirectoryRoot, string projectionIndexBackupPath)
+            private static string GetSparseDirectoryEntryErrorMessage(string entryPath)
             {
-                string workingDirectory = workingDirectoryRoot != null ? $"'{workingDirectoryRoot}'" : "the 'src' folder of the enlistment";
-                string projectionBackup = projectionIndexBackupPath != null
-                    ? $"'{projectionIndexBackupPath}'"
-                    : $"'{Path.Combine(GVFSPlatform.Instance.Constants.DotGVFSRoot, ProjectionIndexBackupName)}' in the enlistment root";
-
+                // gvfs sparse-index --disable checks that Git can read every tree of the
+                // sparse-directory entries before it expands the index, because Git drops an
+                // entry whose tree it cannot read. It also deletes the persisted projection.
                 return
                     $"The git index contains the sparse-directory entry '{EscapeForDisplay(entryPath)}'. " +
-                    "VFS for Git does not support a sparse index (git config index.sparse). " +
-                    "To expand the index to the full format, do these steps:" + Environment.NewLine +
-                    "1. If the enlistment is mounted, run 'gvfs unmount'." + Environment.NewLine +
-                    $"2. In {workingDirectory}, run 'git -c core.hookspath= config --worktree index.sparse false'. " +
-                    "If git reports that --worktree cannot be used with multiple working trees, run 'git -c core.hookspath= config index.sparse false' instead." + Environment.NewLine +
-                    $"3. In {workingDirectory}, run 'git -c core.virtualfilesystem= -c core.hookspath= -c index.sparse=false update-index --force-write-index'." + Environment.NewLine +
-                    $"4. Delete {projectionBackup}." + Environment.NewLine +
-                    "5. Run 'gvfs mount'.";
+                    "VFS for Git does not support a sparse index (git config index.sparse) while gvfs.auto-sparse-index is off. " +
+                    "To expand the index to the full format, run 'gvfs sparse-index --disable', and then run 'gvfs mount'.";
             }
 
             /// <summary>
@@ -303,10 +293,7 @@ namespace GVFS.Virtualization.Projection
                 string entryPath = Encoding.UTF8.GetString(data.PathBuffer, 0, data.PathLength);
                 if (sparseDirectoryHandling == SparseDirectoryHandling.Reject)
                 {
-                    throw new SparseIndexNotSupportedException(GetSparseDirectoryEntryErrorMessage(
-                        entryPath,
-                        this.projection?.context.Enlistment.WorkingDirectoryRoot,
-                        this.projection?.projectionIndexBackupPath));
+                    throw new SparseIndexNotSupportedException(GetSparseDirectoryEntryErrorMessage(entryPath));
                 }
 
                 string error = null;

@@ -360,6 +360,11 @@ namespace GVFS.FunctionalTests.Tools
             return this.gvfsProcess.Status(trace);
         }
 
+        public string SparseIndex(string arguments, bool shouldSucceed = true)
+        {
+            return this.gvfsProcess.SparseIndex(arguments, shouldSucceed);
+        }
+
         public string Health(string directory = null, bool statusOnly = false)
         {
             return this.gvfsProcess.Health(directory, statusOnly);

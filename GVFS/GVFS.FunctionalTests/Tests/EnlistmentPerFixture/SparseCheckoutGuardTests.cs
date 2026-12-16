@@ -39,7 +39,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 ProcessResult result = GitProcess.InvokeProcess(this.Enlistment.RepoRoot, command);
 
                 result.ExitCode.ShouldNotEqual(0, $"git {command} was not stopped");
-                (result.Output + result.Errors).ShouldContain(StoppedMessage + subcommand + "'", "'gvfs sparse-index'");
+                (result.Output + result.Errors).ShouldContain(StoppedMessage + subcommand + "'", "'gvfs sparse-index --disable'");
             }
             finally
             {
