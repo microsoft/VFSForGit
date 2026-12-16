@@ -1,4 +1,5 @@
-﻿using GVFS.Common.Git;
+﻿using GVFS.Common.FileSystem;
+using GVFS.Common.Git;
 using GVFS.Common.Http;
 using GVFS.Common.NetworkStreams;
 using GVFS.Common.Prefetch.Pipeline.Data;
@@ -143,7 +144,15 @@ namespace GVFS.Common.Prefetch.Pipeline
                     this.AvailableObjects.Add(sha);
                     break;
                 case GitObjectContentType.PackFile:
-                    fileName = this.gitObjects.WriteTempPackFile(response.Stream);
+                    try
+                    {
+                        fileName = this.gitObjects.WriteTempPackFile(response.Stream);
+                    }
+                    catch (Exception ex) when (FileWriteException.IsLocalFailure(ex))
+                    {
+                        return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(ex, shouldRetry: false);
+                    }
+
                     this.AvailablePacks.Add(new IndexPackRequest(fileName, request));
                     break;
                 case GitObjectContentType.BatchedLooseObjects:

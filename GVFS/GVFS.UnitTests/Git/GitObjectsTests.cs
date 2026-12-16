@@ -1,14 +1,18 @@
 ﻿using GVFS.Common;
+using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
 using GVFS.Common.Http;
+using GVFS.Common.Prefetch.Pipeline;
 using GVFS.Common.Tracing;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Category;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.FileSystem;
+using GVFS.UnitTests.Mock.Git;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -17,6 +21,7 @@ using System.Security;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
+using Win32Exception = System.ComponentModel.Win32Exception;
 
 namespace GVFS.UnitTests.Git
 {
@@ -293,14 +298,311 @@ namespace GVFS.UnitTests.Git
             requestor.Streams.Enqueue(CreatePrefetchResponse(0));
             TestPrefetchGitObjects objects = new TestPrefetchGitObjects(tracer, enlistment, requestor)
             {
-                FirstFlush = Task.FromException(new IOException("pack finalization failed")),
+                FirstFlush = Task.FromException(new FileWriteException("pack finalization failed", new IOException("device failure"))),
             };
 
-            objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> _).ShouldEqual(true);
+            objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> _).ShouldEqual(false);
             tracer.StartActivityTracer.RelatedWarningEvents.ShouldContain(
                 warning => warning.Contains("pack finalization failed", StringComparison.Ordinal) &&
                     warning.Contains("response was interrupted", StringComparison.Ordinal));
-            requestor.Requests[1].Query.ShouldEqual("?lastPackTimestamp=0");
+            requestor.Requests.Count.ShouldEqual(1);
+            tracer.StartActivityTracer.StopMetadata.Single()["LatestPrefetchPackTimestamp"].ShouldEqual(0L);
+        }
+
+        [TestCase(".pack")]
+        [TestCase(".idx")]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void RequiredBarrierFailureStopsPublicationAndNetworkRetries(string extension)
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(1));
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                BarrierFailure = path => path.EndsWith(extension, StringComparison.Ordinal) ? new Win32Exception(112) : null,
+            };
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+
+            Assert.That(objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> indexes), Is.False);
+
+            Assert.That(indexes, Is.Empty);
+            Assert.That(fileSystem.Moves, Is.Empty);
+            Assert.That(objects.IndexCalls, Is.Zero);
+            Assert.That(fileSystem.Writers.All(stream => !stream.CanWrite), Is.True);
+            Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+            Assert.That(tracer.StartActivityTracer.StopMetadata.Single()["LatestPrefetchPackTimestamp"], Is.EqualTo(0L));
+            Assert.That(tracer.StartActivityTracer.RelatedErrorEvents.Single(), Does.Contain("Win32Exception (112)"));
+        }
+
+        [TestCase(".pack")]
+        [TestCase(".idx")]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void LocalWriteFailureDoesNotFallBackToIndexGeneration(string extension)
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(1));
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                WriteFailure = path => path.EndsWith(extension, StringComparison.Ordinal) ? new IOException("quota exceeded") : null,
+            };
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+
+            Assert.That(objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> indexes), Is.False);
+
+            Assert.That(indexes, Is.Empty);
+            Assert.That(fileSystem.Moves, Is.Empty);
+            Assert.That(objects.IndexCalls, Is.Zero);
+            Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void LocalIndexBarrierFailureFailsIndexPackBeforePublication()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGitProcess gitProcess = new MockGitProcess();
+            gitProcess.SetExpectedCommandResult("index-pack ", () => new GitProcess.Result("", "", 0), matchPrefix: true);
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                BarrierFailure = _ => new Win32Exception(5),
+            };
+            GitObjects objects = new GVFSGitObjects(new GVFSContext(tracer, fileSystem, null, new MockGVFSEnlistment()), null);
+
+            GitProcess.Result result = objects.IndexPackFile("mock:\\pack.pack", gitProcess);
+
+            Assert.That(result.ExitCodeIsFailure, Is.True);
+            Assert.That(fileSystem.Moves, Is.Empty);
+            Assert.That(tracer.RelatedWarningEvents.Any(warning => warning.Contains("Win32Exception (5)", StringComparison.Ordinal)), Is.True);
+            Assert.That(fileSystem.Writers.All(stream => !stream.CanWrite), Is.True);
+            Assert.That(fileSystem.DeletedPaths, Does.Not.Contain("mock:\\pack.idx"));
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void CloseFailureStopsPublication()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(1));
+            CompletionFileSystem fileSystem = new CompletionFileSystem { CloseFailure = new IOException("close failed") };
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+
+            Assert.That(objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> indexes), Is.False);
+
+            Assert.That(indexes, Is.Empty);
+            Assert.That(fileSystem.Moves, Is.Empty);
+            Assert.That(objects.IndexCalls, Is.Zero);
+            Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void SuppliedIndexNetworkFailureStillBuildsAnIndexAndRetriesAfterTheAcceptedPack()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            using MemoryStream response = CreatePrefetchResponse(1);
+            requestor.Streams.Enqueue(new IndexFailureStream(response.ToArray()));
+            requestor.Streams.Enqueue(CreatePrefetchResponse(0));
+            CompletionFileSystem fileSystem = new CompletionFileSystem();
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+
+            Assert.That(objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> indexes), Is.True);
+
+            Assert.That(indexes, Has.Count.EqualTo(1));
+            Assert.That(objects.IndexCalls, Is.EqualTo(1));
+            Assert.That(requestor.Requests, Has.Count.EqualTo(2));
+            Assert.That(requestor.Requests[1].Query, Is.EqualTo("?lastPackTimestamp=1"));
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void WriteFailurePreservesSourceCloseAndCleanupErrors()
+        {
+            using MockTracer tracer = new MockTracer();
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                CloseFailure = new IOException("close failed"),
+                DeleteFailure = new IOException("cleanup failed"),
+            };
+            GitObjects objects = new GVFSGitObjects(new GVFSContext(tracer, fileSystem, null, new MockGVFSEnlistment()), null);
+            using Stream source = new FailedReadStream();
+
+            Assert.That(objects.TryWriteTempFile(tracer, source, "mock:\\pack.pack", out long _, out Task completion), Is.False);
+            AggregateException failure = Assert.ThrowsAsync<AggregateException>(async () => await completion);
+
+            Assert.That(failure.ToString(), Does.Contain("source failed").And.Contain("close failed").And.Contain("cleanup failed"));
+            Assert.That(fileSystem.Writers.Single().CanWrite, Is.False);
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void FailedLaterPackDoesNotAdvanceTheAcceptedCheckpoint()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(2, 2));
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                BarrierFailure = path => path.Contains("prefetch-2-", StringComparison.Ordinal) ? new Win32Exception(112) : null,
+            };
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+
+            Assert.That(objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> indexes), Is.False);
+
+            Assert.That(indexes, Has.Count.EqualTo(1));
+            Assert.That(fileSystem.Moves, Has.Count.EqualTo(2));
+            Assert.That(fileSystem.Moves.All(path => path.Contains("prefetch-1-", StringComparison.Ordinal)), Is.True);
+            Assert.That(tracer.StartActivityTracer.StopMetadata.Single()["LatestPrefetchPackTimestamp"], Is.EqualTo(1L));
+        }
+
+        [TestCase]
+        public void CanceledPackCompletionDoesNotPublishOrReportSuccess()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(1));
+            TestPrefetchGitObjects objects = new TestPrefetchGitObjects(tracer, enlistment, requestor)
+            {
+                FirstFlush = Task.FromCanceled(new CancellationToken(canceled: true)),
+            };
+
+            Assert.Throws<TaskCanceledException>(() => objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> _));
+
+            Assert.That(objects.Moves, Is.Zero);
+            Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase]
+        public async Task LocalIndexGenerationWaitsForPackCompletion()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(1));
+            using ManualResetEventSlim release = new ManualResetEventSlim();
+            TaskCompletionSource<bool> entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                Barrier = _ =>
+                {
+                    entered.TrySetResult(true);
+                    Assert.That(release.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                },
+            };
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+            Task<bool> prefetch = Task.Run(() => objects.TryDownloadPrefetchPacks(null, 0, false, out List<string> _));
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(objects.IndexCalls, Is.Zero);
+                Assert.That(fileSystem.Writers.Single().CanWrite, Is.True);
+            }
+            finally
+            {
+                release.Set();
+            }
+
+            Assert.That(await prefetch.WaitAsync(TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(objects.IndexCalls, Is.EqualTo(1));
+            Assert.That(fileSystem.Moves, Has.Count.EqualTo(2));
+        }
+
+        [TestCase]
+        public async Task EarlierBarrierDoesNotBlockLaterDownloads()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(2, 2));
+            using ManualResetEventSlim release = new ManualResetEventSlim();
+            TaskCompletionSource<bool> laterPack = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            CompletionFileSystem fileSystem = new CompletionFileSystem
+            {
+                Barrier = path =>
+                {
+                    if (path.Contains("prefetch-1-", StringComparison.Ordinal) && path.EndsWith(".pack", StringComparison.Ordinal))
+                    {
+                        Assert.That(release.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                    }
+                    else if (path.Contains("prefetch-2-", StringComparison.Ordinal))
+                    {
+                        laterPack.TrySetResult(true);
+                    }
+                },
+            };
+            CompletingPrefetchGitObjects objects = new CompletingPrefetchGitObjects(tracer, enlistment, requestor, fileSystem);
+            Task<bool> prefetch = Task.Run(() => objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> _));
+            try
+            {
+                await laterPack.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(prefetch.IsCompleted, Is.False);
+            }
+            finally
+            {
+                release.Set();
+            }
+
+            Assert.That(await prefetch.WaitAsync(TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(fileSystem.Moves, Has.Count.EqualTo(4));
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void SinglePackWritePropagatesAnAsynchronousBarrierFailure()
+        {
+            using MockTracer tracer = new MockTracer();
+            Win32Exception nativeFailure = new Win32Exception(112);
+            CompletionFileSystem fileSystem = new CompletionFileSystem { BarrierFailure = _ => nativeFailure };
+            GitObjects objects = new GVFSGitObjects(new GVFSContext(tracer, fileSystem, null, new MockGVFSEnlistment()), null);
+            using MemoryStream source = new MemoryStream(new byte[] { 1 });
+
+            FileWriteException failure = Assert.Throws<FileWriteException>(() => objects.WriteTempPackFile(source));
+
+            Assert.That(failure.InnerException, Is.SameAs(nativeFailure));
+            Assert.That(fileSystem.Writers.Single().CanWrite, Is.False);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void PackConsumersDoNotRetryLocalCompletionFailures(bool batch)
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment)
+            {
+                ContentType = GVFSConstants.MediaTypes.PackFileMediaType,
+            };
+            requestor.Streams.Enqueue(new MemoryStream(new byte[] { 1 }));
+            CompletionFileSystem fileSystem = new CompletionFileSystem { BarrierFailure = _ => new Win32Exception(112) };
+            GitObjects objects = new GVFSGitObjects(new GVFSContext(tracer, fileSystem, null, enlistment), requestor);
+            if (batch)
+            {
+                using BlockingCollection<string> input = new BlockingCollection<string>();
+                using BlockingCollection<string> output = new BlockingCollection<string>();
+                input.Add(RealSha);
+                input.CompleteAdding();
+                BatchObjectDownloadStage stage = new BatchObjectDownloadStage(1, 1, input, output, tracer, enlistment, requestor, objects);
+                stage.Start();
+                stage.WaitForCompletion();
+                Assert.That(stage.HasFailures, Is.True);
+                Assert.That(stage.AvailablePacks, Is.Empty);
+            }
+            else
+            {
+                Assert.That(objects.TryDownloadCommit(RealSha), Is.False);
+            }
+
+            Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+            Assert.That(fileSystem.Moves, Is.Empty);
         }
 
         [TestCase]
@@ -330,16 +632,16 @@ namespace GVFS.UnitTests.Git
             }
         }
 
-        private static MemoryStream CreatePrefetchResponse(ushort declaredPacks)
+        private static MemoryStream CreatePrefetchResponse(ushort declaredPacks, int actualPacks = 1)
         {
             MemoryStream response = new MemoryStream();
             using (BinaryWriter writer = new BinaryWriter(response, System.Text.Encoding.UTF8, leaveOpen: true))
             {
                 writer.Write(new byte[] { (byte)'G', (byte)'P', (byte)'R', (byte)'E', (byte)' ', 1 });
                 writer.Write(declaredPacks);
-                if (declaredPacks > 0)
+                for (int i = 0; i < Math.Min(declaredPacks, actualPacks); i++)
                 {
-                    writer.Write(1L);
+                    writer.Write((long)i + 1);
                     writer.Write(1L);
                     writer.Write(1L);
                     writer.Write((byte)1);
@@ -349,6 +651,168 @@ namespace GVFS.UnitTests.Git
 
             response.Position = 0;
             return response;
+        }
+
+        private sealed class FailedReadStream : MemoryStream
+        {
+            public override int Read(byte[] buffer, int offset, int count) => throw new IOException("source failed");
+        }
+
+        private sealed class IndexFailureStream : MemoryStream
+        {
+            public IndexFailureStream(byte[] data) : base(data)
+            {
+            }
+
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (this.Position == 33)
+                {
+                    throw new IOException("index network read failed");
+                }
+
+                return base.ReadAsync(buffer, cancellationToken);
+            }
+        }
+
+        private class CompletionFileSystem : PrefetchFileSystem
+        {
+            private readonly Dictionary<string, byte[]> files = new Dictionary<string, byte[]>();
+
+            public CompletionFileSystem()
+            {
+                this.OnFileExists = path =>
+                {
+                    lock (this.files)
+                    {
+                        return this.files.ContainsKey(path);
+                    }
+                };
+                this.OnOpenFileStream = (path, mode, access) =>
+                {
+                    if (access == FileAccess.Read)
+                    {
+                        lock (this.files)
+                        {
+                            return new MemoryStream(this.files[path]);
+                        }
+                    }
+
+                    CompletionWriteStream stream = new CompletionWriteStream(path, this);
+                    lock (this.files)
+                    {
+                        this.files[path] = Array.Empty<byte>();
+                        this.Writers.Add(stream);
+                    }
+
+                    return stream;
+                };
+                this.OnMoveFile = (source, target) =>
+                {
+                    lock (this.files)
+                    {
+                        this.Moves.Add(target);
+                    }
+                };
+            }
+
+            public Func<string, Exception> BarrierFailure { get; set; }
+            public Func<string, Exception> WriteFailure { get; set; }
+            public Action<string> Barrier { get; set; }
+            public Exception CloseFailure { get; set; }
+            public Exception DeleteFailure { get; set; }
+            public List<CompletionWriteStream> Writers { get; } = new List<CompletionWriteStream>();
+            public List<string> Moves { get; } = new List<string>();
+            public List<string> DeletedPaths { get; } = new List<string>();
+
+            public override void FlushFileBuffers(Stream stream)
+            {
+                string path = ((CompletionWriteStream)stream).Path;
+                this.Barrier?.Invoke(path);
+                Exception failure = this.BarrierFailure?.Invoke(path);
+                if (failure != null)
+                {
+                    throw failure;
+                }
+            }
+
+            public override void DeleteFile(string path)
+            {
+                if (this.DeleteFailure != null)
+                {
+                    throw this.DeleteFailure;
+                }
+
+                lock (this.files)
+                {
+                    this.DeletedPaths.Add(path);
+                    this.files.Remove(path);
+                }
+            }
+
+            public class CompletionWriteStream : MemoryStream
+            {
+                private readonly CompletionFileSystem fileSystem;
+                private bool closed;
+
+                public CompletionWriteStream(string path, CompletionFileSystem fileSystem)
+                {
+                    this.Path = path;
+                    this.fileSystem = fileSystem;
+                }
+
+                public string Path { get; }
+
+                public override void Write(byte[] buffer, int offset, int count)
+                {
+                    Exception failure = this.fileSystem.WriteFailure?.Invoke(this.Path);
+                    if (failure != null)
+                    {
+                        throw failure;
+                    }
+
+                    base.Write(buffer, offset, count);
+                }
+
+                protected override void Dispose(bool disposing)
+                {
+                    if (!this.closed)
+                    {
+                        this.closed = true;
+                        lock (this.fileSystem.files)
+                        {
+                            this.fileSystem.files[this.Path] = this.ToArray();
+                        }
+
+                        base.Dispose(disposing);
+                        if (this.fileSystem.CloseFailure != null)
+                        {
+                            throw this.fileSystem.CloseFailure;
+                        }
+                    }
+                }
+            }
+        }
+
+        private class CompletingPrefetchGitObjects : GVFSGitObjects
+        {
+            private int indexCalls;
+
+            public CompletingPrefetchGitObjects(MockTracer tracer, MockGVFSEnlistment enlistment,
+                GitObjectsHttpRequestor requestor, CompletionFileSystem fileSystem)
+                : base(new GVFSContext(tracer, fileSystem, null, enlistment), requestor)
+            {
+            }
+
+            public int IndexCalls => this.indexCalls;
+
+            public override GitProcess.Result IndexPackFile(string packfilePath, GitProcess gitProcess)
+            {
+                Interlocked.Increment(ref this.indexCalls);
+                return new GitProcess.Result("", "", 0);
+            }
+
+            public override string[] ReadPackFileNames(string packFolderPath, string prefixFilter = "") => Array.Empty<string>();
         }
 
         private class HeaderFailureStream : MemoryStream
@@ -383,6 +847,7 @@ namespace GVFS.UnitTests.Git
             public List<Uri> Requests { get; } = new List<Uri>();
             public string ResponseId { get; private set; }
             public long RequestId { get; private set; }
+            public string ContentType { get; set; } = GVFSConstants.MediaTypes.PrefetchPackFilesAndIndexesMediaType;
 
             protected override GitEndPointResponseData SendProtocolRequest(
                 RetryConfig retryConfig,
@@ -392,7 +857,7 @@ namespace GVFS.UnitTests.Git
                 this.RequestId = requestId;
                 this.Requests.Add(requestUri);
                 GitEndPointResponseData response = new GitEndPointResponseData(
-                    HttpStatusCode.OK, GVFSConstants.MediaTypes.PrefetchPackFilesAndIndexesMediaType,
+                    HttpStatusCode.OK, this.ContentType,
                     new HttpResponseStream(this.Streams.Dequeue(), this.RetryConfig.ReadTimeout,
                         cancellationToken, this.Tracer, new EventMetadata { { "RequestId", requestId } }),
                     null, null);

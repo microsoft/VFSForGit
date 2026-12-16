@@ -4,14 +4,18 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Security;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace GVFS.Common.FileSystem
 {
     public class PhysicalFileSystem
     {
         public const int DefaultStreamBufferSize = 8192;
+
+        private static readonly SemaphoreSlim DurableFlushSlots = new SemaphoreSlim(2, 2);
 
         public virtual void DeleteDirectory(string path, bool recursive = true, bool ignoreDirectoryDeleteExceptions = false)
         {
@@ -172,6 +176,64 @@ namespace GVFS.Common.FileSystem
         public virtual void FlushFileBuffers(string path)
         {
             GVFSPlatform.Instance.FileSystem.FlushFileBuffers(path);
+        }
+
+        /// <summary>
+        /// Issues the native barrier on the retained writable stream. The caller must first flush managed buffers.
+        /// </summary>
+        public virtual void FlushFileBuffers(Stream stream)
+        {
+            GVFSPlatform.Instance.FileSystem.FlushFileBuffers(((FileStream)stream).SafeFileHandle);
+        }
+
+        /// <summary>
+        /// Takes ownership of the stream and completes managed flush, the optional native barrier, and disposal.
+        /// Await the returned task before validation, indexing, or publication.
+        /// Native barriers share a process-wide limit of two; downloads can continue while a barrier runs.
+        /// Failures retain their original exceptions through FileWriteException, including multiple completion and disposal errors.
+        /// Cancellation still disposes the stream and cannot produce successful completion.
+        /// </summary>
+        public async Task CompleteFileAsync(Stream stream, bool flushToDisk, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(stream);
+            Exception failure = null;
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                stream.Flush();
+                if (flushToDisk)
+                {
+                    await DurableFlushSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await Task.Run(() => this.FlushFileBuffers(stream), cancellationToken).ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+                    finally
+                    {
+                        DurableFlushSlots.Release();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex is OperationCanceledException ? ex : new FileWriteException("Failed to complete the file.", ex);
+            }
+
+            try
+            {
+                stream.Dispose();
+            }
+            catch (Exception ex)
+            {
+                FileWriteException closeFailure = new FileWriteException("Failed to close the file.", ex);
+                failure = failure == null ? closeFailure : new AggregateException(failure, closeFailure);
+            }
+
+            if (failure != null)
+            {
+                ExceptionDispatchInfo.Throw(failure);
+            }
         }
 
         public virtual void CreateDirectory(string path)

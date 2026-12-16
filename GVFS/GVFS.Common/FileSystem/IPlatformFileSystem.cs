@@ -1,4 +1,5 @@
 ﻿using GVFS.Common.Tracing;
+using Microsoft.Win32.SafeHandles;
 using System;
 
 namespace GVFS.Common.FileSystem
@@ -7,6 +8,7 @@ namespace GVFS.Common.FileSystem
     {
         bool SupportsFileMode { get; }
         void FlushFileBuffers(string path);
+        void FlushFileBuffers(SafeFileHandle fileHandle);
         void MoveAndOverwriteFile(string sourceFileName, string destinationFilename);
         LogRetentionDirectory OpenLogRetentionDirectory(string path);
         bool TryGetNormalizedPath(string path, out string normalizedPath, out string errorMessage);

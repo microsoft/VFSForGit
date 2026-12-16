@@ -2,6 +2,7 @@
 using GVFS.Tests.Should;
 using NUnit.Framework;
 using System;
+using System.ComponentModel;
 using System.IO;
 
 namespace GVFS.UnitTests.Windows
@@ -25,6 +26,33 @@ namespace GVFS.UnitTests.Windows
             {
                 Directory.Delete(this.tempDirectory, recursive: true);
             }
+        }
+
+        [TestCase]
+        public void NativeBarrierUsesTheRetainedExclusiveWriter()
+        {
+            string path = Path.Combine(this.tempDirectory, "pack");
+            using (FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.WriteByte(1);
+                stream.Flush();
+                new WindowsFileSystem().FlushFileBuffers(stream.SafeFileHandle);
+            }
+
+            Assert.That(File.ReadAllBytes(path), Is.EqualTo(new byte[] { 1 }));
+        }
+
+        [TestCase]
+        public void NativeBarrierReportsAccessDeniedOnAReadOnlyHandle()
+        {
+            string path = Path.Combine(this.tempDirectory, "read-only-handle");
+            File.WriteAllText(path, "contents");
+            using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+            Win32Exception failure = Assert.Throws<Win32Exception>(
+                () => new WindowsFileSystem().FlushFileBuffers(stream.SafeFileHandle));
+
+            Assert.That(failure.NativeErrorCode, Is.EqualTo(5));
         }
 
         [TestCase]

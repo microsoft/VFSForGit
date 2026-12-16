@@ -1,6 +1,7 @@
 ﻿using GVFS.Common;
 using GVFS.Common.FileSystem;
 using GVFS.Common.Tracing;
+using Microsoft.Win32.SafeHandles;
 using System;
 using System.IO;
 using System.Security.AccessControl;
@@ -85,6 +86,11 @@ namespace GVFS.Platform.Windows
         public void FlushFileBuffers(string path)
         {
             NativeMethods.FlushFileBuffers(path);
+        }
+
+        public void FlushFileBuffers(SafeFileHandle fileHandle)
+        {
+            NativeMethods.FlushFileBuffers(fileHandle);
         }
 
         public void MoveAndOverwriteFile(string sourceFileName, string destinationFilename)

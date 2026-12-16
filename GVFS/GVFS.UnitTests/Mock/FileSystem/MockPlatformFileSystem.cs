@@ -1,5 +1,6 @@
 ﻿using GVFS.Common.FileSystem;
 using GVFS.Common.Tracing;
+using Microsoft.Win32.SafeHandles;
 using System;
 
 namespace GVFS.UnitTests.Mock.FileSystem
@@ -14,6 +15,11 @@ namespace GVFS.UnitTests.Mock.FileSystem
         }
 
         public void FlushFileBuffers(string path)
+        {
+            throw new NotSupportedException();
+        }
+
+        public void FlushFileBuffers(SafeFileHandle fileHandle)
         {
             throw new NotSupportedException();
         }
