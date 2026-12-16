@@ -114,7 +114,7 @@ namespace GVFS.RepairJobs
         protected IssueType TryParseIndex(string path, List<string> messages)
         {
             GVFSContext context = new GVFSContext(this.Tracer, null, null, this.Enlistment);
-            bool sparseIndexEnabled = SparseIndexState.ReadRecordFile(this.Enlistment.PrimaryDotGVFSRoot) == SparseIndexMode.On;
+            bool sparseIndexEnabled = SparseIndexState.ReadEnlistmentMode(this.Enlistment) == SparseIndexMode.On;
 
             using (GitIndexProjection index = new GitIndexProjection(
                 context,
@@ -136,7 +136,7 @@ namespace GVFS.RepairJobs
                 {
                     // The index is valid, so it must not be replaced with an index built from HEAD.
                     // That would discard staged changes. The message tells the user how to expand it.
-                    messages.Add(ex.Message);
+                    messages.Add(ex.GetMessage(this.Enlistment.IsWorktree));
                     this.Tracer.RelatedInfo(ex.ToString());
                     return IssueType.CantFix;
                 }

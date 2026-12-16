@@ -381,13 +381,21 @@ namespace GVFS.Mount
 
                     this.tracer.RelatedInfo("ParallelMount: Local validations completed in {0}ms", sw.ElapsedMilliseconds);
 
-                    // After the repository checks, so that a repository that Git cannot read gets
-                    // their error, and before any config change.
+                    // The sparse-index check runs after the repository checks, so that a
+                    // repository that Git cannot read gets their error. In the primary enlistment
+                    // it runs before any config change. A linked worktree writes its required
+                    // settings first. Its config.worktree turns off the sparse index of the shared
+                    // config (see SparseIndexOptIn.LinkedWorktreeSettings), and the check reads it.
+                    if (this.enlistment.IsWorktree)
+                    {
+                        this.SetRequiredGitConfigOrExit();
+                    }
+
                     this.CheckSparseIndexStateOrExit();
 
-                    if (!RequiredGitConfig.TrySetRequiredSettings(this.enlistment, this.tracer, out string configError))
+                    if (!this.enlistment.IsWorktree)
                     {
-                        this.FailMountAndExit("Unable to configure git repo: " + configError);
+                        this.SetRequiredGitConfigOrExit();
                     }
 
                     this.LogEnlistmentInfoAndSetConfigValues();
@@ -1851,7 +1859,7 @@ namespace GVFS.Mount
             catch (SparseIndexNotSupportedException e)
             {
                 // The message tells the user how to recover. GitIndexProjection already logged the stack trace.
-                this.FailMountAndExit("Error: {0}", e.Message);
+                this.FailMountAndExit("Error: {0}", e.GetMessage(this.enlistment.IsWorktree));
             }
             catch (SparseIndexExpansionException e)
             {
@@ -1968,19 +1976,24 @@ namespace GVFS.Mount
         /// Fail the mount when the enlistment uses the automatic sparse index and the Git that the
         /// mount runs does not support it (see <see cref="SparseIndexGitSupportGuard"/>), or when
         /// the Git config does not agree with the sparse-index state file (see
-        /// <see cref="SparseIndexState"/>). Keep the mode of the state file for the mount.
+        /// <see cref="SparseIndexState"/>). Keep the mode of the state file for the mount. The mode of
+        /// a linked worktree is always off (see <see cref="SparseIndexState.GetEnlistmentMode"/>).
         /// </summary>
         private void CheckSparseIndexStateOrExit()
         {
             string recordPath = SparseIndexState.GetRecordPath(this.enlistment.PrimaryDotGVFSRoot);
-            SparseIndexMode record = SparseIndexState.ReadRecordFile(this.enlistment.PrimaryDotGVFSRoot);
+            SparseIndexMode record = SparseIndexState.ReadEnlistmentMode(this.enlistment);
             SparseIndexRequest request = this.ReadSparseIndexRequest();
             string sparseCheckoutPath = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(this.enlistment);
-            string coneFileStart = this.ReadConeFileStart(sparseCheckoutPath);
 
             // First the Git check: its error names 'gvfs sparse-index --disable', which works with
             // any Git. The enable that the mismatch error can name needs a Git with the feature.
-            SparseIndexGitSupportGuard.Triggers triggers = SparseIndexGitSupportGuard.GetTriggers(request.AutoSparseIndex == true, coneFileStart, record);
+            // A linked worktree does not use the sparse index, and its config.worktree turns off
+            // cone mode and index.sparse. So it needs no Git with the feature, and the check
+            // below handles its flag.
+            SparseIndexGitSupportGuard.Triggers triggers = this.enlistment.IsWorktree
+                ? SparseIndexGitSupportGuard.Triggers.None
+                : SparseIndexGitSupportGuard.GetTriggers(request.AutoSparseIndex == true, this.ReadConeFileStart(sparseCheckoutPath), record);
             if (triggers != SparseIndexGitSupportGuard.Triggers.None)
             {
                 GitProcess.Result buildOptions = new GitProcess(this.enlistment).VersionBuildOptions();
@@ -2000,7 +2013,7 @@ namespace GVFS.Mount
                 }
             }
 
-            string[] mismatch = SparseIndexState.GetMismatch(record, request, recordPath);
+            string[] mismatch = this.enlistment.IsWorktree ? SparseIndexState.GetLinkedWorktreeMismatch(request) : SparseIndexState.GetMismatch(record, request, recordPath);
             if (mismatch != null)
             {
                 EventMetadata metadata = new EventMetadata();
@@ -2020,6 +2033,14 @@ namespace GVFS.Mount
             }
 
             this.sparseIndexMode = record;
+        }
+
+        private void SetRequiredGitConfigOrExit()
+        {
+            if (!RequiredGitConfig.TrySetRequiredSettings(this.enlistment, this.tracer, out string configError))
+            {
+                this.FailMountAndExit("Unable to configure git repo: " + configError);
+            }
         }
 
         /// <summary>
@@ -2096,7 +2117,7 @@ namespace GVFS.Mount
                 SparseIndexState.GetRecordPath(this.enlistment.PrimaryDotGVFSRoot),
                 this.ReadSparseIndexStamp,
                 this.ReadSparseIndexRequest,
-                () => SparseIndexState.ReadRecordFile(this.enlistment.PrimaryDotGVFSRoot),
+                () => SparseIndexState.ReadEnlistmentMode(this.enlistment),
                 lines =>
                 {
                     if (!fileSystem.TryWriteTempFileAndRename(mismatchPath, string.Join(Environment.NewLine, lines) + Environment.NewLine, out Exception error))
@@ -2110,7 +2131,8 @@ namespace GVFS.Mount
                     {
                         throw error;
                     }
-                });
+                },
+                this.enlistment.IsWorktree);
         }
 
         /// <summary>

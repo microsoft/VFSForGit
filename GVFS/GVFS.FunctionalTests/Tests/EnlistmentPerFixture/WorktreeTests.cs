@@ -680,6 +680,46 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
+        public void WorktreeMountTurnsOffTheSparseIndexOfTheSharedConfig()
+        {
+            // The test sets the shared flag that 'gvfs sparse-index --enable' sets for the
+            // primary. A linked worktree must mount and work anyway, because its config.worktree
+            // overrides the shared settings.
+            this.SetPrimaryConfig("gvfs.auto-sparse-index true");
+            try
+            {
+                this.RunWithMountedWorktree("sparse-index-off", (worktreePath, worktreeGitDir) =>
+                {
+                    foreach (string setting in new[] { "gvfs.auto-sparse-index", "core.sparseCheckoutCone", "index.sparse" })
+                    {
+                        this.GetConfigValue(worktreePath, "--worktree --get " + setting).ShouldEqual("false", setting);
+                        this.GetConfigValue(worktreePath, "--get " + setting).ShouldEqual("false", setting);
+                    }
+
+                    ProcessResult headFiles = GitHelpers.InvokeGitAgainstGVFSRepo(worktreePath, "ls-tree -r --name-only HEAD");
+                    headFiles.ExitCode.ShouldEqual(0, headFiles.Errors);
+                    int headEntryCount = headFiles.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+                    GVFSHelpers.IndexHeaderEntryCount(this.GetGitIndexPath(worktreePath)).ShouldEqual(headEntryCount, "The worktree index is not full");
+                    File.Exists(Path.Combine(worktreeGitDir, "info", "sparse-checkout")).ShouldBeFalse("The worktree has a sparse-checkout file");
+
+                    // The hooks of the worktree do not stop an index writer because of the shared flag.
+                    File.WriteAllText(Path.Combine(worktreePath, "sparse-index-off.txt"), "added in the worktree");
+                    ProcessResult add = GitHelpers.InvokeGitAgainstGVFSRepo(worktreePath, "add sparse-index-off.txt");
+                    add.ExitCode.ShouldEqual(0, add.Errors);
+                    add.Errors.ShouldNotContain(ignoreCase: false, "VFS for Git stopped", "do not agree");
+
+                    GVFSProcess worktreeGVFS = this.CreateWorktreeGVFSProcess(worktreePath);
+                    worktreeGVFS.Status().ShouldNotContain(ignoreCase: false, "Sparse index");
+                    worktreeGVFS.SparseIndex("--status", shouldSucceed: false).ShouldContain("A linked worktree does not use the sparse index");
+                });
+            }
+            finally
+            {
+                GitHelpers.InvokeGitAgainstGVFSRepo(this.Enlistment.RepoRoot, "config --local --unset gvfs.auto-sparse-index");
+            }
+        }
+
+        [TestCase]
         public void UnattendedMountDeletesTheStatusCacheThatItDoesNotUpdate()
         {
             string primaryStatusCachePath = this.GetPrimaryConfigValue(StatusDeserializePath);

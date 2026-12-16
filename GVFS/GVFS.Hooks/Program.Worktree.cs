@@ -1,6 +1,8 @@
 using GVFS.Common;
 using GVFS.Common.NamedPipes;
+using GVFS.Common.Sparse;
 using GVFS.Hooks.HooksPlatform;
+using GVFS.Platform.Windows;
 using System;
 using System.IO;
 using System.Linq;
@@ -417,6 +419,13 @@ namespace GVFS.Hooks
                     }
                 }
 
+                // A linked worktree never uses the sparse index (see
+                // SparseIndexOptIn.LinkedWorktreeSettings). When it is on in the primary,
+                // 'git worktree add' copied the cone file of the primary, and the primary's index
+                // can be sparse. Delete the copy, and make the checkout write a full index.
+                // Otherwise the worktree mount would refuse the index.
+                DeleteCopiedConeFile(wtInfo);
+
                 // Run checkout to reconcile the index with the worktree's HEAD.
                 // With a pre-populated index this is fast (incremental diff).
                 // Override core.virtualfilesystem with an empty script that
@@ -435,7 +444,7 @@ namespace GVFS.Hooks
 
                     ProcessResult checkoutResult = ProcessHelper.RunGit(
                         "git",
-                        $"-C \"{fullPath}\" -c core.virtualfilesystem=\"'{emptyVfsHookGitPath}'\" -c core.hookspath= checkout -f HEAD",
+                        $"-C \"{fullPath}\" -c core.virtualfilesystem=\"'{emptyVfsHookGitPath}'\" -c core.hookspath= {SparseIndexOptIn.GetLinkedWorktreeConfigArguments()} checkout -f HEAD",
                         redirectOutput: false);
                     checkoutSucceeded = checkoutResult.ExitCode == 0;
                 }
@@ -471,6 +480,46 @@ namespace GVFS.Hooks
                         $"warning: failed to mount GVFS for worktree '{fullPath}' after multiple attempts.\n" +
                         $"Files may not be visible. Run 'gvfs mount \"{fullPath}\"' to recover.");
                 }
+            }
+        }
+
+        /// <summary>
+        /// Delete the sparse-checkout file of a new linked worktree when it is a copy of the cone
+        /// file that VFS for Git manages in the primary (see
+        /// <see cref="SparseIndexOptIn.IsCopyOfManagedConeFile"/>). Without the copy, the
+        /// worktree has no cone file that Git or a reader can take for a managed cone. Git copies
+        /// the file of the worktree that runs 'git worktree add', so only an add in the primary
+        /// can copy the managed cone.
+        /// </summary>
+        private static void DeleteCopiedConeFile(GVFSEnlistment.WorktreeInfo wtInfo)
+        {
+            if (currentWorktreeInfo != null || wtInfo?.WorktreeGitDir == null || wtInfo.SharedGitDir == null)
+            {
+                return;
+            }
+
+            string path = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(isWorktree: true, dotGitRoot: wtInfo.SharedGitDir, worktreeGitDir: wtInfo.WorktreeGitDir);
+            try
+            {
+                // ReadSmallFile refuses a reparse point, a device, and a directory.
+                byte[] worktreeFile = SparseIndexState.ReadSmallFile(path, (int)ConeCoverage.MaxConeFileBytes);
+                if (worktreeFile == null)
+                {
+                    return;
+                }
+
+                SparseIndexMode primaryMode = SparseIndexState.ReadRecordFile(Path.Combine(enlistmentRoot, WindowsPlatform.DotGVFSRoot));
+                string primaryPath = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(isWorktree: false, dotGitRoot: wtInfo.SharedGitDir, worktreeGitDir: null);
+                byte[] primaryFile = primaryMode == SparseIndexMode.On ? SparseIndexState.ReadSmallFile(primaryPath, (int)ConeCoverage.MaxConeFileBytes) : null;
+                if (SparseIndexOptIn.IsCopyOfManagedConeFile(primaryMode, worktreeFile, primaryFile))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                // The worktree mount does not use the file, so the worktree still works.
+                Console.Error.WriteLine($"warning: cannot remove the copy of the sparse-index cone file at '{path}': {e.Message}");
             }
         }
 

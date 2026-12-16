@@ -13,9 +13,23 @@ namespace GVFS.Virtualization.Projection
     /// </remarks>
     public class SparseIndexNotSupportedException : Exception
     {
-        public SparseIndexNotSupportedException(string message)
+        public SparseIndexNotSupportedException(string message, string linkedWorktreeMessage = null)
             : base(message)
         {
+            this.LinkedWorktreeMessage = linkedWorktreeMessage;
+        }
+
+        /// <summary>
+        /// The message for a linked worktree, which never uses the sparse index. It names other
+        /// recovery steps, because <c>gvfs sparse-index</c> does not run in a linked worktree.
+        /// Null when the message is the same.
+        /// </summary>
+        public string LinkedWorktreeMessage { get; }
+
+        /// <summary>Return the message for a linked worktree or for the primary enlistment.</summary>
+        public string GetMessage(bool linkedWorktree)
+        {
+            return linkedWorktree && this.LinkedWorktreeMessage != null ? this.LinkedWorktreeMessage : this.Message;
         }
     }
 }

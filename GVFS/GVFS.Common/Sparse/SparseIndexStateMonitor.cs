@@ -39,6 +39,7 @@ namespace GVFS.Common.Sparse
         private readonly Func<SparseIndexMode> readRecord;
         private readonly Action<string[]> writeMismatch;
         private readonly Action deleteMismatch;
+        private readonly bool linkedWorktree;
 
         private bool hasStamp;
         private string lastStamp;
@@ -60,6 +61,7 @@ namespace GVFS.Common.Sparse
         /// <param name="readRecord">Reads the state file.</param>
         /// <param name="writeMismatch">Writes the mismatch file with the given lines. Can throw.</param>
         /// <param name="deleteMismatch">Deletes the mismatch file. Can throw.</param>
+        /// <param name="linkedWorktree">True for the mount of a linked worktree (see <see cref="SparseIndexState.GetLinkedWorktreeMismatch"/>).</param>
         public SparseIndexStateMonitor(
             ITracer tracer,
             SparseIndexMode record,
@@ -68,7 +70,8 @@ namespace GVFS.Common.Sparse
             Func<SparseIndexRequest> readRequest,
             Func<SparseIndexMode> readRecord,
             Action<string[]> writeMismatch,
-            Action deleteMismatch)
+            Action deleteMismatch,
+            bool linkedWorktree = false)
         {
             this.tracer = tracer ?? throw new ArgumentNullException(nameof(tracer));
             this.record = record;
@@ -78,6 +81,7 @@ namespace GVFS.Common.Sparse
             this.readRecord = readRecord ?? throw new ArgumentNullException(nameof(readRecord));
             this.writeMismatch = writeMismatch ?? throw new ArgumentNullException(nameof(writeMismatch));
             this.deleteMismatch = deleteMismatch ?? throw new ArgumentNullException(nameof(deleteMismatch));
+            this.linkedWorktree = linkedWorktree;
         }
 
         /// <summary>The lines of the current mismatch, or null.</summary>
@@ -129,13 +133,13 @@ namespace GVFS.Common.Sparse
                     SparseIndexRequest request = this.readRequest();
                     mismatch = currentRecord != this.record
                         ? SparseIndexState.GetRecordChangedLines(this.record, currentRecord, this.recordPath)
-                        : SparseIndexState.GetMismatch(this.record, request, this.recordPath);
+                        : this.GetMismatch(request);
                     readFailed = request.HasUnreadableSetting || currentRecord == SparseIndexMode.Unreadable;
                 }
                 catch (Exception e) when (!(e is OutOfMemoryException))
                 {
                     this.TraceWarning("Cannot read the sparse-index settings", e);
-                    mismatch = SparseIndexState.GetMismatch(this.record, SparseIndexRequest.Unreadable(e.Message), this.recordPath);
+                    mismatch = this.GetMismatch(SparseIndexRequest.Unreadable(e.Message));
                     readFailed = true;
                 }
 
@@ -157,6 +161,13 @@ namespace GVFS.Common.Sparse
         {
             return first != null && second != null &&
                 string.Join("\n", first).Equals(string.Join("\n", second), StringComparison.Ordinal);
+        }
+
+        private string[] GetMismatch(SparseIndexRequest request)
+        {
+            return this.linkedWorktree
+                ? SparseIndexState.GetLinkedWorktreeMismatch(request)
+                : SparseIndexState.GetMismatch(this.record, request, this.recordPath);
         }
 
         private bool TryPublish(string[] mismatch)

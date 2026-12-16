@@ -159,6 +159,8 @@ The background placeholder scan treats a placeholder under a sparse-directory en
 
 The expansion reads every tree under every sparse-directory entry on each projection build.
 
+The state file is in the `.gvfs` folder of the primary enlistment, and it applies only to the primary enlistment. A linked worktree never uses the sparse index. Its projection rejects a sparse-directory entry, and its mount writes `index.sparse=false`, `core.sparseCheckoutCone=false`, and `gvfs.auto-sparse-index=false` to the `config.worktree` file of the worktree, so that Git writes a full index there.
+
 ## Other classes
 
 ### `ProjectedFileInfo`

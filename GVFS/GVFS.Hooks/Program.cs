@@ -310,7 +310,7 @@ namespace GVFS.Hooks
                     break;
 
                 case SparseCheckoutCommandGuard.SparseCheckoutCommand:
-                    string[] stopMessage = SparseCheckoutCommandGuard.GetStopMessage(args, ReadSparseIndexRecord, ReadAutoSparseIndexFlag);
+                    string[] stopMessage = SparseCheckoutCommandGuard.GetStopMessage(args, ReadSparseIndexRecord, ReadAutoSparseIndexFlag, linkedWorktree: currentWorktreeInfo != null);
                     if (stopMessage != null)
                     {
                         ExitWithError(stopMessage);

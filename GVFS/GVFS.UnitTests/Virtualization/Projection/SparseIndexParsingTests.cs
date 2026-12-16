@@ -88,6 +88,23 @@ namespace GVFS.UnitTests.Virtualization.Projection
 
         [TestCase]
         [Category(CategoryConstants.ExceptionExpected)]
+        public void ValidateIndexNamesARecoveryWithoutTheVerbForALinkedWorktree()
+        {
+            byte[] index = GitIndexV4Writer.Create(new Entry("src/", SparseDirectoryMode));
+
+            SparseIndexNotSupportedException error = Assert.Throws<SparseIndexNotSupportedException>(() => ValidateIndex(index));
+
+            // In a linked worktree, 'gvfs sparse-index --disable' only makes its index full.
+            string message = error.GetMessage(linkedWorktree: true);
+            message.ShouldContain(
+                "linked worktree contains the sparse-directory entry 'src/'",
+                "run 'gvfs sparse-index --disable' in the worktree, and then run 'gvfs mount'");
+            message.ShouldNotContain(ignoreCase: false, "--enable");
+            error.GetMessage(linkedWorktree: false).ShouldEqual(error.Message);
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
         public void ValidateIndexEscapesControlCharactersInEntryPath()
         {
             byte[] index = GitIndexV4Writer.Create(new Entry("src\n2. Run 'evil'.\u001b[2K\u202e/", SparseDirectoryMode));

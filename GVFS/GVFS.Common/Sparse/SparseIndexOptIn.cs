@@ -2,6 +2,7 @@ using GVFS.Common.Git;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace GVFS.Common.Sparse
 {
@@ -32,6 +33,14 @@ namespace GVFS.Common.Sparse
     /// a second run finishes it. It uses <c>git config --local</c>, not <c>--worktree</c>,
     /// because <c>--worktree</c> fails when another worktree exists and
     /// <c>extensions.worktreeConfig</c> is off.
+    /// </para>
+    /// <para>
+    /// The verb changes only the primary enlistment. A linked worktree never uses the sparse
+    /// index: its mode is always off, and its <c>config.worktree</c> overrides the shared
+    /// settings (see <see cref="LinkedWorktreeSettings"/>). Thus enable and disable do not need
+    /// to stop or change a worktree mount, and linked worktrees do not stop enable. In a linked
+    /// worktree, only <c>--disable</c> runs: it makes a sparse index of that worktree full, as
+    /// the recovery from a hand change.
     /// </para>
     /// </remarks>
     public static class SparseIndexOptIn
@@ -73,6 +82,48 @@ namespace GVFS.Common.Sparse
             GitConfigSetting.CoreSparseCheckoutConeName,
             GitConfigSetting.CoreSparseCheckoutName,
         };
+
+        /// <summary>
+        /// The settings that a linked worktree keeps in its <c>config.worktree</c>, so that it
+        /// never uses the sparse index. Enable and disable change only the shared config, which
+        /// a linked worktree also reads. These values override it, so that Git writes a full index
+        /// in the worktree, and <c>gvfs.auto-sparse-index</c> agrees with the mode of the
+        /// worktree, which is always off (see <see cref="SparseIndexState.GetEnlistmentMode"/>).
+        /// The worktree mount writes them each time it starts.
+        /// </summary>
+        public static readonly IReadOnlyList<KeyValuePair<string, string>> LinkedWorktreeSettings = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>(GVFSConstants.GitConfig.AutoSparseIndex, "false"),
+            new KeyValuePair<string, string>(GitConfigSetting.CoreSparseCheckoutConeName, "false"),
+            new KeyValuePair<string, string>(GitConfigSetting.IndexSparseName, "false"),
+        };
+
+        /// <summary>
+        /// Return the <c>-c</c> options that give a Git command the settings of
+        /// <see cref="LinkedWorktreeSettings"/>, for a command that runs in a new linked worktree
+        /// before its mount writes them.
+        /// </summary>
+        public static string GetLinkedWorktreeConfigArguments()
+        {
+            return string.Join(" ", LinkedWorktreeSettings.Select(setting => $"-c {setting.Key}={setting.Value}"));
+        }
+
+        /// <summary>
+        /// Return true when the sparse-checkout file of a new linked worktree is a copy of the cone
+        /// file that VFS for Git manages in the primary enlistment. <c>git worktree add</c> makes
+        /// such a copy. A linked worktree never uses the sparse index, so the copy has no use
+        /// there. Other files are the user's, and they stay.
+        /// </summary>
+        /// <param name="primaryMode">The mode of the state file of the primary enlistment.</param>
+        /// <param name="worktreeFile">The sparse-checkout file of the worktree, or null.</param>
+        /// <param name="primaryFile">The sparse-checkout file of the primary enlistment, or null.</param>
+        public static bool IsCopyOfManagedConeFile(SparseIndexMode primaryMode, byte[] worktreeFile, byte[] primaryFile)
+        {
+            return primaryMode == SparseIndexMode.On &&
+                worktreeFile != null &&
+                primaryFile != null &&
+                worktreeFile.AsSpan().SequenceEqual(primaryFile);
+        }
 
         /// <summary>The state of the mount's cone manager, as the verb sees it.</summary>
         public enum ConeManagerState
@@ -155,17 +206,18 @@ namespace GVFS.Common.Sparse
         /// <param name="gitBinPath">The Git of the enlistment, which the mount runs.</param>
         /// <param name="gitVersion">The version of that Git, or null when it is not known.</param>
         /// <param name="indexError">Null when the index can be read, else the read error.</param>
-        /// <param name="countLinkedWorktrees">Returns the number of linked worktrees, or -1 when they cannot be read.</param>
         /// <param name="countSparseFolders">Returns the number of folders of <c>gvfs sparse</c>.</param>
+        /// <remarks>
+        /// Linked worktrees do not stop enable: they never use the sparse index (see
+        /// <see cref="LinkedWorktreeSettings"/>).
+        /// </remarks>
         public static string GetEnableRefusal(
             bool gitSupportsSparseIndex,
             string gitBinPath,
             string gitVersion,
             string indexError,
-            Func<int> countLinkedWorktrees,
             Func<int> countSparseFolders)
         {
-            ArgumentNullException.ThrowIfNull(countLinkedWorktrees);
             ArgumentNullException.ThrowIfNull(countSparseFolders);
 
             if (!gitSupportsSparseIndex)
@@ -179,14 +231,6 @@ namespace GVFS.Common.Sparse
             if (indexError != null)
             {
                 return $"Error: The index cannot be read: {indexError} Nothing was changed.";
-            }
-
-            int worktrees = countLinkedWorktrees();
-            if (worktrees != 0)
-            {
-                return worktrees < 0
-                    ? "Error: The linked worktrees of this enlistment cannot be read, and the sparse index does not support worktrees yet. Nothing was changed."
-                    : "Error: This enlistment has linked worktrees, and the sparse index does not support worktrees yet. Nothing was changed.";
             }
 
             int sparseFolders = countSparseFolders();

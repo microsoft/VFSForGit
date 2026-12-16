@@ -205,12 +205,13 @@ namespace GVFS.Hooks
         /// <summary>
         /// Return the mode of the sparse-index state file of the enlistment (see
         /// <see cref="SparseIndexState"/>). The hooks use it, not <c>gvfs.auto-sparse-index</c>,
-        /// so that they always agree with the mount.
+        /// so that they always agree with the mount. In a linked worktree the mode is always off
+        /// (see <see cref="SparseIndexState.GetEnlistmentMode"/>).
         /// </summary>
         private static SparseIndexMode ReadSparseIndexRecord()
         {
             string dotGVFSRoot = Path.Combine(enlistmentRoot, WindowsPlatform.DotGVFSRoot);
-            SparseIndexMode mode = SparseIndexState.ReadRecordFile(dotGVFSRoot);
+            SparseIndexMode mode = SparseIndexState.GetEnlistmentMode(currentWorktreeInfo != null, () => SparseIndexState.ReadRecordFile(dotGVFSRoot));
             if (mode == SparseIndexMode.Unreadable)
             {
                 TraceConeDiagnostic($"cannot read the sparse-index state file {SparseIndexState.GetRecordPath(dotGVFSRoot)}");

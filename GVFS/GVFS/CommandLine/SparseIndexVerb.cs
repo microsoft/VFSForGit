@@ -57,7 +57,7 @@ namespace GVFS.CommandLine
         {
             System.CommandLine.Command cmd = new System.CommandLine.Command(
                 SparseIndexOptIn.VerbName,
-                "Turn the automatic sparse index on or off, or show its state. The sparse index is off by default.");
+                "Turn the automatic sparse index on or off for the primary enlistment, or show its state. The sparse index is off by default. Linked worktrees always use a full index.");
 
             System.CommandLine.Argument<string> enlistmentArg = GVFSVerb.CreateEnlistmentPathArgument();
             cmd.Add(enlistmentArg);
@@ -70,7 +70,7 @@ namespace GVFS.CommandLine
 
             System.CommandLine.Option<bool> disableOption = new System.CommandLine.Option<bool>(SparseIndexOptIn.DisableOption)
             {
-                Description = "Turn the sparse index off and make the index full. This also works while the enlistment is not mounted, with a Git that does not report 'feature: vfs-sparse-index'.",
+                Description = "Turn the sparse index off and make the index full. This also works while the enlistment is not mounted, with a Git that does not report 'feature: vfs-sparse-index'. In a linked worktree, it only makes the index of the worktree full.",
             };
             cmd.Add(disableOption);
 
@@ -102,9 +102,11 @@ namespace GVFS.CommandLine
                 this.ReportErrorAndExit($"Use only one of {SparseIndexOptIn.EnableOption}, {SparseIndexOptIn.DisableOption}, and {SparseIndexOptIn.StatusOption}.");
             }
 
-            if (enlistment.IsWorktree)
+            if (enlistment.IsWorktree && !this.Disable)
             {
-                this.ReportErrorAndExit($"Error: 'gvfs {SparseIndexOptIn.VerbName}' does not support a linked worktree. Run it in the primary enlistment.");
+                this.ReportErrorAndExit(
+                    $"Error: A linked worktree does not use the sparse index. Run 'gvfs {SparseIndexOptIn.VerbName}' in the primary enlistment. " +
+                    $"In a linked worktree, only '{SparseIndexOptIn.DisableOption}' runs: it makes the index of the worktree full.");
             }
 
             using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "SparseIndex"))
@@ -128,6 +130,10 @@ namespace GVFS.CommandLine
                     if (this.Enable)
                     {
                         this.EnableSparseIndex(tracer, enlistment);
+                    }
+                    else if (this.Disable && enlistment.IsWorktree)
+                    {
+                        this.MakeLinkedWorktreeIndexFull(tracer, enlistment);
                     }
                     else if (this.Disable)
                     {
@@ -188,7 +194,6 @@ namespace GVFS.CommandLine
                 enlistment.GitBinPath,
                 this.GetGitVersion(enlistment),
                 state?.IndexError,
-                () => this.CountLinkedWorktrees(tracer, enlistment),
                 () => this.CountSparseFolders(tracer, enlistment));
             if (refusal != null)
             {
@@ -801,6 +806,48 @@ namespace GVFS.CommandLine
             }
         }
 
+        /// <summary>
+        /// Make the index of a linked worktree full, and delete its persisted projection. A linked
+        /// worktree never uses the sparse index, but its index can be sparse, for example after a
+        /// hand change. Its projection then refuses the index, and this is its recovery. The
+        /// verb does not change the Git settings: the worktree mount writes them again.
+        /// </summary>
+        private void MakeLinkedWorktreeIndexFull(ITracer tracer, GVFSEnlistment enlistment)
+        {
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            GitProcess git = new GitProcess(enlistment);
+            uint? entriesBefore = this.TryReadIndex(enlistment, collectTopLevelDirectories: false, out GitIndexSummary index, out _) ? index.EntryCount : (uint?)null;
+            string stateMessage = "The index of the worktree did not change.";
+            bool wasMounted = this.QueryConeManager(enlistment) != SparseIndexOptIn.ConeManagerState.NotMounted;
+            if (wasMounted)
+            {
+                this.UnmountOrExit(tracer, enlistment, stateMessage);
+            }
+
+            using (FileBasedLock mountLock = this.AcquireMountLockOrExit(tracer, enlistment, stateMessage))
+            {
+                this.ExpandIndexWithoutMount(tracer, enlistment, git);
+
+                // The persisted projection can be a copy of the sparse index, and the next mount
+                // would use it instead of the index.
+                this.DeleteFilesOrExit(
+                    tracer,
+                    Path.Combine(enlistment.DotGVFSRoot, GitIndexProjection.ProjectionIndexBackupName),
+                    Path.Combine(enlistment.DotGVFSRoot, GVFSConstants.DotGVFS.ConeChangePending),
+                    SparseIndexState.GetMismatchPath(enlistment.DotGVFSRoot));
+            }
+
+            if (wasMounted)
+            {
+                this.MountOrExit(tracer, skipVersionCheck: true, "The index of the worktree is full. Fix the error, and then run 'gvfs mount'.");
+                this.WriteResult(tracer, enlistment, "The index of the linked worktree is full.", entriesBefore, stopwatch);
+            }
+            else
+            {
+                this.WriteResult(tracer, enlistment, "The index of the linked worktree is full. Run 'gvfs mount' to mount the worktree.", entriesBefore, stopwatch);
+            }
+        }
+
         private void WriteResult(ITracer tracer, GVFSEnlistment enlistment, string message, uint? entriesBefore, Stopwatch stopwatch)
         {
             string entries = this.TryReadIndex(enlistment, collectTopLevelDirectories: false, out GitIndexSummary index, out string error)
@@ -946,20 +993,6 @@ namespace GVFS.CommandLine
                     return SparseIndexOptIn.ConeManagerState.Unknown;
                 }
             }
-        }
-
-        private int CountLinkedWorktrees(ITracer tracer, GVFSEnlistment enlistment)
-        {
-            if (GVFSEnlistment.TryGetKnownWorktreePaths(enlistment.DotGitRoot, out string[] paths, out string error, out Exception exception))
-            {
-                return paths.Length;
-            }
-
-            EventMetadata metadata = new EventMetadata();
-            metadata.Add("Error", error);
-            metadata.Add("Exception", exception?.ToString());
-            tracer.RelatedWarning(metadata, "Cannot read the linked worktrees");
-            return -1;
         }
 
         private int CountSparseFolders(ITracer tracer, GVFSEnlistment enlistment)

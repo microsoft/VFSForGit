@@ -133,6 +133,21 @@ namespace GVFS.UnitTests.Hooks
             }
         }
 
+        [TestCase(true)]
+        [TestCase(null)]
+        public void NothingStopsInALinkedWorktree(bool? featureFlag)
+        {
+            // The shared flag shows through when config.worktree does not set it. The guard does
+            // not read the state file of the primary.
+            int reads = 0;
+            SparseCheckoutCommandGuard.GetStopMessage(
+                new[] { "pre-command", "sparse-checkout", "set", "A", "--git-pid=1234" },
+                () => { reads++; return SparseIndexMode.On; },
+                () => { reads++; return featureFlag; },
+                linkedWorktree: true).ShouldBeNull();
+            reads.ShouldEqual(0);
+        }
+
         private static string[] GetStopMessage(string[] arguments, SparseIndexMode record, bool? featureFlag, out int recordReads, out int flagReads)
         {
             int records = 0;

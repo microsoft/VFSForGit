@@ -269,6 +269,20 @@ namespace GVFS.Virtualization.Projection
             }
 
             /// <summary>
+            /// Builds the error message for a linked worktree whose index contains a
+            /// sparse-directory entry. A linked worktree never uses the sparse index. In a linked
+            /// worktree, <c>gvfs sparse-index --disable</c> only makes its index full.
+            /// </summary>
+            /// <param name="entryPath">Path of the sparse-directory entry, as stored in the index</param>
+            private static string GetLinkedWorktreeSparseDirectoryEntryErrorMessage(string entryPath)
+            {
+                return
+                    $"The git index of this linked worktree contains the sparse-directory entry '{EscapeForDisplay(entryPath)}'. " +
+                    "A linked worktree does not use the sparse index. " +
+                    "To expand the index to the full format, run 'gvfs sparse-index --disable' in the worktree, and then run 'gvfs mount'.";
+            }
+
+            /// <summary>
             /// Handles a sparse-directory entry from a sparse index (git index.sparse). Such an entry
             /// has mode 040000, a tree id, the skip-worktree bit, and a path that ends in '/'. It
             /// stands in for a collapsed subtree.
@@ -294,7 +308,7 @@ namespace GVFS.Virtualization.Projection
                 string entryPath = Encoding.UTF8.GetString(data.PathBuffer, 0, data.PathLength);
                 if (sparseDirectoryHandling == SparseDirectoryHandling.Reject)
                 {
-                    throw new SparseIndexNotSupportedException(GetSparseDirectoryEntryErrorMessage(entryPath));
+                    throw new SparseIndexNotSupportedException(GetSparseDirectoryEntryErrorMessage(entryPath), GetLinkedWorktreeSparseDirectoryEntryErrorMessage(entryPath));
                 }
 
                 string error = null;

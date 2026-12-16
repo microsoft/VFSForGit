@@ -139,6 +139,47 @@ namespace GVFS.Common.Sparse
             return Path.Combine(primaryDotGVFSRoot, GVFSConstants.DotGVFS.SparseIndexState);
         }
 
+        /// <summary>
+        /// Return the sparse-index mode of an enlistment. A linked worktree never uses the sparse
+        /// index, so its mode is off, and <paramref name="readPrimaryRecord"/> does not run. The
+        /// primary enlistment uses the mode of its state file.
+        /// </summary>
+        public static SparseIndexMode GetEnlistmentMode(bool isLinkedWorktree, Func<SparseIndexMode> readPrimaryRecord)
+        {
+            ArgumentNullException.ThrowIfNull(readPrimaryRecord);
+            return isLinkedWorktree ? SparseIndexMode.Off : readPrimaryRecord();
+        }
+
+        /// <summary>
+        /// Return null when the Git config of a linked worktree agrees with its mode, which is
+        /// always off. Otherwise return the lines that describe the problem and how to correct
+        /// it. Only <c>gvfs.auto-sparse-index</c> matters, as for an enlistment without the state
+        /// file, and a flag that cannot be read agrees. The verb does not run in a linked
+        /// worktree. A remount of the worktree writes its settings again, so the message names
+        /// the remount.
+        /// </summary>
+        public static string[] GetLinkedWorktreeMismatch(SparseIndexRequest request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            if (request.AutoSparseIndex != true)
+            {
+                return null;
+            }
+
+            return new[]
+            {
+                $"{GVFSConstants.GitConfig.AutoSparseIndex} is true in this linked worktree, but a linked worktree does not use the sparse index.",
+                "To correct the setting, run 'gvfs unmount' and 'gvfs mount' in this worktree.",
+            };
+        }
+
+        /// <summary>Read the sparse-index mode of <paramref name="enlistment"/> (see <see cref="GetEnlistmentMode"/>).</summary>
+        public static SparseIndexMode ReadEnlistmentMode(GVFSEnlistment enlistment)
+        {
+            ArgumentNullException.ThrowIfNull(enlistment);
+            return GetEnlistmentMode(enlistment.IsWorktree, () => ReadRecordFile(enlistment.PrimaryDotGVFSRoot));
+        }
+
         /// <summary>Return the path of the mismatch file in the <c>.gvfs</c> folder of the mount.</summary>
         public static string GetMismatchPath(string dotGVFSRoot)
         {

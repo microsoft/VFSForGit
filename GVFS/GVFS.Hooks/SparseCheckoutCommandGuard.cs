@@ -38,6 +38,11 @@ namespace GVFS.Hooks
     /// <c>COMMAND_HOOK_LOCK=true</c>, and Git then does not run the pre-command hook. Thus this
     /// guard never sees that command.
     /// </para>
+    /// <para>
+    /// A linked worktree never uses the sparse index, so VFS for Git does not manage its
+    /// sparse-checkout file. The guard does not stop a command there, also when the shared
+    /// <c>gvfs.auto-sparse-index</c> shows through (see <see cref="SparseIndexOptIn.LinkedWorktreeSettings"/>).
+    /// </para>
     /// </remarks>
     internal static class SparseCheckoutCommandGuard
     {
@@ -71,10 +76,16 @@ namespace GVFS.Hooks
         /// Returns the value of <c>gvfs.auto-sparse-index</c>, or null when the hook cannot read
         /// it. Called only when the state file records "off".
         /// </param>
-        public static string[] GetStopMessage(string[] args, Func<SparseIndexMode> readRecord, Func<bool?> readFeatureFlag)
+        /// <param name="linkedWorktree">True when the command runs in a linked worktree.</param>
+        public static string[] GetStopMessage(string[] args, Func<SparseIndexMode> readRecord, Func<bool?> readFeatureFlag, bool linkedWorktree = false)
         {
             ArgumentNullException.ThrowIfNull(readRecord);
             ArgumentNullException.ThrowIfNull(readFeatureFlag);
+
+            if (linkedWorktree)
+            {
+                return null;
+            }
 
             ParsedGitCommand parsed = GitPathspecParser.ParseHookArgs(args);
             if (!string.Equals(parsed.Command, SparseCheckoutCommand, StringComparison.Ordinal) ||
