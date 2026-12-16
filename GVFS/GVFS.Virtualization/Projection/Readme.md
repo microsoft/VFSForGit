@@ -148,7 +148,7 @@ Class that is responsible for parsing the git index based of version 4.  Please 
 
 ### `SparseDirectoryExpander`
 
-A sparse index (git `index.sparse`) stores a folder outside the sparse-checkout cone as one sparse-directory entry. The entry has mode `040000`, a path that ends in `/`, and the id of the tree of the folder. By default (`gvfs.auto-sparse-index` is false), `GitIndexParser` rejects a sparse index. When `gvfs.auto-sparse-index` is true, `SparseDirectoryExpander` reads the tree behind each sparse-directory entry through libgit2, and adds every file under it to the projection. The projection is then the same as the projection of the full index:
+A sparse index (git `index.sparse`) stores a folder outside the sparse-checkout cone as one sparse-directory entry. The entry has mode `040000`, a path that ends in `/`, and the id of the tree of the folder. By default (`gvfs.auto-sparse-index` is false), `GitIndexParser` rejects a sparse index. `gvfs sparse-index --enable` sets `gvfs.auto-sparse-index` to true, and `gvfs sparse-index --disable` makes the index full and deletes the persisted projection (`GVFS_projection`) before it removes the setting. When `gvfs.auto-sparse-index` is true, `SparseDirectoryExpander` reads the tree behind each sparse-directory entry through libgit2, and adds every file under it to the projection. The projection is then the same as the projection of the full index:
 
 - Folders and files are added in index order, so folder names that differ only in case merge as they do for a full index.
 - A folder is added only when a file is added under it. A full index has no entry for an empty tree.

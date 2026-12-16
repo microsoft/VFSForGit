@@ -49,12 +49,26 @@ namespace GVFS.Common.NamedPipes
         /// A body is a list of fields separated by NUL. The header and the body split on the
         /// first '|' only, so a field can contain '|'.
         /// </para>
+        /// <para>
+        /// <c>gvfs sparse-index</c> also sends <see cref="ApplyRequest"/> and
+        /// <see cref="WidenRequest"/>, with its own process id while it holds the GVFS lock, as a
+        /// Git command does. It treats every reply other than <see cref="SuccessResult"/> as a
+        /// failure, and it sends <see cref="StatusRequest"/> to learn whether the mount manages
+        /// the cone.
+        /// </para>
         /// </remarks>
         public static class ConeManagement
         {
             public const string WidenRequest = "ConeWiden";
             public const string NarrowRequest = "ConeNarrow";
             public const string ApplyRequest = "ConeApply";
+
+            /// <summary>
+            /// Asks whether the mount manages the sparse-index cone. The reply is
+            /// <see cref="SuccessResult"/> when it does, and <see cref="NotEnabledResult"/> when it
+            /// does not. The request has no body. <c>gvfs sparse-index</c> sends it.
+            /// </summary>
+            public const string StatusRequest = "ConeStatus";
 
             /// <summary>The mount applied the request.</summary>
             public const string SuccessResult = "S";

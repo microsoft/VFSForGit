@@ -119,6 +119,11 @@ namespace GVFS.FunctionalTests.Tools
             return this.CallGVFS($"sparse {this.enlistmentRoot} {arguments}", expectedExitCode: shouldSucceed ? SuccessExitCode : ExitCodeShouldNotBeZero);
         }
 
+        public string SparseIndex(string arguments, bool shouldSucceed)
+        {
+            return this.CallGVFS($"sparse-index \"{this.enlistmentRoot}\" {arguments}", expectedExitCode: shouldSucceed ? SuccessExitCode : ExitCodeShouldNotBeZero);
+        }
+
         public string[] GetSparseFolders()
         {
             string output = this.CallGVFS($"sparse {this.enlistmentRoot} -l");

@@ -17,7 +17,8 @@ namespace GVFS.Common.Sparse
 {
     /// <summary>
     /// Applies the cone widen and narrow requests that the Git hooks send to the mount when
-    /// <c>gvfs.auto-sparse-index</c> is true.
+    /// <c>gvfs.auto-sparse-index</c> is true. <c>gvfs sparse-index</c> sends the same apply and
+    /// widen requests with its own process id while it holds the GVFS lock.
     /// </summary>
     /// <remarks>
     /// The cone is computed from the modified paths that can differ from HEAD, plus the changed
@@ -377,8 +378,9 @@ namespace GVFS.Common.Sparse
 
         /// <summary>
         /// Handle a <see cref="NamedPipeMessages.ConeManagement.WidenRequest"/>,
-        /// <see cref="NamedPipeMessages.ConeManagement.NarrowRequest"/>, or
-        /// <see cref="NamedPipeMessages.ConeManagement.ApplyRequest"/> and return the reply.
+        /// <see cref="NamedPipeMessages.ConeManagement.NarrowRequest"/>,
+        /// <see cref="NamedPipeMessages.ConeManagement.ApplyRequest"/>, or
+        /// <see cref="NamedPipeMessages.ConeManagement.StatusRequest"/> and return the reply.
         /// </summary>
         /// <param name="manager">The cone manager, or null when the feature is off.</param>
         /// <param name="tracer">Traces a request that is not valid.</param>
@@ -421,6 +423,9 @@ namespace GVFS.Common.Sparse
                     }
 
                     return ToReply(manager.HandleApply(apply));
+
+                case NamedPipeMessages.ConeManagement.StatusRequest:
+                    return NamedPipeMessages.ConeManagement.SuccessResult;
 
                 default:
                     throw new ArgumentException($"'{message.Header}' is not a cone request.", nameof(message));

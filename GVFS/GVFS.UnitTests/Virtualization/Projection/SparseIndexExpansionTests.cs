@@ -275,7 +275,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
 
             SparseIndexNotSupportedException error = Assert.Throws<SparseIndexNotSupportedException>(
                 () => this.BuildProjection(repository.CreateSparseIndex("a"), treeReader: null));
-            error.Message.ShouldContain("sparse-directory entry 'a/'", "1. If the enlistment is mounted, run 'gvfs unmount'.");
+            error.Message.ShouldContain("sparse-directory entry 'a/'", "run 'gvfs sparse-index --disable', and then run 'gvfs mount'.");
         }
 
         [TestCase]
@@ -334,7 +334,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
                 () => this.BuildProjection(repository.CreateSparseIndex("a"), repository));
             error.Message.ShouldContain(
                 "Cannot read tree " + subtree + " for the folder 'a/b' in the sparse index (" + readResult + ")",
-                "run 'git -c core.hookspath= config gvfs.auto-sparse-index false'");
+                "run 'gvfs sparse-index --disable', and then run 'gvfs mount'");
 
             // Only a missing tree can become readable after a download
             repository.Store.Downloads.Count.ShouldEqual(readResult == TreeEnumerationResult.MissingTree ? 1 : 0);
