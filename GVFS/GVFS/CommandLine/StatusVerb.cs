@@ -71,7 +71,7 @@ namespace GVFS.CommandLine
         /// </summary>
         private void WriteSparseIndexStatus(GVFSEnlistment enlistment)
         {
-            SparseIndexMode record = SparseIndexState.ReadRecordFile(enlistment.PrimaryDotGVFSRoot);
+            SparseIndexMode record = SparseIndexState.ReadEnlistmentMode(enlistment);
             string[] mismatch = SparseIndexState.ReadMismatchFile(SparseIndexState.GetMismatchPath(enlistment.DotGVFSRoot));
             if (record == SparseIndexMode.Off && mismatch == null)
             {

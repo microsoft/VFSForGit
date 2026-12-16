@@ -114,7 +114,7 @@ namespace GVFS.RepairJobs
         protected IssueType TryParseIndex(string path, List<string> messages)
         {
             GVFSContext context = new GVFSContext(this.Tracer, null, null, this.Enlistment);
-            bool sparseIndexEnabled = SparseIndexState.ReadRecordFile(this.Enlistment.PrimaryDotGVFSRoot) == SparseIndexMode.On;
+            bool sparseIndexEnabled = SparseIndexState.ReadEnlistmentMode(this.Enlistment) == SparseIndexMode.On;
 
             using (GitIndexProjection index = new GitIndexProjection(
                 context,

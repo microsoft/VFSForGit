@@ -41,7 +41,7 @@ namespace GVFS.PerfProfiling
             }
 
             ProfilingEnvironment environment = new ProfilingEnvironment(enlistmentRootPath);
-            bool sparseIndexEnabled = SparseIndexState.ReadRecordFile(environment.Enlistment.PrimaryDotGVFSRoot) == SparseIndexMode.On;
+            bool sparseIndexEnabled = SparseIndexState.ReadEnlistmentMode(environment.Enlistment) == SparseIndexMode.On;
 
             Dictionary<TestsToRun, Action> allTests = new Dictionary<TestsToRun, Action>
             {

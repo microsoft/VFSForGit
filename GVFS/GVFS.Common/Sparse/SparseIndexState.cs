@@ -139,6 +139,24 @@ namespace GVFS.Common.Sparse
             return Path.Combine(primaryDotGVFSRoot, GVFSConstants.DotGVFS.SparseIndexState);
         }
 
+        /// <summary>
+        /// Return the sparse-index mode of an enlistment. A linked worktree never uses the sparse
+        /// index, so its mode is off, and <paramref name="readPrimaryRecord"/> does not run. The
+        /// primary enlistment uses the mode of its state file.
+        /// </summary>
+        public static SparseIndexMode GetEnlistmentMode(bool isLinkedWorktree, Func<SparseIndexMode> readPrimaryRecord)
+        {
+            ArgumentNullException.ThrowIfNull(readPrimaryRecord);
+            return isLinkedWorktree ? SparseIndexMode.Off : readPrimaryRecord();
+        }
+
+        /// <summary>Read the sparse-index mode of <paramref name="enlistment"/> (see <see cref="GetEnlistmentMode"/>).</summary>
+        public static SparseIndexMode ReadEnlistmentMode(GVFSEnlistment enlistment)
+        {
+            ArgumentNullException.ThrowIfNull(enlistment);
+            return GetEnlistmentMode(enlistment.IsWorktree, () => ReadRecordFile(enlistment.PrimaryDotGVFSRoot));
+        }
+
         /// <summary>Return the path of the mismatch file in the <c>.gvfs</c> folder of the mount.</summary>
         public static string GetMismatchPath(string dotGVFSRoot)
         {
@@ -332,9 +350,29 @@ namespace GVFS.Common.Sparse
         /// <param name="record">The mode that the state file records.</param>
         /// <param name="request">The settings in the Git config.</param>
         /// <param name="recordPath">The path of the state file, for the message.</param>
-        public static string[] GetMismatch(SparseIndexMode record, SparseIndexRequest request, string recordPath)
+        /// <param name="linkedWorktree">
+        /// True for a linked worktree. Its mode is always off (the caller passes
+        /// <see cref="SparseIndexMode.Off"/>), and the verb does not run in it, so the message
+        /// names a remount of the worktree, which writes its settings again.
+        /// </param>
+        public static string[] GetMismatch(SparseIndexMode record, SparseIndexRequest request, string recordPath, bool linkedWorktree = false)
         {
             ArgumentNullException.ThrowIfNull(request);
+
+            if (linkedWorktree)
+            {
+                // As for an enlistment without the state file, a flag that cannot be read agrees.
+                if (request.AutoSparseIndex != true)
+                {
+                    return null;
+                }
+
+                return new[]
+                {
+                    $"{GVFSConstants.GitConfig.AutoSparseIndex} is true in this linked worktree, but a linked worktree does not use the sparse index.",
+                    "To correct the setting, run 'gvfs unmount' and 'gvfs mount' in this worktree.",
+                };
+            }
 
             switch (record)
             {

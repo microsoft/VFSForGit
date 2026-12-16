@@ -382,12 +382,20 @@ namespace GVFS.Mount
                     this.tracer.RelatedInfo("ParallelMount: Local validations completed in {0}ms", sw.ElapsedMilliseconds);
 
                     // After the repository checks, so that a repository that Git cannot read gets
-                    // their error, and before any config change.
+                    // their error, and before any config change. A linked worktree first writes
+                    // its required settings: its config.worktree turns off the sparse index that
+                    // the shared config can turn on for the primary (see
+                    // SparseIndexOptIn.LinkedWorktreeSettings), and the check reads that file.
+                    if (this.enlistment.IsWorktree)
+                    {
+                        this.SetRequiredGitConfigOrExit();
+                    }
+
                     this.CheckSparseIndexStateOrExit();
 
-                    if (!RequiredGitConfig.TrySetRequiredSettings(this.enlistment, this.tracer, out string configError))
+                    if (!this.enlistment.IsWorktree)
                     {
-                        this.FailMountAndExit("Unable to configure git repo: " + configError);
+                        this.SetRequiredGitConfigOrExit();
                     }
 
                     this.LogEnlistmentInfoAndSetConfigValues();
@@ -1968,12 +1976,13 @@ namespace GVFS.Mount
         /// Fail the mount when the enlistment uses the automatic sparse index and the Git that the
         /// mount runs does not support it (see <see cref="SparseIndexGitSupportGuard"/>), or when
         /// the Git config does not agree with the sparse-index state file (see
-        /// <see cref="SparseIndexState"/>). Keep the mode of the state file for the mount.
+        /// <see cref="SparseIndexState"/>). Keep the mode of the state file for the mount. The mode of
+        /// a linked worktree is always off (see <see cref="SparseIndexState.GetEnlistmentMode"/>).
         /// </summary>
         private void CheckSparseIndexStateOrExit()
         {
             string recordPath = SparseIndexState.GetRecordPath(this.enlistment.PrimaryDotGVFSRoot);
-            SparseIndexMode record = SparseIndexState.ReadRecordFile(this.enlistment.PrimaryDotGVFSRoot);
+            SparseIndexMode record = SparseIndexState.ReadEnlistmentMode(this.enlistment);
             SparseIndexRequest request = this.ReadSparseIndexRequest();
             string sparseCheckoutPath = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(this.enlistment);
             string coneFileStart = this.ReadConeFileStart(sparseCheckoutPath);
@@ -2000,7 +2009,7 @@ namespace GVFS.Mount
                 }
             }
 
-            string[] mismatch = SparseIndexState.GetMismatch(record, request, recordPath);
+            string[] mismatch = SparseIndexState.GetMismatch(record, request, recordPath, this.enlistment.IsWorktree);
             if (mismatch != null)
             {
                 EventMetadata metadata = new EventMetadata();
@@ -2020,6 +2029,14 @@ namespace GVFS.Mount
             }
 
             this.sparseIndexMode = record;
+        }
+
+        private void SetRequiredGitConfigOrExit()
+        {
+            if (!RequiredGitConfig.TrySetRequiredSettings(this.enlistment, this.tracer, out string configError))
+            {
+                this.FailMountAndExit("Unable to configure git repo: " + configError);
+            }
         }
 
         /// <summary>
@@ -2096,7 +2113,7 @@ namespace GVFS.Mount
                 SparseIndexState.GetRecordPath(this.enlistment.PrimaryDotGVFSRoot),
                 this.ReadSparseIndexStamp,
                 this.ReadSparseIndexRequest,
-                () => SparseIndexState.ReadRecordFile(this.enlistment.PrimaryDotGVFSRoot),
+                () => SparseIndexState.ReadEnlistmentMode(this.enlistment),
                 lines =>
                 {
                     if (!fileSystem.TryWriteTempFileAndRename(mismatchPath, string.Join(Environment.NewLine, lines) + Environment.NewLine, out Exception error))
@@ -2110,7 +2127,8 @@ namespace GVFS.Mount
                     {
                         throw error;
                     }
-                });
+                },
+                this.enlistment.IsWorktree);
         }
 
         /// <summary>

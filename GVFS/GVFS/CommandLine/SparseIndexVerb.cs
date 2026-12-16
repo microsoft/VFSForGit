@@ -57,7 +57,7 @@ namespace GVFS.CommandLine
         {
             System.CommandLine.Command cmd = new System.CommandLine.Command(
                 SparseIndexOptIn.VerbName,
-                "Turn the automatic sparse index on or off, or show its state. The sparse index is off by default.");
+                "Turn the automatic sparse index on or off for the primary enlistment, or show its state. The sparse index is off by default. Linked worktrees always use a full index.");
 
             System.CommandLine.Argument<string> enlistmentArg = GVFSVerb.CreateEnlistmentPathArgument();
             cmd.Add(enlistmentArg);
@@ -104,7 +104,7 @@ namespace GVFS.CommandLine
 
             if (enlistment.IsWorktree)
             {
-                this.ReportErrorAndExit($"Error: 'gvfs {SparseIndexOptIn.VerbName}' does not support a linked worktree. Run it in the primary enlistment.");
+                this.ReportErrorAndExit($"Error: A linked worktree does not use the sparse index, so 'gvfs {SparseIndexOptIn.VerbName}' does not run in it. Run it in the primary enlistment.");
             }
 
             using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "SparseIndex"))
@@ -188,7 +188,6 @@ namespace GVFS.CommandLine
                 enlistment.GitBinPath,
                 this.GetGitVersion(enlistment),
                 state?.IndexError,
-                () => this.CountLinkedWorktrees(tracer, enlistment),
                 () => this.CountSparseFolders(tracer, enlistment));
             if (refusal != null)
             {
@@ -946,20 +945,6 @@ namespace GVFS.CommandLine
                     return SparseIndexOptIn.ConeManagerState.Unknown;
                 }
             }
-        }
-
-        private int CountLinkedWorktrees(ITracer tracer, GVFSEnlistment enlistment)
-        {
-            if (GVFSEnlistment.TryGetKnownWorktreePaths(enlistment.DotGitRoot, out string[] paths, out string error, out Exception exception))
-            {
-                return paths.Length;
-            }
-
-            EventMetadata metadata = new EventMetadata();
-            metadata.Add("Error", error);
-            metadata.Add("Exception", exception?.ToString());
-            tracer.RelatedWarning(metadata, "Cannot read the linked worktrees");
-            return -1;
         }
 
         private int CountSparseFolders(ITracer tracer, GVFSEnlistment enlistment)

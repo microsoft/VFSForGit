@@ -191,8 +191,14 @@ namespace GVFS.FunctionalTests.Tools
         /// </remarks>
         public static int IndexHeaderEntryCount(GVFSFunctionalTestEnlistment enlistment)
         {
+            return IndexHeaderEntryCount(enlistment.GetDotGitPath("index"));
+        }
+
+        /// <summary>Read the entry count from the header of the index file at <paramref name="indexPath"/>.</summary>
+        public static int IndexHeaderEntryCount(string indexPath)
+        {
             byte[] header = new byte[12];
-            using (FileStream stream = new FileStream(enlistment.GetDotGitPath("index"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (FileStream stream = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 stream.ReadExactly(header, 0, header.Length);
             }
