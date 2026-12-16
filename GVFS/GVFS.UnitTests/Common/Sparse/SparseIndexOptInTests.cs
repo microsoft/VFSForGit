@@ -1,4 +1,5 @@
 using GVFS.Common;
+using GVFS.Common.Git;
 using GVFS.Common.NamedPipes;
 using GVFS.Common.Sparse;
 using GVFS.Tests.Should;
@@ -103,6 +104,51 @@ namespace GVFS.UnitTests.Common.Sparse
         public void EnableRunsWithAGitWithTheFeature()
         {
             SparseIndexOptIn.GetEnableRefusal(true, GitPath, "2.56.1", null, () => 0, () => 0).ShouldBeNull();
+        }
+
+        [TestCase]
+        public void CloneRefusesAGitWithoutTheFeatureWithTheMessageOfEnable()
+        {
+            string refusal = SparseIndexOptIn.GetCloneRefusal(() => new GitProcess.Result("git version 2.56.1.vfs.0.1\n", string.Empty, 0), GitPath, () => "2.56.1.vfs.0.1");
+
+            refusal.ShouldContain(
+                $"Error: The Git that VFS for Git runs ('{GitPath}', version 2.56.1.vfs.0.1) does not report 'feature: vfs-sparse-index'",
+                "The sparse index needs a Git with this feature.",
+                "To clone without the sparse index, run the command without '--sparse-index'. Nothing was cloned.");
+            refusal.ShouldNotContain(ignoreCase: false, "Nothing was changed.");
+            SparseIndexOptIn.GetEnableRefusal(false, GitPath, "2.56.1.vfs.0.1", null, () => 0, () => 0).ShouldContain(
+                $"Error: The Git that VFS for Git runs ('{GitPath}', version 2.56.1.vfs.0.1) does not report 'feature: vfs-sparse-index'",
+                "The sparse index needs a Git with this feature. Nothing was changed.");
+            SparseIndexOptIn.GetCloneRefusal(() => new GitProcess.Result(string.Empty, string.Empty, 0), GitPath, () => null).ShouldContain("version unknown");
+        }
+
+        [TestCase]
+        public void CloneNamesAFailedBuildOptionsProbe()
+        {
+            string refusal = SparseIndexOptIn.GetCloneRefusal(
+                () => new GitProcess.Result(string.Empty, "fatal: cannot run\n", 128),
+                GitPath,
+                () => throw new InvalidOperationException("The version was read."));
+
+            refusal.ShouldContain($"'git version --build-options' failed with the Git that VFS for Git runs ('{GitPath}'), exit code 128: fatal: cannot run", "Nothing was cloned.");
+            refusal.ShouldNotContain(ignoreCase: false, "does not report");
+        }
+
+        [TestCase]
+        public void CloneRunsWithAGitWithTheFeatureWithoutReadingItsVersion()
+        {
+            SparseIndexOptIn.GetCloneRefusal(
+                () => new GitProcess.Result("git version 2.56.1\nfeature: vfs-sparse-index\n", string.Empty, 0),
+                GitPath,
+                () => throw new InvalidOperationException("The version was read.")).ShouldBeNull();
+        }
+
+        [TestCase(31u, 25, 25, "The sparse index is on. The index has 31 entries, 25 sparse-directory entries.")]
+        [TestCase(3u, 0, 0, "The sparse index is on. The index has 3 entries, 0 sparse-directory entries. The branch has no directories, so the index has nothing to collapse.")]
+        [TestCase(864u, 0, 25, "The sparse index is on. The index has 864 entries, 0 sparse-directory entries. Warning: Git did not collapse the 25 directories outside the cone. To collapse them, run 'gvfs sparse-index --enable'.")]
+        public void CloneReportsTheIndexAndANextStepOnlyWhenOneHelps(uint entries, int sparseDirectories, int topLevelDirectories, string expected)
+        {
+            SparseIndexOptIn.FormatCloneResult(entries, sparseDirectories, topLevelDirectories).ShouldEqual(expected);
         }
 
         [TestCase(false, false, false, Missing, false, false, true)]

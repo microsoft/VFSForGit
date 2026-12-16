@@ -4,6 +4,7 @@ using GVFS.Common.Git;
 using GVFS.Common.Http;
 using GVFS.Common.Maintenance;
 using GVFS.Common.NamedPipes;
+using GVFS.Common.Sparse;
 using GVFS.Common.Tracing;
 using System;
 using System.ComponentModel;
@@ -18,6 +19,7 @@ namespace GVFS.CommandLine
     public class CloneVerb : GVFSVerb
     {
         private const string CloneVerbName = "clone";
+        private const string SparseIndexResultEventName = "CloneSparseIndex";
 
         internal delegate bool TryCloneStep(out string error);
 
@@ -44,6 +46,22 @@ namespace GVFS.CommandLine
         public bool NoPrefetch { get; set; }
 
         public string LocalCacheRoot { get; set; }
+
+        /// <summary>
+        /// Turn the sparse index on for the new enlistment, as <c>gvfs sparse-index --enable</c>
+        /// does. Off by default.
+        /// </summary>
+        public bool SparseIndex { get; set; }
+
+        // The result line of a clone with the sparse index, which the clone writes after the
+        // status animation ends.
+        private string sparseIndexResult;
+
+        // The index that the checkout of a clone with the sparse index wrote.
+        private GitIndexSummary clonedIndex;
+
+        // The Git that the sparse-index check of the clone accepted, or null.
+        private string sparseIndexGitBinPath;
 
         public static System.CommandLine.Command CreateCommand()
         {
@@ -98,6 +116,12 @@ namespace GVFS.CommandLine
             System.CommandLine.Option<string> localCacheOption = new System.CommandLine.Option<string>("--local-cache-path") { Description = "Use this option to override the path for the local GVFS cache." };
             cmd.Add(localCacheOption);
 
+            System.CommandLine.Option<bool> sparseIndexOption = new System.CommandLine.Option<bool>(SparseIndexOptIn.CloneOption)
+            {
+                Description = "Turn the sparse index on for the new enlistment, as 'gvfs sparse-index --enable' does. The index is sparse from the start. This needs a Git that reports 'feature: vfs-sparse-index'. The sparse index is off by default.",
+            };
+            cmd.Add(sparseIndexOption);
+
             System.CommandLine.Option<string> internalOption = GVFSVerb.CreateInternalParametersOption();
             cmd.Add(internalOption);
 
@@ -122,6 +146,7 @@ namespace GVFS.CommandLine
                 verb.NoMount = result.GetValue(noMountOption);
                 verb.NoPrefetch = result.GetValue(noPrefetchOption);
                 verb.LocalCacheRoot = result.GetValue(localCacheOption);
+                verb.SparseIndex = result.GetValue(sparseIndexOption);
 
                 GVFSVerb.ApplyInternalParameters(verb, result, internalOption);
                 try
@@ -159,6 +184,12 @@ namespace GVFS.CommandLine
         public override void Execute()
         {
             int exitCode = 0;
+
+            // First, before the clone reads or creates a folder, or uses the network.
+            if (this.SparseIndex)
+            {
+                this.CheckGitSupportsSparseIndex();
+            }
 
             this.ValidatePathParameter(this.EnlistmentRootPathParameter);
             this.ValidatePathParameter(this.LocalCacheRoot);
@@ -235,6 +266,7 @@ namespace GVFS.CommandLine
                                 { "SingleBranch", this.SingleBranch },
                                 { "NoMount", this.NoMount },
                                 { "NoPrefetch", this.NoPrefetch },
+                                { "SparseIndex", this.SparseIndex },
                                 { "Unattended", this.Unattended },
                                 { "IsElevated", GVFSPlatform.Instance.IsElevated() },
                                 { "NamedPipeName", enlistment.NamedPipeName },
@@ -268,6 +300,10 @@ namespace GVFS.CommandLine
                         this.Output.WriteLine("  Cache Server: " + cacheServer);
                         this.Output.WriteLine("  Local Cache:  " + resolvedLocalCacheRoot);
                         this.Output.WriteLine("  Destination:  " + enlistment.PrimaryEnlistmentRoot);
+                        if (this.SparseIndex)
+                        {
+                            this.Output.WriteLine("  Sparse Index: On");
+                        }
 
                         RetryConfig retryConfig = this.GetRetryConfig(tracer, enlistment, TimeSpan.FromMinutes(RetryConfig.FetchAndCloneTimeoutMinutes));
 
@@ -324,6 +360,11 @@ namespace GVFS.CommandLine
 
                 if (cloneResult.Success)
                 {
+                    if (this.sparseIndexResult != null)
+                    {
+                        this.Output.WriteLine(this.sparseIndexResult);
+                    }
+
                     if (!this.NoPrefetch)
                     {
                         /* If pack indexes are not trusted, the prefetch can take a long time.
@@ -694,7 +735,7 @@ namespace GVFS.CommandLine
                     Directory.CreateDirectory(enlistment.GitPackRoot);
                     Directory.CreateDirectory(enlistment.BlobSizesRoot);
 
-                    return this.CreateClone(tracer, enlistment, objectRequestor, refs, this.Branch);
+                    return this.CreateCloneUnderSparseIndexLock(tracer, enlistment, objectRequestor, refs, this.Branch);
                 }
             }
         }
@@ -937,6 +978,18 @@ namespace GVFS.CommandLine
             }
 
             string downloadError = null;
+            if (this.SparseIndex)
+            {
+                // Before the checkout, so that Git writes a sparse index at once and never writes a
+                // full one. The hooks read the state file, which does not exist yet, so the checkout
+                // sends no cone requests to the pipe of the clone.
+                string sparseIndexError = this.PrepareSparseIndexCheckout(tracer, enlistment, git);
+                if (sparseIndexError != null)
+                {
+                    return new Result(sparseIndexError);
+                }
+            }
+
             GitProcess.Result forceCheckoutResult = CheckoutWithCommitRetry(
                 tracer,
                 git,
@@ -955,6 +1008,16 @@ namespace GVFS.CommandLine
             {
                 tracer.RelatedError(checkoutError);
                 return new Result(checkoutError);
+            }
+
+            if (this.SparseIndex)
+            {
+                // Last of the sparse-index steps, as for 'gvfs sparse-index --enable'.
+                string sparseIndexError = this.FinishSparseIndexCheckout(tracer, enlistment, forceCheckoutResult, branch);
+                if (sparseIndexError != null)
+                {
+                    return new Result(sparseIndexError);
+                }
             }
 
             if (!RepoMetadata.TryInitialize(tracer, enlistment.DotGVFSRoot, out errorMessage))
@@ -995,6 +1058,171 @@ namespace GVFS.CommandLine
             }
 
             return new Result(true);
+        }
+
+        /// <summary>
+        /// Exit when <c>gvfs clone --sparse-index</c> must not run with the installed Git. See
+        /// <see cref="SparseIndexOptIn.GetCloneRefusal"/>.
+        /// </summary>
+        private void CheckGitSupportsSparseIndex()
+        {
+            // Without a Git, TryCreateEnlistment reports that Git is not installed. The clone
+            // checks again before its checkout that it runs the Git that this check accepted.
+            string gitBinPath = GVFSPlatform.Instance.GitInstallation.GetInstalledGitBinPath();
+            if (string.IsNullOrWhiteSpace(gitBinPath))
+            {
+                return;
+            }
+
+            string refusal = SparseIndexOptIn.GetCloneRefusal(
+                () => new GitProcess(gitBinPath, workingDirectoryRoot: null).VersionBuildOptions(),
+                gitBinPath,
+                () => GitProcess.TryGetVersion(gitBinPath, out GitVersion version, out _) ? version.ToString() : null);
+            if (refusal == null)
+            {
+                this.sparseIndexGitBinPath = gitBinPath;
+                return;
+            }
+
+            using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "GVFSClone"))
+            {
+                EventMetadata metadata = new EventMetadata();
+                metadata.Add("Succeeded", false);
+                metadata.Add("Refused", true);
+                metadata.Add(TracingConstants.MessageKey.ErrorMessage, refusal);
+                tracer.RelatedEvent(EventLevel.Warning, SparseIndexResultEventName, metadata, Keywords.Telemetry);
+            }
+
+            this.ReportErrorAndExit(refusal);
+        }
+
+        /// <summary>
+        /// Run <see cref="CreateClone"/>. With <see cref="SparseIndex"/>, hold the mount lock while
+        /// it runs, as <c>gvfs sparse-index --enable</c> does, so that no mount and no other
+        /// <c>gvfs sparse-index</c> runs while the clone writes the sparse-index state. Then
+        /// record the result.
+        /// </summary>
+        private Result CreateCloneUnderSparseIndexLock(
+            ITracer tracer,
+            GVFSEnlistment enlistment,
+            GitObjectsHttpRequestor objectRequestor,
+            GitRefs refs,
+            string branch)
+        {
+            if (!this.SparseIndex)
+            {
+                return this.CreateClone(tracer, enlistment, objectRequestor, refs, branch);
+            }
+
+            Result result;
+            string mountLockPath = Path.Combine(enlistment.DotGVFSRoot, GVFSConstants.DotGVFS.MountLock);
+            try
+            {
+                using (FileBasedLock mountLock = GVFSPlatform.Instance.CreateFileBasedLock(new PhysicalFileSystem(), tracer, mountLockPath))
+                {
+                    result = mountLock.TryAcquireLock(out Exception lockError)
+                        ? this.CreateClone(tracer, enlistment, objectRequestor, refs, branch)
+                        : new Result($"Cannot take the mount lock '{mountLockPath}': {lockError?.Message}");
+                }
+            }
+            catch (Exception e)
+            {
+                this.RecordSparseIndexResult(tracer, new Result(e.GetType().Name + ": " + e.Message));
+                throw;
+            }
+
+            this.RecordSparseIndexResult(tracer, result);
+            return result;
+        }
+
+        /// <summary>
+        /// Record the result of the sparse-index steps of the clone: the steps before the checkout,
+        /// the checkout, the steps after it, and the rest of <see cref="CreateClone"/>.
+        /// </summary>
+        private void RecordSparseIndexResult(ITracer tracer, Result result)
+        {
+            EventMetadata metadata = new EventMetadata();
+            metadata.Add("Succeeded", result.Success);
+            if (!result.Success)
+            {
+                metadata.Add(TracingConstants.MessageKey.ErrorMessage, result.ErrorMessage);
+            }
+
+            if (this.clonedIndex != null)
+            {
+                metadata.Add("EntryCount", this.clonedIndex.EntryCount);
+                metadata.Add("SparseDirectoryCount", this.clonedIndex.SparseDirectoryCount);
+                metadata.Add("TopLevelDirectoryCount", this.clonedIndex.TopLevelDirectories.Count);
+            }
+
+            tracer.RelatedEvent(result.Success ? EventLevel.Informational : EventLevel.Error, SparseIndexResultEventName, metadata, Keywords.Telemetry);
+        }
+
+        /// <summary>
+        /// Set the sparse-index settings and write the root-only cone before the checkout of the
+        /// clone. The modified paths of a new enlistment have only files of the root (the mount
+        /// adds <c>.gitattributes</c>), and files of the root do not change a cone. So this is the
+        /// cone that the mount builds from the modified paths of a new enlistment: the files of
+        /// the root, and no directory.
+        /// </summary>
+        private string PrepareSparseIndexCheckout(ITracer tracer, GVFSEnlistment enlistment, GitProcess git)
+        {
+            // The checkout must run the Git that the check at the start of the clone accepted.
+            if (!string.Equals(this.sparseIndexGitBinPath, enlistment.GitBinPath, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"The Git of the clone ('{enlistment.GitBinPath}') is not the Git that the sparse-index check accepted ('{this.sparseIndexGitBinPath}'). Run the command again.";
+            }
+
+            string error = SparseIndexEnableSteps.SetSettings(tracer, git);
+            if (error != null)
+            {
+                return error;
+            }
+
+            // Without directories, the cone does not depend on core.ignoreCase.
+            ConePatternSet cone = ConeBuilder.BuildFromModifiedPaths(Array.Empty<string>(), ignoreCase: false);
+            return SparseIndexEnableSteps.WriteConeFile(tracer, enlistment, cone);
+        }
+
+        /// <summary>
+        /// After the checkout, check the index and the linked worktrees, and write the state file.
+        /// Return null, or the reason that the clone fails.
+        /// </summary>
+        private string FinishSparseIndexCheckout(ITracer tracer, GVFSEnlistment enlistment, GitProcess.Result checkoutResult, string branch)
+        {
+            // GetCheckoutError accepts some failed checkouts. The state file must not record "on"
+            // for an index that a failed checkout wrote.
+            if (checkoutResult.ExitCodeIsFailure)
+            {
+                return GetCheckoutError(checkoutResult, branch, optimisticCheckout: true);
+            }
+
+            if (!GitIndexSummary.TryRead(enlistment.GitIndexPath, collectTopLevelDirectories: true, out GitIndexSummary index, out string indexError))
+            {
+                return "Cannot read the index after the checkout: " + indexError;
+            }
+
+            this.clonedIndex = index;
+
+            // The hooks stop 'git worktree add' only after the state file exists.
+            if (!GVFSEnlistment.TryGetKnownWorktreePaths(enlistment.DotGitRoot, out string[] worktrees, out string worktreeError, out _))
+            {
+                return "Cannot read the linked worktrees of the new enlistment: " + worktreeError;
+            }
+
+            if (worktrees.Length > 0)
+            {
+                return "A linked worktree was added to the new enlistment during the clone, and the sparse index does not support linked worktrees yet.";
+            }
+
+            string recordError = SparseIndexEnableSteps.WriteRecord(tracer, enlistment);
+            if (recordError != null)
+            {
+                return recordError;
+            }
+
+            this.sparseIndexResult = SparseIndexOptIn.FormatCloneResult(index.EntryCount, index.SparseDirectoryCount, index.TopLevelDirectories.Count);
+            return null;
         }
 
         // TODO(#1364): Don't call this method on POSIX platforms (or have it no-op on them)

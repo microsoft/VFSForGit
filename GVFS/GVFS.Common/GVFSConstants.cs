@@ -104,8 +104,9 @@ namespace GVFS.Common
             public const string PrefetchOffload = GVFSPrefix + "prefetch-offload";
             public const bool PrefetchOffloadDefault = false;
 
-            /* Requests sparse-index support (git index.sparse). 'gvfs sparse-index --enable' sets it,
-             * and '--disable' removes it. The state file DotGVFS.SparseIndexState records whether the
+            /* Requests sparse-index support (git index.sparse). 'gvfs sparse-index --enable' and
+             * 'gvfs clone --sparse-index' set it, and '--disable' removes it. The state file
+             * DotGVFS.SparseIndexState records whether the
              * sparse index is on, and every reader uses that file (see Sparse.SparseIndexState). The
              * mount refuses to start when this setting does not agree with the file, and it reports
              * a change while it runs. */
@@ -187,7 +188,8 @@ namespace GVFS.Common
 
             /// <summary>
             /// The record that the sparse index is on for the enlistment. Only
-            /// <c>gvfs sparse-index</c> writes and deletes it, while no mount runs. It is in the
+            /// <c>gvfs sparse-index</c> and <c>gvfs clone --sparse-index</c> write it, and only
+            /// <c>gvfs sparse-index</c> deletes it, while no mount runs and under the mount lock. It is in the
             /// <c>.gvfs</c> folder of the primary enlistment. See <see cref="Sparse.SparseIndexState"/>.
             /// </summary>
             public const string SparseIndexState = "SparseIndexState";

@@ -11,7 +11,9 @@ namespace GVFS.Common.Sparse
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The feature is off by default. Only <c>gvfs sparse-index --enable</c> turns it on.
+    /// The feature is off by default. Only <c>gvfs sparse-index --enable</c> and
+    /// <c>gvfs clone --sparse-index</c> turn it on. Both write the same settings, a cone file,
+    /// and the state file, in the same order (see <see cref="EnableSettings"/>).
     /// </para>
     /// <para>
     /// The Git settings are the request, and the state file of <see cref="SparseIndexState"/> is
@@ -47,6 +49,9 @@ namespace GVFS.Common.Sparse
         public const string EnableOption = "--enable";
         public const string DisableOption = "--disable";
         public const string StatusOption = "--status";
+
+        /// <summary>The option of <c>gvfs clone</c> that turns the sparse index on for the new enlistment.</summary>
+        public const string CloneOption = "--sparse-index";
 
         /// <summary>The exit code of <c>git config --unset-all</c> when the key is not set.</summary>
         public const int ConfigKeyNotSetExitCode = 5;
@@ -177,10 +182,7 @@ namespace GVFS.Common.Sparse
 
             if (!gitSupportsSparseIndex)
             {
-                return
-                    $"Error: The Git that VFS for Git runs ('{gitBinPath}', version {gitVersion ?? "unknown"}) does not report " +
-                    $"'{AutoSparseIndexConeManager.SparseIndexFeature}' in 'git version --build-options'. " +
-                    "The sparse index needs a Git with this feature. Nothing was changed.";
+                return GetGitSupportRefusal(gitBinPath, gitVersion) + " Nothing was changed.";
             }
 
             if (indexError != null)
@@ -204,6 +206,81 @@ namespace GVFS.Common.Sparse
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Return the reason that <c>gvfs clone --sparse-index</c> must not run, or null. A new
+        /// enlistment has no index, no linked worktrees, and no folders of <c>gvfs sparse</c>, so
+        /// only the Git check of <see cref="GetEnableRefusal"/> applies before the clone. Clone
+        /// runs the check before it uses the network or writes to the disk.
+        /// </summary>
+        /// <param name="getBuildOptions">Runs <c>git version --build-options</c> with the Git of the new enlistment.</param>
+        /// <param name="gitBinPath">The Git of the new enlistment, which the mount runs.</param>
+        /// <param name="getGitVersion">Returns the version of that Git, or null when it is not known.</param>
+        public static string GetCloneRefusal(Func<GitProcess.Result> getBuildOptions, string gitBinPath, Func<string> getGitVersion)
+        {
+            ArgumentNullException.ThrowIfNull(getBuildOptions);
+            ArgumentNullException.ThrowIfNull(getGitVersion);
+
+            string withoutTheOption = $" To clone without the sparse index, run the command without '{CloneOption}'. Nothing was cloned.";
+            GitProcess.Result buildOptions = getBuildOptions();
+            if (buildOptions.ExitCodeIsFailure)
+            {
+                return
+                    $"Error: 'git version --build-options' failed with the Git that VFS for Git runs ('{gitBinPath}'), " +
+                    $"exit code {buildOptions.ExitCode}: {buildOptions.Errors?.Trim()}" + withoutTheOption;
+            }
+
+            if (AutoSparseIndexConeManager.GitSupportsSparseIndex(buildOptions))
+            {
+                return null;
+            }
+
+            return GetGitSupportRefusal(gitBinPath, getGitVersion()) + withoutTheOption;
+        }
+
+        /// <summary>
+        /// Return the line that <c>gvfs clone --sparse-index</c> writes about the index of the new
+        /// enlistment. With the root-only cone, every top-level directory is outside the cone.
+        /// </summary>
+        /// <param name="entryCount">The entry count of the index header.</param>
+        /// <param name="sparseDirectoryCount">The number of sparse-directory entries.</param>
+        /// <param name="topLevelDirectoryCount">The number of top-level directories in the index.</param>
+        public static string FormatCloneResult(uint entryCount, int sparseDirectoryCount, int topLevelDirectoryCount)
+        {
+            string line = string.Format(
+                CultureInfo.InvariantCulture,
+                "The sparse index is on. The index has {0} entries, {1} sparse-directory entries.",
+                entryCount,
+                sparseDirectoryCount);
+            if (sparseDirectoryCount > 0)
+            {
+                return line;
+            }
+
+            if (topLevelDirectoryCount == 0)
+            {
+                return line + " The branch has no directories, so the index has nothing to collapse.";
+            }
+
+            return line + string.Format(
+                CultureInfo.InvariantCulture,
+                " Warning: Git did not collapse the {0} directories outside the cone. To collapse them, run 'gvfs {1} {2}'.",
+                topLevelDirectoryCount,
+                VerbName,
+                EnableOption);
+        }
+
+        /// <summary>
+        /// Return the reason that the sparse index cannot be turned on with this Git. The text
+        /// names the Git and its version, so that the user can find the Git that VFS for Git runs.
+        /// </summary>
+        private static string GetGitSupportRefusal(string gitBinPath, string gitVersion)
+        {
+            return
+                $"Error: The Git that VFS for Git runs ('{gitBinPath}', version {gitVersion ?? "unknown"}) does not report " +
+                $"'{AutoSparseIndexConeManager.SparseIndexFeature}' in 'git version --build-options'. " +
+                "The sparse index needs a Git with this feature.";
         }
 
         /// <summary>

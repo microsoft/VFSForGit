@@ -60,6 +60,12 @@ These options allow a user to customize their initial enlistment.
   multiple clones of the same remote repository share objects on the
   same device.
 
+* `--sparse-index`: Turn the sparse index on for the new enlistment, as
+  `gvfs sparse-index --enable` does. The index is sparse from the start. This
+  option needs a Git that reports `feature: vfs-sparse-index` in
+  `git version --build-options`. Without this option, the sparse index is off.
+  To turn it off later, run `gvfs sparse-index --disable`.
+
 ### Advanced Options
 
 The options below are not intended for use by a typical user. These are
