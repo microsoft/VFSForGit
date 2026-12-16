@@ -14,11 +14,17 @@ namespace GVFS.Common.Sparse
     /// The feature is off by default. Only <c>gvfs sparse-index --enable</c> turns it on.
     /// </para>
     /// <para>
-    /// Enable sets <c>gvfs.auto-sparse-index</c> first. With the flag and only some of the Git
-    /// settings, the mount does not create its cone manager (it writes a warning), and the
-    /// projection can read a sparse index. If the flag came last, an interrupted enable could
-    /// leave the Git settings and a cone file without the flag. Git could then write a sparse
-    /// index that the projection refuses.
+    /// The Git settings are the request, and the state file of <see cref="SparseIndexState"/> is
+    /// the fact. Enable writes the state file last, after the settings and the cone file. Disable
+    /// deletes it last. Both run while no mount runs, and they hold the mount lock. A mount refuses
+    /// to start when the settings and the state file do not agree, so an interrupted run does not
+    /// leave a sparse index that is only partly on. The refusal names this verb, and a second run
+    /// finishes the change.
+    /// </para>
+    /// <para>
+    /// Enable sets <c>gvfs.auto-sparse-index</c> first. If the flag came last, an interrupted
+    /// enable could leave the Git settings and a cone file without the flag. Git could then write
+    /// a sparse index that the projection refuses.
     /// </para>
     /// <para>
     /// Disable makes the index full and deletes the persisted projection before it changes a
@@ -195,20 +201,22 @@ namespace GVFS.Common.Sparse
         }
 
         /// <summary>
-        /// Return true when no part of the sparse index is on: the flag, a Git setting, the cone
-        /// file, or a sparse-directory entry in the index or in the persisted projection.
-        /// <c>core.sparseCheckout</c> with a file that is not in cone mode does not count (see
-        /// <see cref="SparseIndexGitSupportGuard"/>).
+        /// Return true when no part of the sparse index is on: the state file, the flag, a Git
+        /// setting, the cone file, or a sparse-directory entry in the index or in the persisted
+        /// projection. <c>core.sparseCheckout</c> with a file that is not in cone mode does not
+        /// count (see <see cref="SparseIndexGitSupportGuard"/>).
         /// </summary>
+        /// <param name="record">The mode that the state file records.</param>
         /// <param name="autoSparseIndex">The flag, or null when it cannot be read.</param>
         /// <param name="coneModeSetting">The value of <c>core.sparseCheckoutCone</c>; true when it cannot be read.</param>
         /// <param name="indexSparse">The value of <c>index.sparse</c>; true when it cannot be read.</param>
         /// <param name="coneFile">The state of the sparse-checkout file.</param>
         /// <param name="indexIsSparse">The index has sparse-directory entries; true when it cannot be read.</param>
         /// <param name="projectionIsSparse">The persisted projection has sparse-directory entries; true when it cannot be read.</param>
-        public static bool IsOff(bool? autoSparseIndex, bool coneModeSetting, bool indexSparse, ConeFileKind coneFile, bool indexIsSparse, bool projectionIsSparse)
+        public static bool IsOff(SparseIndexMode record, bool? autoSparseIndex, bool coneModeSetting, bool indexSparse, ConeFileKind coneFile, bool indexIsSparse, bool projectionIsSparse)
         {
-            return autoSparseIndex == false &&
+            return record == SparseIndexMode.Off &&
+                autoSparseIndex == false &&
                 !coneModeSetting &&
                 !indexSparse &&
                 coneFile != ConeFileKind.Cone &&
@@ -282,6 +290,8 @@ namespace GVFS.Common.Sparse
 
         /// <summary>The lines of <c>gvfs sparse-index --status</c>. A null setting cannot be read.</summary>
         public static List<string> FormatStatus(
+            SparseIndexMode record,
+            string recordPath,
             bool? autoSparseIndex,
             bool? coreSparseCheckout,
             bool? coreSparseCheckoutCone,
@@ -296,15 +306,42 @@ namespace GVFS.Common.Sparse
             ConeManagerState coneManager)
         {
             List<string> lines = new List<string>();
+            lines.Add("Sparse index (recorded by 'gvfs " + VerbName + "'): " + FormatRecord(record));
             lines.Add($"{GVFSConstants.GitConfig.AutoSparseIndex}: {FormatSetting(autoSparseIndex)}");
             lines.Add(
                 $"Git settings: {GitConfigSetting.CoreSparseCheckoutName}={FormatSetting(coreSparseCheckout)}, " +
                 $"{GitConfigSetting.CoreSparseCheckoutConeName}={FormatSetting(coreSparseCheckoutCone)}, {GitConfigSetting.IndexSparseName}={FormatSetting(indexSparse)}");
+            string[] mismatch = SparseIndexState.GetMismatch(
+                record,
+                new SparseIndexRequest(autoSparseIndex, coreSparseCheckout, coreSparseCheckoutCone, indexSparse),
+                recordPath);
+            if (mismatch == null)
+            {
+                lines.Add("Settings: agree with the record");
+            }
+            else
+            {
+                lines.Add("Settings: do not agree with the record. " + string.Join(" ", mismatch));
+            }
+
             lines.Add($"Git: '{gitBinPath}', version {gitVersion ?? "unknown"}, {(gitSupportsSparseIndex ? "supports" : "does not support")} the sparse index ('{AutoSparseIndexConeManager.SparseIndexFeature}')");
             lines.Add("Cone: " + FormatCone(coneFile, cone));
             lines.Add("Index: " + FormatIndex(index, indexError));
             lines.Add("Mount: " + FormatConeManager(coneManager));
             return lines;
+        }
+
+        private static string FormatRecord(SparseIndexMode record)
+        {
+            switch (record)
+            {
+                case SparseIndexMode.On:
+                    return "on";
+                case SparseIndexMode.Off:
+                    return "off";
+                default:
+                    return "the state file cannot be read";
+            }
         }
 
         private static string FormatSetting(bool? value)

@@ -1,3 +1,4 @@
+using GVFS.Common.Sparse;
 using GVFS.Hooks;
 using GVFS.Tests.Should;
 using NUnit.Framework;
@@ -13,17 +14,30 @@ namespace GVFS.UnitTests.Hooks
         [TestCase("does not stay", "add", "A")]
         [TestCase("manages the Git config that this command changes", "init", "--cone")]
         [TestCase("applies the cone to the index itself", "reapply")]
-        [TestCase("does not change gvfs.auto-sparse-index", "disable")]
-        public void SubcommandsThatChangeTheConeStopWhenTheFeatureIsOn(string reason, params string[] arguments)
+        [TestCase("does not turn off the sparse index of VFS for Git", "disable")]
+        public void SubcommandsThatChangeTheConeStopWhenTheSparseIndexIsOn(string reason, params string[] arguments)
         {
-            string[] message = GetStopMessage(arguments, featureFlag: true, out int flagReads);
+            string[] message = GetStopMessage(arguments, SparseIndexMode.On, featureFlag: false, out int recordReads, out int flagReads);
 
             message.ShouldNotBeNull();
-            flagReads.ShouldEqual(1);
-            message[0].ShouldContain($"Error: VFS for Git stopped 'git sparse-checkout {arguments[0]}'", "gvfs.auto-sparse-index is true");
+            recordReads.ShouldEqual(1);
+            flagReads.ShouldEqual(0, "The state file decides, so a flag that was removed by hand does not stop the guard");
+            message[0].ShouldContain($"Error: VFS for Git stopped 'git sparse-checkout {arguments[0]}'", "(the sparse index is on)");
             message[1].ShouldContain(reason);
             message.ShouldContain(line => line == "To turn the sparse index off, run 'gvfs sparse-index --disable'.");
             message.ShouldContain(line => line.Contains("'git sparse-checkout list'"));
+        }
+
+        [TestCase("set", "A")]
+        [TestCase("disable")]
+        public void SubcommandsThatChangeTheConeStopWhenTheFlagWasSetByHand(params string[] arguments)
+        {
+            string[] message = GetStopMessage(arguments, SparseIndexMode.Off, featureFlag: true, out _, out int flagReads);
+
+            message.ShouldNotBeNull();
+            flagReads.ShouldEqual(1);
+            message[0].ShouldContain($"'git sparse-checkout {arguments[0]}'", "gvfs.auto-sparse-index is true, but the sparse index is off for this enlistment");
+            string.Join("\n", message).ShouldContain("'gvfs sparse-index --enable'", "'git config --unset gvfs.auto-sparse-index'", "'gvfs sparse-index --disable'");
         }
 
         [TestCase("set", "A")]
@@ -31,19 +45,31 @@ namespace GVFS.UnitTests.Hooks
         [TestCase("init")]
         [TestCase("reapply")]
         [TestCase("disable")]
-        public void NothingStopsWhenTheFeatureIsOff(params string[] arguments)
+        public void NothingStopsWhenTheSparseIndexIsOff(params string[] arguments)
         {
-            GetStopMessage(arguments, featureFlag: false, out _).ShouldBeNull();
+            GetStopMessage(arguments, SparseIndexMode.Off, featureFlag: false, out _, out _).ShouldBeNull();
         }
 
         [TestCase("set")]
         [TestCase("disable")]
         public void SubcommandsThatChangeTheConeStopWhenTheFlagCannotBeRead(string subcommand)
         {
-            string[] message = GetStopMessage(new[] { subcommand }, featureFlag: null, out _);
+            string[] message = GetStopMessage(new[] { subcommand }, SparseIndexMode.Off, featureFlag: null, out _, out _);
 
             message.ShouldNotBeNull();
             message[0].ShouldContain($"'git sparse-checkout {subcommand}'", "cannot read gvfs.auto-sparse-index");
+        }
+
+        [TestCase("set")]
+        [TestCase("disable")]
+        public void SubcommandsThatChangeTheConeStopWhenTheStateFileCannotBeRead(string subcommand)
+        {
+            string[] message = GetStopMessage(new[] { subcommand }, SparseIndexMode.Unreadable, featureFlag: false, out _, out int flagReads);
+
+            message.ShouldNotBeNull();
+            flagReads.ShouldEqual(0);
+            message[0].ShouldContain($"'git sparse-checkout {subcommand}'", "cannot read the sparse-index state of this enlistment");
+            message.ShouldContain(line => line.Contains("'gvfs sparse-index --status'"));
         }
 
         [TestCase("list")]
@@ -55,16 +81,18 @@ namespace GVFS.UnitTests.Hooks
         [TestCase("--", "set")]
         [TestCase("--end-of-options", "set")]
         [TestCase("-h")]
-        public void OtherArgumentsRunWithoutAConfigRead(params string[] arguments)
+        public void OtherArgumentsRunWithoutARead(params string[] arguments)
         {
-            GetStopMessage(arguments, featureFlag: true, out int flagReads).ShouldBeNull();
+            GetStopMessage(arguments, SparseIndexMode.On, featureFlag: true, out int recordReads, out int flagReads).ShouldBeNull();
+            recordReads.ShouldEqual(0);
             flagReads.ShouldEqual(0);
         }
 
         [TestCase]
-        public void NoSubcommandRunsWithoutAConfigRead()
+        public void NoSubcommandRunsWithoutARead()
         {
-            GetStopMessage(new string[0], featureFlag: true, out int flagReads).ShouldBeNull();
+            GetStopMessage(new string[0], SparseIndexMode.On, featureFlag: true, out int recordReads, out int flagReads).ShouldBeNull();
+            recordReads.ShouldEqual(0);
             flagReads.ShouldEqual(0);
         }
 
@@ -73,19 +101,19 @@ namespace GVFS.UnitTests.Hooks
         {
             string[] args = { "pre-command", "-C", "sub", "-c", "core.x=y", "sparse-checkout", "set", "A", "--git-pid=1" };
 
-            SparseCheckoutCommandGuard.GetStopMessage(args, () => true).ShouldNotBeNull();
+            SparseCheckoutCommandGuard.GetStopMessage(args, () => SparseIndexMode.On, () => false).ShouldNotBeNull();
         }
 
         [TestCase("status")]
         [TestCase("add")]
         [TestCase("git-sparse-checkout-helper")]
-        public void OtherCommandsRunWithoutAConfigRead(string command)
+        public void OtherCommandsRunWithoutARead(string command)
         {
-            int flagReads = 0;
+            int reads = 0;
             string[] args = { "pre-command", command, "set", "--git-pid=1" };
 
-            SparseCheckoutCommandGuard.GetStopMessage(args, () => { flagReads++; return true; }).ShouldBeNull();
-            flagReads.ShouldEqual(0);
+            SparseCheckoutCommandGuard.GetStopMessage(args, () => { reads++; return SparseIndexMode.On; }, () => { reads++; return true; }).ShouldBeNull();
+            reads.ShouldEqual(0);
         }
 
         [TestCase]
@@ -105,15 +133,20 @@ namespace GVFS.UnitTests.Hooks
             }
         }
 
-        private static string[] GetStopMessage(string[] arguments, bool? featureFlag, out int flagReads)
+        private static string[] GetStopMessage(string[] arguments, SparseIndexMode record, bool? featureFlag, out int recordReads, out int flagReads)
         {
-            int reads = 0;
+            int records = 0;
+            int flags = 0;
             List<string> args = new List<string> { "pre-command", "sparse-checkout" };
             args.AddRange(arguments);
             args.Add("--git-pid=1234");
 
-            string[] message = SparseCheckoutCommandGuard.GetStopMessage(args.ToArray(), () => { reads++; return featureFlag; });
-            flagReads = reads;
+            string[] message = SparseCheckoutCommandGuard.GetStopMessage(
+                args.ToArray(),
+                () => { records++; return record; },
+                () => { flags++; return featureFlag; });
+            recordReads = records;
+            flagReads = flags;
             return message;
         }
 

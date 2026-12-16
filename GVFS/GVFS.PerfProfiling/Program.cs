@@ -1,4 +1,5 @@
 ﻿using GVFS.Common;
+using GVFS.Common.Sparse;
 using GVFS.PlatformLoader;
 using GVFS.Virtualization.Projection;
 using System;
@@ -40,9 +41,9 @@ namespace GVFS.PerfProfiling
             }
 
             ProfilingEnvironment environment = new ProfilingEnvironment(enlistmentRootPath);
-            bool sparseIndexEnabled = environment.Context.Repository.GetConfigBoolOrDefault(
-                GVFSConstants.GitConfig.AutoSparseIndex,
-                GVFSConstants.GitConfig.AutoSparseIndexDefault);
+            bool sparseIndexEnabled = SparseIndexState.ReadRecord(
+                SparseIndexState.GetRecordPath(environment.Enlistment.PrimaryDotGVFSRoot),
+                File.ReadAllText) == SparseIndexMode.On;
 
             Dictionary<TestsToRun, Action> allTests = new Dictionary<TestsToRun, Action>
             {

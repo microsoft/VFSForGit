@@ -1,6 +1,7 @@
 ﻿using GVFS.Common;
 using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
+using GVFS.Common.Sparse;
 using GVFS.Common.Tracing;
 using GVFS.Virtualization.Projection;
 using System;
@@ -113,12 +114,7 @@ namespace GVFS.RepairJobs
         protected IssueType TryParseIndex(string path, List<string> messages)
         {
             GVFSContext context = new GVFSContext(this.Tracer, null, null, this.Enlistment);
-            bool sparseIndexEnabled = LibGit2Repo.GetConfigBoolOrDefault(
-                this.Tracer,
-                this.Enlistment.WorkingDirectoryBackingRoot,
-                GVFSConstants.GitConfig.AutoSparseIndex,
-                GVFSConstants.GitConfig.AutoSparseIndexDefault,
-                this.Enlistment.CreateGitProcess(this.Tracer).TryGetBoolFromConfig);
+            bool sparseIndexEnabled = SparseIndexState.ReadRecord(SparseIndexState.GetRecordPath(this.Enlistment.PrimaryDotGVFSRoot), File.ReadAllText) == SparseIndexMode.On;
 
             using (GitIndexProjection index = new GitIndexProjection(
                 context,

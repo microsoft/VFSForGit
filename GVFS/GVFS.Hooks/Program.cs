@@ -131,6 +131,23 @@ namespace GVFS.Hooks
             }
 
             ConeCommandKind kind = ConeCommandClassifier.Classify(command, args, IsSparseIndexConeManaged);
+
+            // The mount wrote the mismatch file, if any, before it answered the lock request.
+            string[] mismatch = ReadSparseIndexMismatch();
+            if (mismatch != null)
+            {
+                string[] message = SparseIndexMismatchHook.GetMessage(kind, command, mismatch, out bool stop);
+                if (stop)
+                {
+                    ExitWithError(message);
+                }
+
+                foreach (string line in message)
+                {
+                    Console.Error.WriteLine(line);
+                }
+            }
+
             ConeRequestFailure failure = PreCommandConeRequests.Send(
                 kind,
                 IsConeChangePending,
@@ -293,7 +310,7 @@ namespace GVFS.Hooks
                     break;
 
                 case SparseCheckoutCommandGuard.SparseCheckoutCommand:
-                    string[] stopMessage = SparseCheckoutCommandGuard.GetStopMessage(args, ReadAutoSparseIndexFlag);
+                    string[] stopMessage = SparseCheckoutCommandGuard.GetStopMessage(args, ReadSparseIndexRecord, ReadAutoSparseIndexFlag);
                     if (stopMessage != null)
                     {
                         ExitWithError(stopMessage);
