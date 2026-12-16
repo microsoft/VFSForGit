@@ -104,10 +104,11 @@ namespace GVFS.Common
             public const string PrefetchOffload = GVFSPrefix + "prefetch-offload";
             public const bool PrefetchOffloadDefault = false;
 
-            /* Gates sparse-index support (git index.sparse). When true, the projection expands each
-             * sparse-directory entry from its tree, so the working directory stays full. When false
-             * (default), the projection rejects a sparse index. The mount reads it when it starts,
-             * and 'gvfs repair' reads it when it checks the index. */
+            /* Requests sparse-index support (git index.sparse). 'gvfs sparse-index --enable' sets it,
+             * and '--disable' removes it. The state file DotGVFS.SparseIndexState records whether the
+             * sparse index is on, and every reader uses that file (see Sparse.SparseIndexState). The
+             * mount refuses to start when this setting does not agree with the file, and it reports
+             * a change while it runs. */
             public const string AutoSparseIndex = GVFSPrefix + "auto-sparse-index";
             public const bool AutoSparseIndexDefault = false;
         }
@@ -183,6 +184,20 @@ namespace GVFS.Common
             /// change that the index does not have yet. The pre-command hook checks it.
             /// </summary>
             public const string ConeChangePending = "ConeChangePending";
+
+            /// <summary>
+            /// The record that the sparse index is on for the enlistment. Only
+            /// <c>gvfs sparse-index</c> writes and deletes it, while no mount runs. It is in the
+            /// <c>.gvfs</c> folder of the primary enlistment. See <see cref="Sparse.SparseIndexState"/>.
+            /// </summary>
+            public const string SparseIndexState = "SparseIndexState";
+
+            /// <summary>
+            /// The mount creates this file when the sparse-index settings in the Git config do not
+            /// agree with <see cref="SparseIndexState"/>. It holds the lines that describe the
+            /// problem. The pre-command hook checks it.
+            /// </summary>
+            public const string SparseIndexMismatch = "SparseIndexMismatch";
 
             public static class Databases
             {

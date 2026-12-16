@@ -17,7 +17,7 @@ namespace GVFS.Common.Sparse
 {
     /// <summary>
     /// Applies the cone widen and narrow requests that the Git hooks send to the mount when
-    /// <c>gvfs.auto-sparse-index</c> is true. <c>gvfs sparse-index</c> sends the same apply and
+    /// the sparse index is on (see <see cref="SparseIndexState"/>). <c>gvfs sparse-index</c> sends the same apply and
     /// widen requests with its own process id while it holds the GVFS lock.
     /// </summary>
     /// <remarks>
@@ -2048,7 +2048,7 @@ namespace GVFS.Common.Sparse
             metadata.Add("Length", content?.Length ?? 0);
             metadata.Add(
                 TracingConstants.MessageKey.WarningMessage,
-                message + $" VFS for Git manages this file while {GVFSConstants.GitConfig.AutoSparseIndex} is true. It writes its own cone again at the next Git command that reads the index.");
+                message + " VFS for Git manages this file while the sparse index is on. It writes its own cone again at the next Git command that reads the index.");
             this.tracer.RelatedEvent(EventLevel.Warning, ConeFileChangedEventName, metadata, Keywords.Telemetry);
         }
 

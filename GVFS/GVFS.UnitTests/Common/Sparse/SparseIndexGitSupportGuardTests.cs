@@ -25,7 +25,18 @@ namespace GVFS.UnitTests.Common.Sparse
                 .ShouldEqual(SparseIndexGitSupportGuard.Triggers.AutoSparseIndex);
         }
 
+        [TestCase]
+        public void AStateFileThatRecordsOnIsATrigger()
+        {
+            // The flag can be removed by hand, but the mount still uses the sparse index.
+            SparseIndexGitSupportGuard.Triggers triggers = SparseIndexGitSupportGuard.GetTriggers(autoSparseIndex: false, coneFileStart: null, SparseIndexMode.On);
 
+            triggers.ShouldEqual(SparseIndexGitSupportGuard.Triggers.StateFile);
+            SparseIndexGitSupportGuard.GetRefusalMessage(triggers, "git", "1", SparseCheckoutPath)
+                .ShouldContain("the sparse-index state file records that the sparse index is on", "run 'gvfs sparse-index --disable'");
+            SparseIndexGitSupportGuard.GetTriggers(autoSparseIndex: false, coneFileStart: null, SparseIndexMode.Unreadable)
+                .ShouldEqual(SparseIndexGitSupportGuard.Triggers.None, "The mismatch check reports a state file that cannot be read");
+        }
 
         [TestCase(ConeFile)]
         [TestCase("/*\r\n!/*/\r\n")]

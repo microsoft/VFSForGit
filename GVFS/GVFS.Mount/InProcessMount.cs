@@ -15,6 +15,7 @@ using GVFS.Virtualization.Projection;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security;
@@ -54,9 +55,16 @@ namespace GVFS.Mount
 
         private FileSystemCallbacks fileSystemCallbacks;
 
-        // Handles cone widen and narrow requests. Null when gvfs.auto-sparse-index was false
-        // when the projection was created.
+        // Handles cone widen and narrow requests. Null when the sparse index was off (see
+        // SparseIndexState) when the projection was created.
         private AutoSparseIndexConeManager coneManager;
+
+        // The mode that the sparse-index state file recorded when the mount started.
+        private SparseIndexMode sparseIndexMode;
+
+        // Checks the sparse-index settings again when the Git config changes. Null until the mount
+        // can handle lock requests.
+        private SparseIndexStateMonitor sparseIndexStateMonitor;
 
         // Test only: refuses cone requests (see ConeRequestFaultInjection). Null unless the
         // functional tests set its environment variable.
@@ -306,8 +314,6 @@ namespace GVFS.Mount
                     this.ValidateGitVersion();
                     this.tracer.RelatedInfo("ParallelMount: ValidateGitVersion completed in {0}ms", sw.ElapsedMilliseconds);
 
-                    this.RefuseSparseIndexWithoutGitSupport();
-
                     this.ValidateHooksVersion();
                     this.ValidateFileSystemSupportsRequiredFeatures();
 
@@ -374,6 +380,10 @@ namespace GVFS.Mount
                     }
 
                     this.tracer.RelatedInfo("ParallelMount: Local validations completed in {0}ms", sw.ElapsedMilliseconds);
+
+                    // After the repository checks, so that a repository that Git cannot read gets
+                    // their error, and before any config change.
+                    this.CheckSparseIndexStateOrExit();
 
                     if (!RequiredGitConfig.TrySetRequiredSettings(this.enlistment, this.tracer, out string configError))
                     {
@@ -1175,6 +1185,10 @@ namespace GVFS.Mount
             }
             else
             {
+                // Before the reply, so that the pre-command hook of this command finds the
+                // mismatch file when the sparse-index settings changed.
+                this.sparseIndexStateMonitor?.Check();
+
                 bool lockAcquired = false;
 
                 NamedPipeMessages.LockData existingExternalHolder = null;
@@ -1857,6 +1871,8 @@ namespace GVFS.Mount
 
             this.heartbeat = new HeartbeatThread(this.tracer, this.fileSystemCallbacks);
             this.heartbeat.Start();
+
+            this.sparseIndexStateMonitor = this.CreateSparseIndexStateMonitor();
         }
 
         private void DeleteConeChangePendingFile()
@@ -1921,42 +1937,139 @@ namespace GVFS.Mount
 
         /// <summary>
         /// Fail the mount when the enlistment uses the automatic sparse index and the Git that the
-        /// mount runs does not support it. See <see cref="SparseIndexGitSupportGuard"/>.
+        /// mount runs does not support it (see <see cref="SparseIndexGitSupportGuard"/>), or when
+        /// the Git config does not agree with the sparse-index state file (see
+        /// <see cref="SparseIndexState"/>). Keep the mode of the state file for the mount.
         /// </summary>
-        private void RefuseSparseIndexWithoutGitSupport()
+        private void CheckSparseIndexStateOrExit()
         {
-            bool autoSparseIndex = LibGit2Repo.GetConfigBoolOrDefault(
-                this.tracer,
-                this.enlistment.WorkingDirectoryBackingRoot,
-                GVFSConstants.GitConfig.AutoSparseIndex,
-                GVFSConstants.GitConfig.AutoSparseIndexDefault,
-                this.enlistment.CreateGitProcess(this.tracer).TryGetBoolFromConfig);
+            string recordPath = SparseIndexState.GetRecordPath(this.enlistment.PrimaryDotGVFSRoot);
+            SparseIndexMode record = SparseIndexState.ReadRecord(recordPath, File.ReadAllText);
+            SparseIndexRequest request = this.ReadSparseIndexRequest();
             string sparseCheckoutPath = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(this.enlistment);
             string coneFileStart = this.ReadConeFileStart(sparseCheckoutPath);
 
-            SparseIndexGitSupportGuard.Triggers triggers = SparseIndexGitSupportGuard.GetTriggers(autoSparseIndex, coneFileStart);
-            if (triggers == SparseIndexGitSupportGuard.Triggers.None)
+            // First the Git check: its error names 'gvfs sparse-index --disable', which works with
+            // any Git. The enable that the mismatch error can name needs a Git with the feature.
+            SparseIndexGitSupportGuard.Triggers triggers = SparseIndexGitSupportGuard.GetTriggers(request.AutoSparseIndex == true, coneFileStart, record);
+            if (triggers != SparseIndexGitSupportGuard.Triggers.None)
             {
-                return;
+                GitProcess.Result buildOptions = new GitProcess(this.enlistment).VersionBuildOptions();
+                if (!AutoSparseIndexConeManager.GitSupportsSparseIndex(buildOptions))
+                {
+                    EventMetadata metadata = new EventMetadata();
+                    metadata.Add("Area", "Mount");
+                    metadata.Add("Triggers", triggers.ToString());
+                    metadata.Add("GitBinPath", this.enlistment.GitBinPath);
+                    metadata.Add("GitVersion", this.enlistment.GitVersion);
+                    metadata.Add("BuildOptionsExitCode", buildOptions.ExitCode);
+                    this.tracer.RelatedEvent(EventLevel.Warning, "SparseIndexGitNotSupported", metadata, Keywords.Telemetry);
+
+                    this.FailMountAndExit(
+                        "{0}",
+                        SparseIndexGitSupportGuard.GetRefusalMessage(triggers, this.enlistment.GitBinPath, this.enlistment.GitVersion, sparseCheckoutPath));
+                }
             }
 
-            GitProcess.Result buildOptions = new GitProcess(this.enlistment).VersionBuildOptions();
-            if (AutoSparseIndexConeManager.GitSupportsSparseIndex(buildOptions))
+            string[] mismatch = SparseIndexState.GetMismatch(record, request, recordPath);
+            if (mismatch != null)
             {
-                return;
+                EventMetadata metadata = new EventMetadata();
+                metadata.Add("Area", "Mount");
+                metadata.Add("Record", record.ToString());
+                metadata.Add(TracingConstants.MessageKey.WarningMessage, string.Join(" ", mismatch));
+                this.tracer.RelatedEvent(EventLevel.Warning, "SparseIndexSettingsMismatch", metadata, Keywords.Telemetry);
+
+                this.FailMountAndExit("{0}", "Error: " + string.Join(Environment.NewLine, mismatch) + Environment.NewLine + "Then run 'gvfs mount'.");
             }
 
-            EventMetadata metadata = new EventMetadata();
-            metadata.Add("Area", "Mount");
-            metadata.Add("Triggers", triggers.ToString());
-            metadata.Add("GitBinPath", this.enlistment.GitBinPath);
-            metadata.Add("GitVersion", this.enlistment.GitVersion);
-            metadata.Add("BuildOptionsExitCode", buildOptions.ExitCode);
-            this.tracer.RelatedEvent(EventLevel.Warning, "SparseIndexGitNotSupported", metadata, Keywords.Telemetry);
+            // A mismatch file of an earlier mount would make the hooks stop commands.
+            string mismatchPath = SparseIndexState.GetMismatchPath(this.enlistment.DotGVFSRoot);
+            if (!new PhysicalFileSystem().TryDeleteFile(mismatchPath, out Exception deleteError) && deleteError != null)
+            {
+                this.FailMountAndExit("Failed to delete {0}: {1}", mismatchPath, deleteError.Message);
+            }
 
-            this.FailMountAndExit(
-                "{0}",
-                SparseIndexGitSupportGuard.GetRefusalMessage(triggers, this.enlistment.GitBinPath, this.enlistment.GitVersion, sparseCheckoutPath));
+            this.sparseIndexMode = record;
+        }
+
+        /// <summary>
+        /// Read the sparse-index settings from the Git config. A new libgit2 repository reads the
+        /// config file again, also when it changed after an earlier read. When the environment
+        /// changes the Git config, which libgit2 does not see, Git reads the settings.
+        /// </summary>
+        private SparseIndexRequest ReadSparseIndexRequest()
+        {
+            if (LibGit2Repo.EnvironmentChangesGitConfig())
+            {
+                GitProcess git = this.enlistment.CreateGitProcess(this.tracer);
+                return SparseIndexRequest.Read(key =>
+                {
+                    if (!git.TryGetBoolFromConfig(key, out bool? value, out string error))
+                    {
+                        throw new InvalidDataException(error);
+                    }
+
+                    return value;
+                });
+            }
+
+            try
+            {
+                using (LibGit2Repo repo = new LibGit2Repo(this.tracer, this.enlistment.WorkingDirectoryBackingRoot))
+                {
+                    return SparseIndexRequest.Read(repo.GetConfigBool);
+                }
+            }
+            catch (Exception e) when (!(e is OutOfMemoryException))
+            {
+                EventMetadata metadata = new EventMetadata();
+                metadata.Add("Area", "Mount");
+                metadata.Add("Exception", e.ToString());
+                this.tracer.RelatedWarning(metadata, "Cannot open the repository to read the sparse-index settings");
+                return new SparseIndexRequest(null, null, null, null);
+            }
+        }
+
+        /// <summary>
+        /// Return a value that changes when the local Git config file changes: its last write time
+        /// and its length. Return null when the file does not exist.
+        /// </summary>
+        private string ReadConfigFileStamp()
+        {
+            FileInfo config = new FileInfo(Path.Combine(this.enlistment.DotGitRoot, "config"));
+            if (!config.Exists)
+            {
+                return null;
+            }
+
+            return config.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) + ":" + config.Length.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private SparseIndexStateMonitor CreateSparseIndexStateMonitor()
+        {
+            string mismatchPath = SparseIndexState.GetMismatchPath(this.enlistment.DotGVFSRoot);
+            PhysicalFileSystem fileSystem = this.context.FileSystem;
+            return new SparseIndexStateMonitor(
+                this.tracer,
+                this.sparseIndexMode,
+                SparseIndexState.GetRecordPath(this.enlistment.PrimaryDotGVFSRoot),
+                this.ReadConfigFileStamp,
+                this.ReadSparseIndexRequest,
+                lines =>
+                {
+                    if (!fileSystem.TryWriteTempFileAndRename(mismatchPath, string.Join(Environment.NewLine, lines) + Environment.NewLine, out Exception error))
+                    {
+                        throw error ?? new IOException("Cannot write " + mismatchPath);
+                    }
+                },
+                () =>
+                {
+                    if (!fileSystem.TryDeleteFile(mismatchPath, out Exception error) && error != null)
+                    {
+                        throw error;
+                    }
+                });
         }
 
         /// <summary>

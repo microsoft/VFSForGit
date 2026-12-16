@@ -22,8 +22,9 @@ namespace GVFS.CommandLine
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The projection reads <c>gvfs.auto-sparse-index</c> when the mount starts, so enable and
-    /// disable unmount the enlistment, change the settings, and mount it again.
+    /// The mount reads the state file of <see cref="SparseIndexState"/> when it starts, so enable
+    /// and disable unmount the enlistment, change the settings and the state file, and mount it
+    /// again.
     /// </para>
     /// <para>
     /// The mount's cone manager owns the cone file while it runs. When the verb changes the
@@ -196,6 +197,7 @@ namespace GVFS.CommandLine
 
             uint? entriesBefore = state.Index?.EntryCount;
             bool settingsComplete =
+                state.Record == SparseIndexMode.On &&
                 state.AutoSparseIndex == true &&
                 state.CoreSparseCheckout == true &&
                 state.ConeModeSetting == true &&
@@ -223,6 +225,10 @@ namespace GVFS.CommandLine
                     }
 
                     this.WriteConeFileOfModifiedPaths(tracer, enlistment, state.IgnoreCase);
+
+                    // Last, so that an enable that stops before this leaves the flag without the
+                    // record, and the mount refuses to start until enable or disable runs again.
+                    this.WriteRecordOrExit(tracer, enlistment);
                 }
 
                 this.MountOrExit(tracer, skipVersionCheck: wasMounted, GetUndoMessage(enable: true));
@@ -263,6 +269,7 @@ namespace GVFS.CommandLine
             State state = this.ReadState(enlistment, git, collectTopLevelDirectories: true);
             uint? entriesBefore = state.Index?.EntryCount;
             bool isOff = SparseIndexOptIn.IsOff(
+                state.Record,
                 state.AutoSparseIndex,
                 state.ConeModeSetting ?? true,
                 state.IndexSparse ?? true,
@@ -306,11 +313,16 @@ namespace GVFS.CommandLine
                 this.DeleteFilesOrExit(
                     tracer,
                     Path.Combine(enlistment.DotGVFSRoot, GitIndexProjection.ProjectionIndexBackupName),
-                    Path.Combine(enlistment.DotGVFSRoot, GVFSConstants.DotGVFS.ConeChangePending));
+                    Path.Combine(enlistment.DotGVFSRoot, GVFSConstants.DotGVFS.ConeChangePending),
+                    SparseIndexState.GetMismatchPath(enlistment.DotGVFSRoot));
 
                 this.TurnOffSettingsOrExit(tracer, git, SparseIndexOptIn.DisableGitSettings);
                 this.DeleteFilesOrExit(tracer, sparseCheckoutPath, sparseCheckoutPath + ConeFileWriter.BackupExtension);
                 this.TurnOffSettingsOrExit(tracer, git, new[] { GVFSConstants.GitConfig.AutoSparseIndex });
+
+                // Last, so that a disable that stops before this is not "already off", and the
+                // mount refuses to start until disable runs again.
+                this.DeleteFilesOrExit(tracer, SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot));
             }
 
             if (wasMounted)
@@ -548,6 +560,19 @@ namespace GVFS.CommandLine
             }
         }
 
+        private void WriteRecordOrExit(ITracer tracer, GVFSEnlistment enlistment)
+        {
+            string recordPath = SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot);
+            if (!new PhysicalFileSystem().TryWriteTempFileAndRename(recordPath, SparseIndexState.OnContent + Environment.NewLine, out Exception error))
+            {
+                EventMetadata metadata = new EventMetadata();
+                metadata.Add("Path", recordPath);
+                metadata.Add("Exception", error?.ToString());
+                tracer.RelatedError(metadata, "Cannot write the sparse-index state file");
+                this.Fail(tracer, $"Error: Cannot write '{recordPath}': {error?.Message}{Environment.NewLine}{GetUndoMessage(enable: true)}");
+            }
+        }
+
         private void WriteConeFileOfModifiedPaths(ITracer tracer, GVFSEnlistment enlistment, bool ignoreCase)
         {
             PhysicalFileSystem fileSystem = new PhysicalFileSystem();
@@ -756,6 +781,8 @@ namespace GVFS.CommandLine
             bool gitSupportsSparseIndex = AutoSparseIndexConeManager.GitSupportsSparseIndex(git.VersionBuildOptions());
             this.Output.WriteLine("Sparse index of " + enlistment.PrimaryEnlistmentRoot);
             foreach (string line in SparseIndexOptIn.FormatStatus(
+                state.Record,
+                SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot),
                 state.AutoSparseIndex,
                 state.CoreSparseCheckout,
                 state.ConeModeSetting,
@@ -815,6 +842,7 @@ namespace GVFS.CommandLine
         private State ReadState(GVFSEnlistment enlistment, GitProcess git, bool collectTopLevelDirectories)
         {
             State state = new State();
+            state.Record = SparseIndexState.ReadRecord(SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot), File.ReadAllText);
             state.AutoSparseIndex = ReadSetting(git, GVFSConstants.GitConfig.AutoSparseIndex);
             state.CoreSparseCheckout = ReadSetting(git, GitConfigSetting.CoreSparseCheckoutName);
             state.ConeModeSetting = ReadSetting(git, GitConfigSetting.CoreSparseCheckoutConeName);
@@ -972,6 +1000,8 @@ namespace GVFS.CommandLine
 
         private sealed class State
         {
+            public SparseIndexMode Record { get; set; }
+
             // A setting is null when it cannot be read.
             public bool? AutoSparseIndex { get; set; }
 
