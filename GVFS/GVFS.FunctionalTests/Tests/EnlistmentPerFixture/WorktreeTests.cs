@@ -680,6 +680,62 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
+        public void WorktreeAddStopsWhileTheSparseIndexStateFileIsOn()
+        {
+            // The test writes the state file of 'gvfs sparse-index --enable' by hand, so that it
+            // runs with a Git that does not support the sparse index. The hooks read only the
+            // state file to decide.
+            string stateFilePath = GVFSHelpers.SparseIndexStateFilePath(this.Enlistment);
+            string path = Path.Combine(this.Enlistment.EnlistmentRoot, "wt-sparse-index-on-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            GVFSHelpers.WriteSparseIndexStateFile(this.Enlistment);
+            try
+            {
+                ProcessResult add = GitHelpers.InvokeGitAgainstGVFSRepo(this.Enlistment.RepoRoot, $"worktree add --detach \"{path}\"");
+                add.ExitCode.ShouldNotEqual(0, "git worktree add ran while the sparse index is on");
+                add.Errors.ShouldContain("stopped 'git worktree add', because the sparse index is on", "'gvfs sparse-index --disable'");
+                Directory.Exists(path).ShouldBeFalse("git worktree add created the worktree");
+
+                ProcessResult list = GitHelpers.InvokeGitAgainstGVFSRepo(this.Enlistment.RepoRoot, "worktree list");
+                list.ExitCode.ShouldEqual(0, list.Errors);
+                ProcessResult prune = GitHelpers.InvokeGitAgainstGVFSRepo(this.Enlistment.RepoRoot, "worktree prune");
+                prune.ExitCode.ShouldEqual(0, prune.Errors);
+            }
+            finally
+            {
+                File.Delete(stateFilePath);
+            }
+
+            // Without the state file, the add runs again. In the linked worktree, only --disable
+            // runs, and with a full index it changes nothing. While the state file is on, the add
+            // also stops in the linked worktree, and remove runs.
+            this.RunWithMountedWorktree("sparse-index-off", (worktreePath, worktreeGitDir) =>
+            {
+                File.Exists(Path.Combine(worktreePath, ".git")).ShouldBeTrue("The worktree has no .git file");
+                GVFSProcess worktreeGVFS = this.CreateWorktreeGVFSProcess(worktreePath);
+                worktreeGVFS.SparseIndex("--status", shouldSucceed: false).ShouldContain("does not support a linked worktree", "only '--disable' runs");
+                worktreeGVFS.SparseIndex("--disable", shouldSucceed: true).ShouldContain("The index of this linked worktree is already full.");
+
+                string nestedPath = path + "-nested";
+                GVFSHelpers.WriteSparseIndexStateFile(this.Enlistment);
+                try
+                {
+                    ProcessResult nestedAdd = GitHelpers.InvokeGitAgainstGVFSRepo(worktreePath, $"worktree add --detach \"{nestedPath}\"");
+                    nestedAdd.ExitCode.ShouldNotEqual(0, "git worktree add ran in a linked worktree while the sparse index is on");
+                    nestedAdd.Errors.ShouldContain("stopped 'git worktree add', because the sparse index is on");
+                    Directory.Exists(nestedPath).ShouldBeFalse("git worktree add created the worktree");
+
+                    ProcessResult remove = GitHelpers.InvokeGitAgainstGVFSRepo(this.Enlistment.RepoRoot, $"worktree remove \"{worktreePath}\"");
+                    remove.ExitCode.ShouldEqual(0, remove.Errors);
+                    Directory.Exists(worktreePath).ShouldBeFalse("git worktree remove did not delete the worktree");
+                }
+                finally
+                {
+                    File.Delete(stateFilePath);
+                }
+            });
+        }
+
+        [TestCase]
         public void UnattendedMountDeletesTheStatusCacheThatItDoesNotUpdate()
         {
             string primaryStatusCachePath = this.GetPrimaryConfigValue(StatusDeserializePath);

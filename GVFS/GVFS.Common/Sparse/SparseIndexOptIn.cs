@@ -33,6 +33,13 @@ namespace GVFS.Common.Sparse
     /// because <c>--worktree</c> fails when another worktree exists and
     /// <c>extensions.worktreeConfig</c> is off.
     /// </para>
+    /// <para>
+    /// The sparse index does not support linked worktrees yet. Enable refuses while linked
+    /// worktrees exist (see <see cref="GetLinkedWorktreeRefusal"/>), and the hooks stop
+    /// <c>git worktree add</c> while the state file records "on". A worktree that Git added while
+    /// the sparse index was on can have a sparse index. In a linked worktree, only disable runs:
+    /// after the primary is off, it makes the index of that worktree full.
+    /// </para>
     /// </remarks>
     public static class SparseIndexOptIn
     {
@@ -198,11 +205,10 @@ namespace GVFS.Common.Sparse
             }
 
             int worktrees = countLinkedWorktrees();
-            if (worktrees != 0)
+            string worktreeRefusal = GetLinkedWorktreeRefusal(worktrees);
+            if (worktreeRefusal != null)
             {
-                return worktrees < 0
-                    ? "Error: The linked worktrees of this enlistment cannot be read, and the sparse index does not support worktrees yet. Nothing was changed."
-                    : "Error: This enlistment has linked worktrees, and the sparse index does not support worktrees yet. Nothing was changed.";
+                return worktreeRefusal;
             }
 
             int sparseFolders = countSparseFolders();
@@ -214,6 +220,66 @@ namespace GVFS.Common.Sparse
             }
 
             return null;
+        }
+
+        /// <summary>
+        /// Return the reason that enable must not run because of linked worktrees, or null. The
+        /// sparse index does not support linked worktrees yet. Enable checks the count again under
+        /// the mount lock, after the unmount, so that a worktree that was added in the meantime
+        /// also stops it.
+        /// </summary>
+        /// <param name="linkedWorktrees">The number of linked worktrees, or -1 when they cannot be read.</param>
+        public static string GetLinkedWorktreeRefusal(int linkedWorktrees)
+        {
+            if (linkedWorktrees == 0)
+            {
+                return null;
+            }
+
+            if (linkedWorktrees < 0)
+            {
+                return "Error: VFS for Git cannot read the linked worktrees of this enlistment, and the sparse index does not support linked worktrees yet. " +
+                    "To show them, run 'git worktree list'. Nothing was changed.";
+            }
+
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "Error: This enlistment has linked worktrees ({0}), and the sparse index does not support linked worktrees yet. " +
+                "To turn the sparse index on, remove the linked worktrees first, or wait for worktree support. " +
+                "To show them, run 'git worktree list'. Before you remove a worktree, commit and push or back up any work in it that you need to keep. " +
+                "To remove one, run 'git worktree remove <path>'. Nothing was changed.",
+                linkedWorktrees);
+        }
+
+        /// <summary>
+        /// Return the lines that name the linked worktrees whose index is sparse or cannot be read,
+        /// with the recovery step, or no lines when there are none.
+        /// </summary>
+        /// <param name="listError">The reason that the linked worktrees cannot be listed, or null.</param>
+        public static List<string> GetSparseLinkedWorktreeLines(IReadOnlyCollection<string> sparseWorktrees, IReadOnlyCollection<string> unreadableWorktrees, string listError = null)
+        {
+            ArgumentNullException.ThrowIfNull(sparseWorktrees);
+            ArgumentNullException.ThrowIfNull(unreadableWorktrees);
+
+            List<string> lines = new List<string>();
+            if (listError != null)
+            {
+                lines.Add(
+                    $"VFS for Git cannot read the linked worktrees of this enlistment: {listError} To show them, run 'git worktree list'. " +
+                    $"If a linked worktree does not mount, run 'gvfs {VerbName} {DisableOption}' in that worktree.");
+            }
+
+            foreach (string worktree in sparseWorktrees)
+            {
+                lines.Add($"The linked worktree '{worktree}' still has a sparse index. To make it full, run 'gvfs {VerbName} {DisableOption}' in that worktree.");
+            }
+
+            foreach (string worktree in unreadableWorktrees)
+            {
+                lines.Add($"VFS for Git cannot read the index of the linked worktree '{worktree}'. If that worktree does not mount, run 'gvfs {VerbName} {DisableOption}' in it.");
+            }
+
+            return lines;
         }
 
         /// <summary>

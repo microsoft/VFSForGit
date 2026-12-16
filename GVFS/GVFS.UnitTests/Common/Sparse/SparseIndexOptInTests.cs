@@ -71,13 +71,40 @@ namespace GVFS.UnitTests.Common.Sparse
         }
 
         [TestCase("no index", 0, 0, "The index cannot be read: no index")]
-        [TestCase(null, -1, 0, "linked worktrees of this enlistment cannot be read")]
-        [TestCase(null, 2, 0, "has linked worktrees")]
+        [TestCase(null, -1, 0, "cannot read the linked worktrees of this enlistment")]
+        [TestCase(null, 2, 0, "has linked worktrees (2)")]
         [TestCase(null, 0, 3, "'gvfs sparse' (3 folders)")]
         public void EnableRefusesWhatTheSparseIndexDoesNotSupport(string indexError, int worktrees, int sparseFolders, string expected)
         {
             SparseIndexOptIn.GetEnableRefusal(true, GitPath, "2.56.1", indexError, () => worktrees, () => sparseFolders)
                 .ShouldContain(expected, "Nothing was changed.");
+        }
+
+        [TestCase]
+        public void TheWorktreeRefusalNamesTheWayToTurnTheSparseIndexOn()
+        {
+            SparseIndexOptIn.GetLinkedWorktreeRefusal(0).ShouldBeNull();
+            SparseIndexOptIn.GetLinkedWorktreeRefusal(1).ShouldContain(
+                "does not support linked worktrees yet",
+                "remove the linked worktrees first, or wait for worktree support",
+                "'git worktree list'",
+                "back up any work in it that you need to keep",
+                "'git worktree remove <path>'");
+            SparseIndexOptIn.GetLinkedWorktreeRefusal(-1).ShouldContain("'git worktree list'", "Nothing was changed.");
+        }
+
+        [TestCase]
+        public void DisableNamesEachLinkedWorktreeThatStillHasASparseIndex()
+        {
+            SparseIndexOptIn.GetSparseLinkedWorktreeLines(Array.Empty<string>(), Array.Empty<string>()).ShouldBeEmpty();
+
+            List<string> lines = SparseIndexOptIn.GetSparseLinkedWorktreeLines(new[] { @"mock:\wt1", @"mock:\wt2" }, new[] { @"mock:\wt3" }, "Access is denied.");
+
+            lines.Count.ShouldEqual(4);
+            lines[0].ShouldContain("cannot read the linked worktrees of this enlistment: Access is denied.", "'git worktree list'");
+            lines[1].ShouldContain(@"'mock:\wt1' still has a sparse index", "run 'gvfs sparse-index --disable' in that worktree");
+            lines[2].ShouldContain(@"'mock:\wt2'");
+            lines[3].ShouldContain(@"cannot read the index of the linked worktree 'mock:\wt3'", "'gvfs sparse-index --disable'");
         }
 
         [TestCase]
