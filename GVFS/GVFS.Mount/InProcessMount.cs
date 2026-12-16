@@ -970,6 +970,7 @@ namespace GVFS.Mount
                     case NamedPipeMessages.ConeManagement.WidenRequest:
                     case NamedPipeMessages.ConeManagement.NarrowRequest:
                     case NamedPipeMessages.ConeManagement.ApplyRequest:
+                    case NamedPipeMessages.ConeManagement.StatusRequest:
                         this.HandleConeRequest(message, connection);
                         break;
 

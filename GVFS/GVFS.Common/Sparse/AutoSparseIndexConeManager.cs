@@ -377,8 +377,9 @@ namespace GVFS.Common.Sparse
 
         /// <summary>
         /// Handle a <see cref="NamedPipeMessages.ConeManagement.WidenRequest"/>,
-        /// <see cref="NamedPipeMessages.ConeManagement.NarrowRequest"/>, or
-        /// <see cref="NamedPipeMessages.ConeManagement.ApplyRequest"/> and return the reply.
+        /// <see cref="NamedPipeMessages.ConeManagement.NarrowRequest"/>,
+        /// <see cref="NamedPipeMessages.ConeManagement.ApplyRequest"/>, or
+        /// <see cref="NamedPipeMessages.ConeManagement.StatusRequest"/> and return the reply.
         /// </summary>
         /// <param name="manager">The cone manager, or null when the feature is off.</param>
         /// <param name="tracer">Traces a request that is not valid.</param>
@@ -421,6 +422,9 @@ namespace GVFS.Common.Sparse
                     }
 
                     return ToReply(manager.HandleApply(apply));
+
+                case NamedPipeMessages.ConeManagement.StatusRequest:
+                    return NamedPipeMessages.ConeManagement.SuccessResult;
 
                 default:
                     throw new ArgumentException($"'{message.Header}' is not a cone request.", nameof(message));
