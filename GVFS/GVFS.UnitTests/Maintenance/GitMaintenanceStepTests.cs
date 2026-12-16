@@ -109,6 +109,51 @@ namespace GVFS.UnitTests.Maintenance
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void LocalIndexCompletionFailurePreservesTheHealthyCache(bool offloaded)
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            Mock<PhysicalFileSystem> fileSystem = new Mock<PhysicalFileSystem>();
+            string olderPack = Path.Combine(enlistment.GitPackRoot, "prefetch-1000-aabb.pack");
+            string missingIndexPack = Path.Combine(enlistment.GitPackRoot, "prefetch-2000-ccdd.pack");
+            string laterPack = Path.Combine(enlistment.GitPackRoot, "prefetch-3000-eeff.pack");
+            string missingIndex = Path.ChangeExtension(missingIndexPack, ".idx");
+            string[] packs = new[] { laterPack, missingIndexPack, olderPack };
+            fileSystem.Setup(fs => fs.DirectoryExists(enlistment.GitPackRoot)).Returns(true);
+            fileSystem.Setup(fs => fs.GetFiles(enlistment.GitPackRoot, "prefetch-*.pack")).Returns(packs);
+            fileSystem.Setup(fs => fs.FileExists(Path.ChangeExtension(olderPack, ".idx"))).Returns(true);
+            fileSystem.Setup(fs => fs.FileExists(Path.ChangeExtension(laterPack, ".idx"))).Returns(true);
+            fileSystem.Setup(fs => fs.GetAttributes(It.Is<string>(path => path.EndsWith(".incomplete", StringComparison.Ordinal))))
+                .Throws(new FileNotFoundException());
+            Mock<GitObjects> gitObjects = new Mock<GitObjects>(tracer, enlistment, null, fileSystem.Object);
+            gitObjects.Setup(objects => objects.ReadPackFileNames(enlistment.GitPackRoot, "prefetch")).Returns(packs);
+            FileWriteException failure = new FileWriteException("native flush failed", new System.ComponentModel.Win32Exception(112));
+            gitObjects.Setup(objects => objects.IndexPackFile(missingIndexPack, It.IsAny<GitProcess>()))
+                .Returns(new GitProcess.Result("", "native flush failed", 1, failure));
+            bool postFetch = false;
+            GVFSContext context = new GVFSContext(tracer, fileSystem.Object, null, enlistment);
+            PrefetchStep step = new PrefetchStep(context, gitObjects.Object, requireCacheLock: false, _ => postFetch = true);
+            bool declined = false;
+            string error;
+
+            bool succeeded = offloaded
+                ? step.TryPrefetchCommitsAndTreesForOffload(out error, out declined)
+                : step.TryPrefetchCommitsAndTrees(out error);
+
+            Assert.That(succeeded, Is.False);
+            Assert.That(declined, Is.False);
+            Assert.That(error, Does.Contain(missingIndex).And.Contain("native flush failed"));
+            Assert.That(postFetch, Is.False);
+            fileSystem.Verify(fs => fs.DeleteFile(It.IsAny<string>()), Times.Never);
+            fileSystem.Verify(fs => fs.MoveAndOverwriteFile(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+            List<string> indexes = null;
+            gitObjects.Verify(objects => objects.TryDownloadPrefetchPacks(
+                It.IsAny<GitProcess>(), It.IsAny<long>(), It.IsAny<bool>(), out indexes), Times.Never);
+        }
+
         private void TestSetup()
         {
             ITracer tracer = new MockTracer();

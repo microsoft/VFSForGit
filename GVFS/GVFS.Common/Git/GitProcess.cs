@@ -1768,18 +1768,30 @@ namespace GVFS.Common.Git
             {
             }
 
+            internal Result(string stdout, string stderr, int exitCode, Exception failureException)
+                : this(stdout, stderr, exitCode, outputTruncated: false, errorsTruncated: false, failureException)
+            {
+            }
+
             public Result(string stdout, string stderr, int exitCode, bool outputTruncated, bool errorsTruncated)
+                : this(stdout, stderr, exitCode, outputTruncated, errorsTruncated, failureException: null)
+            {
+            }
+
+            internal Result(string stdout, string stderr, int exitCode, bool outputTruncated, bool errorsTruncated, Exception failureException)
             {
                 this.Output = stdout;
                 this.Errors = stderr;
                 this.ExitCode = exitCode;
                 this.OutputTruncated = outputTruncated;
                 this.ErrorsTruncated = errorsTruncated;
+                this.FailureException = failureException;
             }
 
             public string Output { get; }
             public string Errors { get; }
             public int ExitCode { get; }
+            internal Exception FailureException { get; }
             internal Dictionary<string, string> CredentialFillEnvironment { get; set; }
 
             /// <summary>

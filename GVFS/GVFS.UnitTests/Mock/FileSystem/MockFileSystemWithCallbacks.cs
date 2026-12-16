@@ -11,6 +11,17 @@ namespace GVFS.UnitTests.Mock.FileSystem
         public Func<string, FileMode, FileAccess, Stream> OnOpenFileStream { get; set; }
 
         public Action<string, string> OnMoveFile { get; set; }
+        public Action<Stream> OnFlushFileBuffers { get; set; }
+
+        public override void FlushFileBuffers(Stream stream)
+        {
+            if (this.OnFlushFileBuffers == null)
+            {
+                throw new InvalidOperationException("OnFlushFileBuffers should be set if it is expected to be called.");
+            }
+
+            this.OnFlushFileBuffers(stream);
+        }
 
         public override FileProperties GetFileProperties(string path)
         {

@@ -277,9 +277,18 @@ namespace GVFS.Common.Maintenance
 
                     if (indexResult.ExitCodeIsFailure)
                     {
-                        firstBadPack = i;
-
+                        if (indexResult.FailureException != null)
+                        {
+                            metadata.Add("Exception", indexResult.FailureException.ToString());
+                        }
                         this.Context.Tracer.RelatedWarning(10262, metadata, $"{nameof(this.TryGetMaxGoodPrefetchTimestamp)}: Found pack file that's missing idx file, and failed to regenerate idx");
+                        if (FileWriteException.IsLocalFailure(indexResult.FailureException))
+                        {
+                            error = $"Unable to complete index '{idxPath}': {indexResult.Errors}";
+                            return false;
+                        }
+
+                        firstBadPack = i;
                         break;
                     }
                     else

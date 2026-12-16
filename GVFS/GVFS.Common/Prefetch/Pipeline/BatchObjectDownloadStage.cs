@@ -148,7 +148,7 @@ namespace GVFS.Common.Prefetch.Pipeline
                     {
                         fileName = this.gitObjects.WriteTempPackFile(response.Stream);
                     }
-                    catch (Exception ex) when (FileWriteException.IsLocalFailure(ex))
+                    catch (Exception ex) when (FileWriteException.IsLocalFailure(ex) && FileWriteException.GetCancellation(ex) == null)
                     {
                         return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(ex, shouldRetry: false);
                     }

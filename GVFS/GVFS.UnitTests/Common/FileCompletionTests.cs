@@ -1,4 +1,6 @@
+using GVFS.Common;
 using GVFS.Common.FileSystem;
+using GVFS.UnitTests.Mock.FileSystem;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
@@ -10,6 +12,7 @@ using System.Threading.Tasks;
 namespace GVFS.UnitTests.Common
 {
     [TestFixture]
+    [NonParallelizable]
     public class FileCompletionTests
     {
         [TestCase]
@@ -124,6 +127,51 @@ namespace GVFS.UnitTests.Common
 
             Assert.That(flushed, Is.True);
             Assert.That(stream.CanWrite, Is.False);
+        }
+
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        [TestCase(false, false)]
+        public async Task PhysicalCompletionRoutesTheRetainedHandleAndClosesIt(bool durable, bool failBarrier)
+        {
+            MockPlatformFileSystem platform = (MockPlatformFileSystem)GVFSPlatform.Instance.FileSystem;
+            Action<Microsoft.Win32.SafeHandles.SafeFileHandle> originalCallback = platform.OnFlushFileBuffers;
+            string path = Path.Combine(Path.GetTempPath(), "GVFSFileCompletion_" + Guid.NewGuid().ToString("N"));
+            using FileStream stream = new FileStream(
+                path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
+            Microsoft.Win32.SafeHandles.SafeFileHandle writerHandle = stream.SafeFileHandle;
+            Win32Exception nativeFailure = new Win32Exception(5);
+            int calls = 0;
+            platform.OnFlushFileBuffers = handle =>
+            {
+                Assert.That(handle, Is.SameAs(writerHandle));
+                Assert.That(handle.IsClosed, Is.False);
+                Interlocked.Increment(ref calls);
+                if (failBarrier)
+                {
+                    throw nativeFailure;
+                }
+            };
+            try
+            {
+                if (failBarrier)
+                {
+                    FileWriteException failure = Assert.ThrowsAsync<FileWriteException>(
+                        () => new PhysicalFileSystem().CompleteFileAsync(stream, durable));
+                    Assert.That(failure.InnerException, Is.SameAs(nativeFailure));
+                }
+                else
+                {
+                    await new PhysicalFileSystem().CompleteFileAsync(stream, durable);
+                }
+
+                Assert.That(calls, Is.EqualTo(durable ? 1 : 0));
+                Assert.That(writerHandle.IsClosed, Is.True);
+            }
+            finally
+            {
+                platform.OnFlushFileBuffers = originalCallback;
+            }
         }
 
         private class CompletionFileSystem : PhysicalFileSystem
