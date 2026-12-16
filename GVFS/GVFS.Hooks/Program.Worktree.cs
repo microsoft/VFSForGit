@@ -1,6 +1,8 @@
 using GVFS.Common;
 using GVFS.Common.NamedPipes;
+using GVFS.Common.Sparse;
 using GVFS.Hooks.HooksPlatform;
+using GVFS.Platform.Windows;
 using System;
 using System.IO;
 using System.Linq;
@@ -36,6 +38,7 @@ namespace GVFS.Hooks
             switch (subcommand)
             {
                 case "add":
+                    BlockWorktreeAddWithSparseIndex();
                     BlockNestedWorktreeAdd(args);
                     break;
                 case "remove":
@@ -219,6 +222,20 @@ namespace GVFS.Hooks
                 {
                     File.Delete(markerPath);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Stop 'git worktree add' while the sparse index is on in the primary enlistment (see
+        /// <see cref="WorktreeAddSparseIndexGuard"/>).
+        /// </summary>
+        private static void BlockWorktreeAddWithSparseIndex()
+        {
+            string[] stopMessage = WorktreeAddSparseIndexGuard.GetStopMessage(
+                () => SparseIndexState.ReadRecordFile(Path.Combine(enlistmentRoot, WindowsPlatform.DotGVFSRoot)));
+            if (stopMessage != null)
+            {
+                ExitWithError(stopMessage);
             }
         }
 
