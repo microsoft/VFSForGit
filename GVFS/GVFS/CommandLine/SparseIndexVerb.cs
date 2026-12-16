@@ -70,7 +70,7 @@ namespace GVFS.CommandLine
 
             System.CommandLine.Option<bool> disableOption = new System.CommandLine.Option<bool>(SparseIndexOptIn.DisableOption)
             {
-                Description = "Turn the sparse index off and make the index full. This also works while the enlistment is not mounted, with a Git that does not report 'feature: vfs-sparse-index'.",
+                Description = "Turn the sparse index off and make the index full. This also works while the enlistment is not mounted, with a Git that does not report 'feature: vfs-sparse-index'. In a linked worktree, it runs only after the primary enlistment is off: it makes a sparse index of the worktree full, and deletes the cone-mode sparse-checkout file and the persisted projection of the worktree.",
             };
             cmd.Add(disableOption);
 
@@ -102,9 +102,11 @@ namespace GVFS.CommandLine
                 this.ReportErrorAndExit($"Use only one of {SparseIndexOptIn.EnableOption}, {SparseIndexOptIn.DisableOption}, and {SparseIndexOptIn.StatusOption}.");
             }
 
-            if (enlistment.IsWorktree)
+            if (enlistment.IsWorktree && !this.Disable)
             {
-                this.ReportErrorAndExit($"Error: 'gvfs {SparseIndexOptIn.VerbName}' does not support a linked worktree. Run it in the primary enlistment.");
+                this.ReportErrorAndExit(
+                    $"Error: 'gvfs {SparseIndexOptIn.VerbName}' does not support a linked worktree. Run it in the primary enlistment. " +
+                    $"In a linked worktree, only '{SparseIndexOptIn.DisableOption}' runs: it makes a sparse index of the worktree full.");
             }
 
             using (JsonTracer tracer = new JsonTracer(GVFSConstants.GVFSEtwProviderName, "SparseIndex"))
@@ -128,6 +130,10 @@ namespace GVFS.CommandLine
                     if (this.Enable)
                     {
                         this.EnableSparseIndex(tracer, enlistment);
+                    }
+                    else if (this.Disable && enlistment.IsWorktree)
+                    {
+                        this.MakeLinkedWorktreeIndexFull(tracer, enlistment);
                     }
                     else if (this.Disable)
                     {
@@ -212,23 +218,40 @@ namespace GVFS.CommandLine
                 }
 
                 // The mount lock keeps a mount from starting while the settings change.
+                string worktreeRefusal;
                 using (FileBasedLock mountLock = this.AcquireMountLockOrExit(tracer, enlistment, "Nothing was changed."))
                 {
-                    this.WriteMessage(tracer, "Turning on the sparse index");
-                    foreach (KeyValuePair<string, string> setting in SparseIndexOptIn.EnableSettings)
+                    // A 'git worktree add' can finish after the first count and before the unmount.
+                    // The hooks stop it only after the state file exists, so count again here.
+                    worktreeRefusal = SparseIndexOptIn.GetLinkedWorktreeRefusal(this.CountLinkedWorktrees(tracer, enlistment));
+                    if (worktreeRefusal == null)
                     {
-                        GitProcess.Result result = git.SetInLocalConfig(setting.Key, setting.Value);
-                        if (result.ExitCodeIsFailure)
+                        this.WriteMessage(tracer, "Turning on the sparse index");
+                        foreach (KeyValuePair<string, string> setting in SparseIndexOptIn.EnableSettings)
                         {
-                            this.Fail(tracer, $"Error: Cannot set {setting.Key}: {result.Errors}{Environment.NewLine}{GetUndoMessage(enable: true)}");
+                            GitProcess.Result result = git.SetInLocalConfig(setting.Key, setting.Value);
+                            if (result.ExitCodeIsFailure)
+                            {
+                                this.Fail(tracer, $"Error: Cannot set {setting.Key}: {result.Errors}{Environment.NewLine}{GetUndoMessage(enable: true)}");
+                            }
                         }
+
+                        this.WriteConeFileOfModifiedPaths(tracer, enlistment, state.IgnoreCase);
+
+                        // Last, so that an enable that stops before this leaves the flag without the
+                        // record, and the mount refuses to start until enable or disable runs again.
+                        this.WriteRecordOrExit(tracer, enlistment);
+                    }
+                }
+
+                if (worktreeRefusal != null)
+                {
+                    if (wasMounted)
+                    {
+                        this.MountOrExit(tracer, skipVersionCheck: true, worktreeRefusal);
                     }
 
-                    this.WriteConeFileOfModifiedPaths(tracer, enlistment, state.IgnoreCase);
-
-                    // Last, so that an enable that stops before this leaves the flag without the
-                    // record, and the mount refuses to start until enable or disable runs again.
-                    this.WriteRecordOrExit(tracer, enlistment);
+                    this.Fail(tracer, worktreeRefusal);
                 }
 
                 this.MountOrExit(tracer, skipVersionCheck: wasMounted, GetUndoMessage(enable: true));
@@ -282,6 +305,7 @@ namespace GVFS.CommandLine
             if (method == SparseIndexOptIn.DisableMethod.AlreadyOff)
             {
                 this.WriteMessage(tracer, "The sparse index is already off.");
+                this.WriteSparseLinkedWorktrees(tracer, enlistment);
                 return;
             }
 
@@ -333,6 +357,231 @@ namespace GVFS.CommandLine
             else
             {
                 this.WriteResult(tracer, enlistment, "The sparse index is off. Run 'gvfs mount' to mount the enlistment.", entriesBefore, stopwatch);
+            }
+
+            this.WriteSparseLinkedWorktrees(tracer, enlistment);
+        }
+
+        /// <summary>
+        /// Name each linked worktree whose index is sparse or cannot be read, with its recovery
+        /// step. The sparse index does not support linked worktrees, but a worktree that Git added
+        /// while the sparse index was on can have a sparse index. Disable in the primary does not
+        /// change it.
+        /// </summary>
+        private void WriteSparseLinkedWorktrees(ITracer tracer, GVFSEnlistment enlistment)
+        {
+            List<string> sparse = new List<string>();
+            List<string> unreadable = new List<string>();
+            if (!GVFSEnlistment.TryGetKnownWorktreePaths(enlistment.DotGitRoot, out string[] worktreePaths, out string listError, out Exception listException))
+            {
+                EventMetadata metadata = new EventMetadata();
+                metadata.Add("Error", listError);
+                metadata.Add("Exception", listException?.ToString());
+                tracer.RelatedWarning(metadata, "Cannot read the linked worktrees");
+                worktreePaths = Array.Empty<string>();
+            }
+
+            foreach (string worktreePath in worktreePaths)
+            {
+                GVFSEnlistment.WorktreeInfo worktree = GVFSEnlistment.TryGetWorktreeInfo(worktreePath, out string worktreeError);
+                if (worktree == null || !string.Equals(worktree.WorktreePath, worktreePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Without a working directory, 'git worktree prune' removes the registration.
+                    if (worktreeError != null || Directory.Exists(worktreePath))
+                    {
+                        tracer.RelatedWarning($"Cannot read the linked worktree '{worktreePath}': {worktreeError ?? "it has no readable .git file"}");
+                        unreadable.Add(worktreePath);
+                    }
+
+                    continue;
+                }
+
+                string indexPath = Path.Combine(worktree.WorktreeGitDir, GVFSConstants.DotGit.IndexName);
+                try
+                {
+                    using (FileStream stream = new FileStream(indexPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        if (!GitIndexSummary.TryRead(stream, collectTopLevelDirectories: false, out GitIndexSummary index, out string indexError))
+                        {
+                            tracer.RelatedWarning($"Cannot read '{indexPath}': {indexError}");
+                            unreadable.Add(worktree.WorktreePath);
+                        }
+                        else if (index.IsSparse)
+                        {
+                            sparse.Add(worktree.WorktreePath);
+                        }
+                    }
+                }
+                catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException)
+                {
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    tracer.RelatedWarning($"Cannot read '{indexPath}': {e}");
+                    unreadable.Add(worktree.WorktreePath);
+                }
+            }
+
+            foreach (string line in SparseIndexOptIn.GetSparseLinkedWorktreeLines(sparse, unreadable, listError))
+            {
+                this.WriteMessage(tracer, line);
+            }
+        }
+
+        /// <summary>
+        /// Return the kind of the sparse-checkout file, and its decoded content when it is a
+        /// cone-mode file.
+        /// </summary>
+        private static SparseIndexOptIn.ConeFileKind ReadConeFileKind(string sparseCheckoutPath, out string content)
+        {
+            content = null;
+            try
+            {
+                FileInfo coneFile = new FileInfo(sparseCheckoutPath);
+                if (!coneFile.Exists)
+                {
+                    return SparseIndexOptIn.ConeFileKind.Missing;
+                }
+
+                if (coneFile.Length > ConeCoverage.MaxConeFileBytes)
+                {
+                    return SparseIndexOptIn.ConeFileKind.Unreadable;
+                }
+
+                string decoded = ConeCoverage.DecodeConeFile(File.ReadAllBytes(sparseCheckoutPath));
+                if (!ConeCoverage.HasConeHeader(decoded))
+                {
+                    return SparseIndexOptIn.ConeFileKind.NotCone;
+                }
+
+                content = decoded;
+                return SparseIndexOptIn.ConeFileKind.Cone;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return SparseIndexOptIn.ConeFileKind.Unreadable;
+            }
+        }
+
+        /// <summary>
+        /// Make the index of a linked worktree full, and delete its sparse-index files: the
+        /// cone-mode sparse-checkout file, the persisted projection, and the pending and mismatch
+        /// files. The sparse index does not support linked worktrees, but a worktree that Git added
+        /// while the sparse index was on can have a sparse index. When the primary is off, the
+        /// worktree mount refuses that index, and this is its recovery. Runs only when the primary
+        /// is off.
+        /// </summary>
+        /// <remarks>
+        /// As disable in the primary does, it deletes a cone-mode sparse-checkout file without a
+        /// check of who wrote it: with a Git that does not support the sparse index, the mount
+        /// refuses any cone-mode file (see <see cref="SparseIndexGitSupportGuard"/>).
+        /// </remarks>
+        private void MakeLinkedWorktreeIndexFull(ITracer tracer, GVFSEnlistment enlistment)
+        {
+            SparseIndexMode primaryMode = SparseIndexState.ReadRecordFile(enlistment.PrimaryDotGVFSRoot);
+            if (primaryMode != SparseIndexMode.Off)
+            {
+                this.Fail(
+                    tracer,
+                    $"Error: The sparse index is on in the primary enlistment '{enlistment.PrimaryEnlistmentRoot}', or its state file cannot be read. " +
+                    $"Run 'gvfs {SparseIndexOptIn.VerbName} {SparseIndexOptIn.DisableOption}' in the primary enlistment first, and then run it again in this worktree. Nothing was changed.");
+            }
+
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            GitProcess git = new GitProcess(enlistment);
+            string sparseCheckoutPath = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(enlistment);
+            string[] stateFiles =
+            {
+                Path.Combine(enlistment.DotGVFSRoot, GitIndexProjection.ProjectionIndexBackupName),
+                Path.Combine(enlistment.DotGVFSRoot, GVFSConstants.DotGVFS.ConeChangePending),
+                SparseIndexState.GetMismatchPath(enlistment.DotGVFSRoot),
+            };
+
+            if (!this.TryReadIndex(enlistment, collectTopLevelDirectories: false, out GitIndexSummary index, out string indexError))
+            {
+                this.Fail(tracer, $"Error: {indexError} Nothing was changed.");
+            }
+
+            SparseIndexOptIn.ConeFileKind coneFile = ReadConeFileKind(sparseCheckoutPath, out _);
+            this.FailIfConeFileIsUnreadable(tracer, coneFile, sparseCheckoutPath, "Nothing was changed.");
+            if (!index.IsSparse && coneFile != SparseIndexOptIn.ConeFileKind.Cone && !IsSparseOrUnreadable(stateFiles[0]) && !stateFiles.Skip(1).Any(MayExist))
+            {
+                this.WriteMessage(tracer, "The index of this linked worktree is already full.");
+                return;
+            }
+
+            string stateMessage = "The index of the worktree did not change.";
+            bool wasMounted = this.QueryConeManager(enlistment) != SparseIndexOptIn.ConeManagerState.NotMounted;
+            if (wasMounted)
+            {
+                this.UnmountOrExit(tracer, enlistment, stateMessage);
+            }
+
+            using (FileBasedLock mountLock = this.AcquireMountLockOrExit(tracer, enlistment, stateMessage))
+            {
+                // A Git command can change the file until the unmount.
+                coneFile = ReadConeFileKind(sparseCheckoutPath, out _);
+                this.FailIfConeFileIsUnreadable(tracer, coneFile, sparseCheckoutPath, "Nothing was changed. Run 'gvfs mount' to mount the worktree.");
+
+                this.ExpandIndexWithoutMount(
+                    tracer,
+                    enlistment,
+                    git,
+                    $"To download the missing trees, run 'git ls-tree -r <tree>' for each tree in the mounted primary enlistment '{enlistment.PrimaryEnlistmentRoot}', " +
+                    $"and then run 'gvfs {SparseIndexOptIn.VerbName} {SparseIndexOptIn.DisableOption}' in this worktree again. Run 'gvfs mount' to mount the worktree.");
+
+                // The persisted projection can be a copy of the sparse index, and the next mount
+                // would use it instead of the index.
+                this.DeleteFilesOrExit(tracer, stateFiles);
+                if (coneFile == SparseIndexOptIn.ConeFileKind.Cone)
+                {
+                    this.WriteMessage(tracer, $"Deleting the cone-mode sparse-checkout file '{sparseCheckoutPath}'");
+                    this.DeleteFilesOrExit(tracer, sparseCheckoutPath, sparseCheckoutPath + ConeFileWriter.BackupExtension);
+                }
+            }
+
+            uint? entriesBefore = index.EntryCount;
+            if (wasMounted)
+            {
+                this.MountOrExit(tracer, skipVersionCheck: true, "The index of the worktree is full. Fix the error, and then run 'gvfs mount'.");
+                this.WriteResult(tracer, enlistment, "The index of the linked worktree is full.", entriesBefore, stopwatch);
+            }
+            else
+            {
+                this.WriteResult(tracer, enlistment, "The index of the linked worktree is full. Run 'gvfs mount' to mount the worktree.", entriesBefore, stopwatch);
+            }
+        }
+
+        private void FailIfConeFileIsUnreadable(ITracer tracer, SparseIndexOptIn.ConeFileKind coneFile, string sparseCheckoutPath, string stateMessage)
+        {
+            if (coneFile == SparseIndexOptIn.ConeFileKind.Unreadable)
+            {
+                this.Fail(
+                    tracer,
+                    string.Format(
+                        CultureInfo.InvariantCulture,
+                        "Error: VFS for Git cannot read '{0}', or the file is larger than {1} bytes. If no other process uses the file, move it to another folder, and then run the command again. {2}",
+                        sparseCheckoutPath,
+                        ConeCoverage.MaxConeFileBytes,
+                        stateMessage));
+            }
+        }
+
+        /// <summary>Return false only when the file does not exist. A file that cannot be read counts as present.</summary>
+        private static bool MayExist(string path)
+        {
+            try
+            {
+                File.GetAttributes(path);
+                return true;
+            }
+            catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return true;
             }
         }
 
@@ -409,7 +658,8 @@ namespace GVFS.CommandLine
         /// expands a copy of the index, and the copy replaces the index only after the check, so
         /// that a failure or an interruption leaves the index as it was.
         /// </summary>
-        private void ExpandIndexWithoutMount(ITracer tracer, GVFSEnlistment enlistment, GitProcess git)
+        /// <param name="missingTreesAdvice">The recovery step when a tree is not local, or null for the step of the primary.</param>
+        private void ExpandIndexWithoutMount(ITracer tracer, GVFSEnlistment enlistment, GitProcess git, string missingTreesAdvice = null)
         {
             string indexPath = enlistment.GitIndexPath;
             string indexLockPath = indexPath + GVFSConstants.DotGit.LockExtension;
@@ -449,8 +699,9 @@ namespace GVFS.CommandLine
                     this.Fail(
                         tracer,
                         $"Error: {error} Nothing was turned off. " +
-                        $"To download the missing trees, mount the enlistment with a Git that reports '{AutoSparseIndexConeManager.SparseIndexFeature}', " +
-                        $"and then run 'gvfs {SparseIndexOptIn.VerbName} {SparseIndexOptIn.DisableOption}' while it is mounted.");
+                        (missingTreesAdvice ??
+                            $"To download the missing trees, mount the enlistment with a Git that reports '{AutoSparseIndexConeManager.SparseIndexFeature}', " +
+                            $"and then run 'gvfs {SparseIndexOptIn.VerbName} {SparseIndexOptIn.DisableOption}' while it is mounted."));
                 }
 
                 try
@@ -850,34 +1101,10 @@ namespace GVFS.CommandLine
             state.IgnoreCase = ReadSetting(git, GitConfigSetting.CoreIgnoreCaseName) ?? false;
 
             string sparseCheckoutPath = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(enlistment);
-            try
+            state.ConeFile = ReadConeFileKind(sparseCheckoutPath, out string coneContent);
+            if (state.ConeFile == SparseIndexOptIn.ConeFileKind.Cone)
             {
-                FileInfo coneFile = new FileInfo(sparseCheckoutPath);
-                if (!coneFile.Exists)
-                {
-                    state.ConeFile = SparseIndexOptIn.ConeFileKind.Missing;
-                }
-                else if (coneFile.Length > ConeCoverage.MaxConeFileBytes)
-                {
-                    state.ConeFile = SparseIndexOptIn.ConeFileKind.Unreadable;
-                }
-                else
-                {
-                    string content = ConeCoverage.DecodeConeFile(File.ReadAllBytes(sparseCheckoutPath));
-                    if (!ConeCoverage.HasConeHeader(content))
-                    {
-                        state.ConeFile = SparseIndexOptIn.ConeFileKind.NotCone;
-                    }
-                    else
-                    {
-                        state.ConeFile = SparseIndexOptIn.ConeFileKind.Cone;
-                        state.Cone = ConeCoverage.TryParseConeFile(content, state.IgnoreCase, out ConePatternSet cone) ? cone : null;
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
-            {
-                state.ConeFile = SparseIndexOptIn.ConeFileKind.Unreadable;
+                state.Cone = ConeCoverage.TryParseConeFile(coneContent, state.IgnoreCase, out ConePatternSet cone) ? cone : null;
             }
 
             if (this.TryReadIndex(enlistment, collectTopLevelDirectories, out GitIndexSummary index, out string error))
