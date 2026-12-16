@@ -105,6 +105,28 @@ namespace GVFS.UnitTests.Common.Sparse
             SparseIndexOptIn.GetEnableRefusal(true, GitPath, "2.56.1", null, () => 0, () => 0).ShouldBeNull();
         }
 
+        [TestCase]
+        public void CloneRefusesAGitWithoutTheFeatureWithTheMessageOfEnable()
+        {
+            string refusal = SparseIndexOptIn.GetCloneRefusal(() => false, GitPath, () => "2.56.1.vfs.0.1");
+
+            refusal.ShouldContain(
+                $"'{GitPath}', version 2.56.1.vfs.0.1",
+                "'feature: vfs-sparse-index'",
+                "run the command without '--sparse-index'",
+                "Nothing was cloned.");
+            refusal.ShouldNotContain(ignoreCase: false, "Nothing was changed.");
+            string enableRefusal = SparseIndexOptIn.GetEnableRefusal(false, GitPath, "2.56.1.vfs.0.1", null, () => 0, () => 0);
+            refusal.StartsWith(enableRefusal.Substring(0, enableRefusal.Length - " Nothing was changed.".Length), StringComparison.Ordinal).ShouldBeTrue(refusal);
+            SparseIndexOptIn.GetCloneRefusal(() => false, GitPath, () => null).ShouldContain("version unknown");
+        }
+
+        [TestCase]
+        public void CloneRunsWithAGitWithTheFeatureWithoutReadingItsVersion()
+        {
+            SparseIndexOptIn.GetCloneRefusal(() => true, GitPath, () => throw new InvalidOperationException("The version was read.")).ShouldBeNull();
+        }
+
         [TestCase(false, false, false, Missing, false, false, true)]
         [TestCase(false, false, false, SparseIndexOptIn.ConeFileKind.NotCone, false, false, true)]
         [TestCase(true, false, false, Missing, false, false, false)]

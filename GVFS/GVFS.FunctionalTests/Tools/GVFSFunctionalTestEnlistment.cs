@@ -134,6 +134,20 @@ namespace GVFS.FunctionalTests.Tools
             return CloneAndMount(pathToGvfs, enlistmentRoot, commitish, localCache, skipPrefetch: false, serviceName: serviceName);
         }
 
+        /// <summary>
+        /// Return an enlistment for a new clone, without running the clone. Run it with
+        /// <see cref="Clone(bool, string)"/>.
+        /// </summary>
+        public static GVFSFunctionalTestEnlistment ForNewClone(string pathToGvfs)
+        {
+            return new GVFSFunctionalTestEnlistment(
+                pathToGvfs,
+                GetUniqueEnlistmentRoot(),
+                GVFSTestConfig.RepoToClone,
+                Properties.Settings.Default.Commitish,
+                GVFSTestConfig.LocalCacheRoot);
+        }
+
         public static string GetUniqueEnlistmentRoot()
         {
             return Path.Combine(Properties.Settings.Default.EnlistmentRoot, Guid.NewGuid().ToString("N").Substring(0, 20));
@@ -302,6 +316,16 @@ namespace GVFS.FunctionalTests.Tools
             {
                 File.ReadAllBytes(rootGitIgnorePath);
             }
+        }
+
+        /// <summary>
+        /// Run <c>gvfs clone</c> with <paramref name="options"/>, and return its output. Unlike
+        /// <see cref="CloneAndMount(bool)"/>, this runs no Git command in the new enlistment, so it
+        /// also works with <c>--no-mount</c>.
+        /// </summary>
+        public string Clone(bool skipPrefetch, string options)
+        {
+            return this.gvfsProcess.Clone(this.RepoUrl, this.Commitish, skipPrefetch, options);
         }
 
         public bool IsMounted()

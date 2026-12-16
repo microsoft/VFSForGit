@@ -117,6 +117,17 @@ namespace GVFS.UnitTests.CommandLine
             }
         }
 
+        [TestCase("", false)]
+        [TestCase(" --sparse-index", true)]
+        [TestCase(" --no-mount --sparse-index --branch main", true)]
+        public void TheSparseIndexOptionIsOffByDefault(string options, bool expected)
+        {
+            System.CommandLine.ParseResult result = CloneVerb.CreateCommand().Parse("https://example.com/repo " + TestRoot + options);
+
+            Assert.That(result.Errors, Is.Empty);
+            Assert.That(result.GetValue<bool>("--sparse-index"), Is.EqualTo(expected));
+        }
+
         private void AssertBackgroundPrefetch(bool expectCachedPrefetch)
         {
             using (MockTracer tracer = new MockTracer())

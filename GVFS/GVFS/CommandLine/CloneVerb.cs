@@ -4,6 +4,7 @@ using GVFS.Common.Git;
 using GVFS.Common.Http;
 using GVFS.Common.Maintenance;
 using GVFS.Common.NamedPipes;
+using GVFS.Common.Sparse;
 using GVFS.Common.Tracing;
 using System;
 using System.ComponentModel;
@@ -44,6 +45,16 @@ namespace GVFS.CommandLine
         public bool NoPrefetch { get; set; }
 
         public string LocalCacheRoot { get; set; }
+
+        /// <summary>
+        /// Turn the sparse index on for the new enlistment, as <c>gvfs sparse-index --enable</c>
+        /// does. Off by default.
+        /// </summary>
+        public bool SparseIndex { get; set; }
+
+        // The result line of a clone with the sparse index, which the clone writes after the
+        // status animation ends.
+        private string sparseIndexResult;
 
         public static System.CommandLine.Command CreateCommand()
         {
@@ -98,6 +109,12 @@ namespace GVFS.CommandLine
             System.CommandLine.Option<string> localCacheOption = new System.CommandLine.Option<string>("--local-cache-path") { Description = "Use this option to override the path for the local GVFS cache." };
             cmd.Add(localCacheOption);
 
+            System.CommandLine.Option<bool> sparseIndexOption = new System.CommandLine.Option<bool>(SparseIndexOptIn.CloneOption)
+            {
+                Description = "Turn the sparse index on for the new enlistment, as 'gvfs sparse-index --enable' does. The index is sparse from the start. This needs a Git that reports 'feature: vfs-sparse-index'. The sparse index is off by default.",
+            };
+            cmd.Add(sparseIndexOption);
+
             System.CommandLine.Option<string> internalOption = GVFSVerb.CreateInternalParametersOption();
             cmd.Add(internalOption);
 
@@ -122,6 +139,7 @@ namespace GVFS.CommandLine
                 verb.NoMount = result.GetValue(noMountOption);
                 verb.NoPrefetch = result.GetValue(noPrefetchOption);
                 verb.LocalCacheRoot = result.GetValue(localCacheOption);
+                verb.SparseIndex = result.GetValue(sparseIndexOption);
 
                 GVFSVerb.ApplyInternalParameters(verb, result, internalOption);
                 try
@@ -212,6 +230,16 @@ namespace GVFS.CommandLine
                     cloneResult = this.TryCreateEnlistment(fullEnlistmentRootPathParameter, normalizedEnlistmentRootPath, out enlistment);
                     if (cloneResult.Success)
                     {
+                        // Before the clone creates a folder or uses the network.
+                        if (this.SparseIndex)
+                        {
+                            string refusal = GetSparseIndexRefusal(enlistment.GitBinPath);
+                            if (refusal != null)
+                            {
+                                this.ReportErrorAndExit(refusal);
+                            }
+                        }
+
                         // Create the enlistment root explicitly with CreateDirectoryAccessibleByAuthUsers before calling
                         // AddLogFileEventListener to ensure that elevated and non-elevated users have access to the root.
                         string createDirectoryError;
@@ -235,6 +263,7 @@ namespace GVFS.CommandLine
                                 { "SingleBranch", this.SingleBranch },
                                 { "NoMount", this.NoMount },
                                 { "NoPrefetch", this.NoPrefetch },
+                                { "SparseIndex", this.SparseIndex },
                                 { "Unattended", this.Unattended },
                                 { "IsElevated", GVFSPlatform.Instance.IsElevated() },
                                 { "NamedPipeName", enlistment.NamedPipeName },
@@ -268,6 +297,10 @@ namespace GVFS.CommandLine
                         this.Output.WriteLine("  Cache Server: " + cacheServer);
                         this.Output.WriteLine("  Local Cache:  " + resolvedLocalCacheRoot);
                         this.Output.WriteLine("  Destination:  " + enlistment.PrimaryEnlistmentRoot);
+                        if (this.SparseIndex)
+                        {
+                            this.Output.WriteLine("  Sparse Index: On");
+                        }
 
                         RetryConfig retryConfig = this.GetRetryConfig(tracer, enlistment, TimeSpan.FromMinutes(RetryConfig.FetchAndCloneTimeoutMinutes));
 
@@ -324,6 +357,11 @@ namespace GVFS.CommandLine
 
                 if (cloneResult.Success)
                 {
+                    if (this.sparseIndexResult != null)
+                    {
+                        this.Output.WriteLine(this.sparseIndexResult);
+                    }
+
                     if (!this.NoPrefetch)
                     {
                         /* If pack indexes are not trusted, the prefetch can take a long time.
@@ -937,6 +975,18 @@ namespace GVFS.CommandLine
             }
 
             string downloadError = null;
+            if (this.SparseIndex)
+            {
+                // Before the checkout, so that Git writes a sparse index at once and never a full
+                // one. The hooks read the state file, which does not exist yet, so the checkout sends
+                // no cone requests to the pipe of the clone.
+                string sparseIndexError = PrepareSparseIndexCheckout(tracer, enlistment, git);
+                if (sparseIndexError != null)
+                {
+                    return new Result(sparseIndexError);
+                }
+            }
+
             GitProcess.Result forceCheckoutResult = CheckoutWithCommitRetry(
                 tracer,
                 git,
@@ -955,6 +1005,20 @@ namespace GVFS.CommandLine
             {
                 tracer.RelatedError(checkoutError);
                 return new Result(checkoutError);
+            }
+
+            if (this.SparseIndex)
+            {
+                // Last of the sparse-index steps, as for 'gvfs sparse-index --enable'. A clone that
+                // stops before this leaves the settings without the state file, and the mount
+                // refuses to start.
+                string recordError = SparseIndexEnableSteps.WriteRecord(tracer, enlistment);
+                if (recordError != null)
+                {
+                    return new Result(WithoutErrorPrefix(recordError));
+                }
+
+                this.sparseIndexResult = DescribeClonedIndex(tracer, enlistment);
             }
 
             if (!RepoMetadata.TryInitialize(tracer, enlistment.DotGVFSRoot, out errorMessage))
@@ -995,6 +1059,79 @@ namespace GVFS.CommandLine
             }
 
             return new Result(true);
+        }
+
+        /// <summary>
+        /// Return the reason that <c>gvfs clone --sparse-index</c> must not run with the Git at
+        /// <paramref name="gitBinPath"/>, or null. See <see cref="SparseIndexOptIn.GetCloneRefusal"/>.
+        /// </summary>
+        private static string GetSparseIndexRefusal(string gitBinPath)
+        {
+            return SparseIndexOptIn.GetCloneRefusal(
+                () => AutoSparseIndexConeManager.GitSupportsSparseIndex(new GitProcess(gitBinPath, workingDirectoryRoot: null).VersionBuildOptions()),
+                gitBinPath,
+                () => GitProcess.TryGetVersion(gitBinPath, out GitVersion version, out _) ? version.ToString() : null);
+        }
+
+        /// <summary>
+        /// Set the sparse-index settings and write the root-only cone before the checkout of the
+        /// clone. A new enlistment has no modified paths, so the cone is the one that the mount
+        /// writes at its first apply: the files of the root, and no directory.
+        /// </summary>
+        private static string PrepareSparseIndexCheckout(ITracer tracer, GVFSEnlistment enlistment, GitProcess git)
+        {
+            string error = SparseIndexEnableSteps.SetSettings(git);
+            if (error == null)
+            {
+                // Without paths, the cone does not depend on core.ignoreCase.
+                ConePatternSet cone = ConeBuilder.BuildFromModifiedPaths(Array.Empty<string>(), ignoreCase: false);
+                error = SparseIndexEnableSteps.WriteConeFile(tracer, enlistment, cone);
+            }
+
+            if (error != null)
+            {
+                tracer.RelatedError(error);
+                return WithoutErrorPrefix(error);
+            }
+
+            return null;
+        }
+
+        /// <summary>Record the index that the checkout wrote, and return the line for the user.</summary>
+        private static string DescribeClonedIndex(ITracer tracer, GVFSEnlistment enlistment)
+        {
+            EventMetadata metadata = new EventMetadata();
+            string result;
+            if (GitIndexSummary.TryRead(enlistment.GitIndexPath, collectTopLevelDirectories: false, out GitIndexSummary index, out string error))
+            {
+                metadata.Add("EntryCount", index.EntryCount);
+                metadata.Add("SparseDirectoryCount", index.SparseDirectoryCount);
+                result = string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "The sparse index is on. The index has {0} entries, {1} sparse-directory entries.",
+                    index.EntryCount,
+                    index.SparseDirectoryCount);
+                if (!index.IsSparse)
+                {
+                    // Possible when HEAD has no directory. Otherwise, the next Git command that
+                    // writes the index makes it sparse.
+                    result += " The index is not sparse yet. The next Git command that writes the index collapses it.";
+                }
+            }
+            else
+            {
+                metadata.Add("Error", error);
+                result = "The sparse index is on. The index cannot be read: " + error;
+            }
+
+            tracer.RelatedEvent(EventLevel.Informational, "CloneSparseIndex", metadata, Keywords.Telemetry);
+            return result;
+        }
+
+        private static string WithoutErrorPrefix(string message)
+        {
+            const string ErrorPrefix = "Error: ";
+            return message.StartsWith(ErrorPrefix, StringComparison.Ordinal) ? message.Substring(ErrorPrefix.Length) : message;
         }
 
         // TODO(#1364): Don't call this method on POSIX platforms (or have it no-op on them)
