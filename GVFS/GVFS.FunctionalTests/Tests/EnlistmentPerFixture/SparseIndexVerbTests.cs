@@ -100,6 +100,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             stopwatch.Stop();
 
             output.ShouldContain("The sparse index is on.");
+            File.ReadAllText(GVFSHelpers.SparseIndexStateFilePath(this.Enlistment)).Trim().ShouldEqual("on");
             int entryCount = GVFSHelpers.IndexHeaderEntryCount(this.Enlistment);
             TestContext.Progress.WriteLine($"gvfs sparse-index --enable: {stopwatch.ElapsedMilliseconds} ms, index entries {this.headEntryCount} -> {entryCount}");
             (entryCount < this.headEntryCount).ShouldBeTrue($"The index on disk is not sparse: {entryCount} of {this.headEntryCount} entries");
@@ -196,6 +197,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     "Error: The sparse index is on, but the mount did not collapse the index. The mount replied 'F'.",
                     "To turn the sparse index off again, run 'gvfs sparse-index --disable'.");
                 this.GitShouldSucceed("config --get gvfs.auto-sparse-index").Trim().ShouldEqual("true");
+                File.Exists(GVFSHelpers.SparseIndexStateFilePath(this.Enlistment)).ShouldBeTrue("Enable did not write the state file before the mount");
                 GVFSHelpers.IndexHeaderEntryCount(this.Enlistment).ShouldEqual(this.headEntryCount, "The refused apply changed the index");
 
                 // A refused widen stops disable before it turns anything off.
@@ -223,8 +225,10 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 }
 
                 this.GitShouldSucceed("config --get gvfs.auto-sparse-index").Trim().ShouldEqual("true");
-                this.Enlistment.SparseIndex("--status").ShouldContain("gvfs.auto-sparse-index: true", "not mounted");
+                File.Exists(GVFSHelpers.SparseIndexStateFilePath(this.Enlistment)).ShouldBeTrue("The stopped disable deleted the state file before the settings");
+                this.Enlistment.SparseIndex("--status").ShouldContain("gvfs.auto-sparse-index: true", "not mounted", "Sparse index (recorded by 'gvfs sparse-index'): on");
                 this.Enlistment.SparseIndex("--disable").ShouldContain("The sparse index is off.", "Run 'gvfs mount'");
+                File.Exists(GVFSHelpers.SparseIndexStateFilePath(this.Enlistment)).ShouldBeFalse("The second disable did not delete the state file");
                 this.Enlistment.MountGVFS();
             }
             finally
@@ -253,6 +257,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         {
             this.SettingsShouldBeUnset();
             File.Exists(this.SparseCheckoutPath).ShouldBeFalse("The verb did not delete the cone file");
+            File.Exists(GVFSHelpers.SparseIndexStateFilePath(this.Enlistment)).ShouldBeFalse("The verb did not delete the state file");
             this.Enlistment.IsMounted().ShouldBeTrue();
 
             // Each sparse-directory entry stands for the files of its directory, so a full index

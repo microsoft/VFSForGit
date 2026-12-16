@@ -12,7 +12,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
 {
     /// <summary>
     /// Functional tests for the mount's handling of the cone requests that the hooks send when
-    /// <c>gvfs.auto-sparse-index</c> is true and the index is sparse.
+    /// the sparse index is on and the index is sparse.
     /// </summary>
     [TestFixture]
     public class AutoSparseIndexConeTests : AutoSparseIndexTestsBase

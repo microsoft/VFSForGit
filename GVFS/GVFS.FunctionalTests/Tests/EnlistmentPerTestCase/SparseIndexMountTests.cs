@@ -97,6 +97,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerTestCase
             this.GitShouldSucceed("-c core.hookspath= config core.sparseCheckout true");
             this.GitShouldSucceed("-c core.hookspath= config core.sparseCheckoutCone true");
             this.GitShouldSucceed("-c core.hookspath= config index.sparse true");
+            GVFSHelpers.WriteSparseIndexStateFile(this.Enlistment);
             File.WriteAllText(this.Enlistment.GetDotGitPath("info", "sparse-checkout"), "/*\n!/*/\n");
             this.GitShouldSucceed($"{BypassGVFS} -c sparse.expectFilesOutsideOfPatterns=true update-index --force-write-index");
             List<string> collapsedFolders = this.SparseDirectoryEntries();

@@ -11,8 +11,9 @@ namespace GVFS.Common.Sparse
     /// A Git without <see cref="AutoSparseIndexConeManager.SparseIndexFeature"/> handles a
     /// cone-mode sparse-checkout file under a virtual file system wrongly. For example,
     /// <c>git add -- &lt;path outside the cone&gt;</c> exits 0 and stages nothing. Git applies a cone,
-    /// and writes a sparse index, only with a cone-mode sparse-checkout file. Thus that file and
-    /// <c>gvfs.auto-sparse-index</c> are the triggers.
+    /// and writes a sparse index, only with a cone-mode sparse-checkout file. Thus that file,
+    /// <c>gvfs.auto-sparse-index</c>, and the state file of <see cref="SparseIndexState"/> are
+    /// the triggers.
     /// <para>
     /// <c>core.sparseCheckout</c>, <c>index.sparse</c>, and a sparse-checkout file without the
     /// cone header are not triggers. Without a cone-mode file, Git does not use them for a
@@ -37,6 +38,9 @@ namespace GVFS.Common.Sparse
 
             /// <summary>The sparse-checkout file has the cone-mode header.</summary>
             ConeFile = 2,
+
+            /// <summary>The state file records that the sparse index is on (see <see cref="SparseIndexState"/>).</summary>
+            StateFile = 4,
         }
 
         /// <summary>
@@ -47,7 +51,8 @@ namespace GVFS.Common.Sparse
         /// The start of the sparse-checkout file (at least <see cref="ConeHeaderReadLength"/>
         /// bytes, decoded), or null when the file does not exist.
         /// </param>
-        public static Triggers GetTriggers(bool autoSparseIndex, string coneFileStart)
+        /// <param name="record">The mode that the state file records.</param>
+        public static Triggers GetTriggers(bool autoSparseIndex, string coneFileStart, SparseIndexMode record = SparseIndexMode.Off)
         {
             Triggers triggers = Triggers.None;
             if (autoSparseIndex)
@@ -58,6 +63,11 @@ namespace GVFS.Common.Sparse
             if (ConeCoverage.HasConeHeader(coneFileStart))
             {
                 triggers |= Triggers.ConeFile;
+            }
+
+            if (record == SparseIndexMode.On)
+            {
+                triggers |= Triggers.StateFile;
             }
 
             return triggers;
@@ -86,6 +96,11 @@ namespace GVFS.Common.Sparse
             if ((triggers & Triggers.ConeFile) != 0)
             {
                 reasons.Add($"'{sparseCheckoutPath}' is a cone-mode sparse-checkout file");
+            }
+
+            if ((triggers & Triggers.StateFile) != 0)
+            {
+                reasons.Add("the sparse-index state file records that the sparse index is on");
             }
 
             string newLine = Environment.NewLine;

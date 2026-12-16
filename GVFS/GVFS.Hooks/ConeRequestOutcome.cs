@@ -11,7 +11,7 @@ namespace GVFS.Hooks
         /// <summary>The worktree has no cone-mode sparse-checkout file, so the index cannot be sparse and the hook did nothing.</summary>
         NoConeFile,
 
-        /// <summary>The <c>gvfs.auto-sparse-index</c> feature flag is off, so the hook did nothing.</summary>
+        /// <summary>The sparse index is off (see <c>SparseIndexState</c>), so the hook did nothing.</summary>
         FeatureDisabled,
 
         /// <summary>The command is <c>git stash</c>, which expands the index for any pathspec.</summary>
