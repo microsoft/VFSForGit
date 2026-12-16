@@ -260,7 +260,7 @@ jobs:
           }
           $url = $env:OVERLAY_URL.Replace('{arch}', $arch)
           $zip = Join-Path $env:RUNNER_TEMP "git-overlay-$arch.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip
+          Invoke-WebRequest -Uri $url -OutFile $zip -MaximumRetryCount 5 -RetryIntervalSec 15
           $actual = (Get-FileHash $zip -Algorithm SHA256).Hash
           if ($actual -ne $expected.Trim()) {
             Write-Host "::error::SHA-256 mismatch for $url (expected $expected, actual $actual)"
