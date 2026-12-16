@@ -39,7 +39,9 @@ namespace GVFS.Common.FileSystem
                     : $"{native.Message} (Win32 error {native.NativeErrorCode}: {systemMessage})";
             }
 
-            return failure.InnerException == null ? failure.Message : GetFailureDescription(failure.InnerException);
+            return failure.InnerException == null
+                ? failure.Message
+                : $"{failure.Message} {GetFailureDescription(failure.InnerException)}";
         }
 
         internal static OperationCanceledException GetCancellation(Exception failure)

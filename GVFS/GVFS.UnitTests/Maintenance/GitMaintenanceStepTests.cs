@@ -176,6 +176,7 @@ namespace GVFS.UnitTests.Maintenance
             if (multipleCauses)
             {
                 Assert.That(error, Does.Contain("Win32 error 5").And.Contain("cleanup device unavailable"));
+                Assert.That(error, Does.Contain("Failed to close the file.").And.Contain("Failed to delete the file."));
             }
             Assert.That(postFetch, Is.False);
             Assert.That(existingPaths.SetEquals(originalPaths), Is.True);

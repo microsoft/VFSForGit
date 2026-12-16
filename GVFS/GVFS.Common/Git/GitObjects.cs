@@ -75,14 +75,15 @@ namespace GVFS.Common.Git
                     metadata.Add("Operation", "DownloadAndSaveObjects");
                     metadata.Add("WillRetry", eArgs.WillRetry);
                     eArgs.AddTelemetryMetadata(metadata, "DownloadAndSaveObjects");
+                    string errorMessage = FileWriteException.GetFailureDescription(eArgs.Error);
 
                     if (eArgs.WillRetry)
                     {
-                        this.Tracer.RelatedWarning(10082, metadata, eArgs.Error.ToString(), Keywords.Network | Keywords.Telemetry);
+                        this.Tracer.RelatedWarning(10082, metadata, errorMessage, Keywords.Network | Keywords.Telemetry);
                     }
                     else
                     {
-                        this.Tracer.RelatedError(10083, metadata, eArgs.Error.ToString(), Keywords.Network);
+                        this.Tracer.RelatedError(10083, metadata, errorMessage, Keywords.Network);
                     }
                 },
                 preferBatchedLooseObjects: PreferLooseObjects);

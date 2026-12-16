@@ -18,6 +18,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
@@ -628,16 +629,30 @@ namespace GVFS.UnitTests.Git
                 ContentType = GVFSConstants.MediaTypes.PackFileMediaType,
             };
             requestor.Streams.Enqueue(new MemoryStream(new byte[] { 1 }));
+            FileWriteException failure;
+            try
+            {
+                throw new FileWriteException("index completion failed", new Win32Exception(112));
+            }
+            catch (FileWriteException ex)
+            {
+                failure = ex;
+            }
             TestPrefetchGitObjects objects = new TestPrefetchGitObjects(tracer, enlistment, requestor)
             {
-                IndexResult = _ => new GitProcess.Result("", "completion wrapper", 1,
-                    new FileWriteException("index completion failed", new Win32Exception(112))),
+                IndexResult = _ => new GitProcess.Result("", "completion wrapper", 1, failure),
             };
 
             Assert.That(objects.TryDownloadCommit(RealSha), Is.False);
 
             Assert.That(requestor.Requests, Has.Count.EqualTo(1));
             Assert.That(tracer.RelatedErrorEvents.Single(), Does.Contain("Win32Exception (112)"));
+            using JsonDocument error = JsonDocument.Parse(tracer.RelatedErrorEvents.Single());
+            string message = error.RootElement.GetProperty(TracingConstants.MessageKey.ErrorMessage).GetString();
+            Assert.That(message, Does.Contain("index completion failed").And.Contain("Win32 error 112"));
+            Assert.That(message, Does.Not.Contain("   at ").And.Not.Contain(nameof(FileWriteException)));
+            Assert.That(error.RootElement.GetProperty("Exception").GetString(),
+                Does.Contain(nameof(this.CommitIndexFailureRetainsItsNativeCause)));
         }
 
         [TestCase(false, false)]
@@ -731,6 +746,53 @@ namespace GVFS.UnitTests.Git
             Assert.That(objects.IndexCalls, Is.EqualTo(1));
             Assert.That(objects.Moves, Is.EqualTo(2 * packCount));
             Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public async Task RecoveredIndexProcessesDoNotHoldWriterCapacity()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            using StreamingPrefetchRequestor requestor = new StreamingPrefetchRequestor(tracer, enlistment);
+            requestor.Streams.Enqueue(CreatePrefetchResponse(10, 10));
+            using ManualResetEventSlim release = new ManualResetEventSlim();
+            TaskCompletionSource<bool> allWritten = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            TestPrefetchGitObjects objects = new TestPrefetchGitObjects(tracer, enlistment, requestor)
+            {
+                IndexResult = _ =>
+                {
+                    Assert.That(release.Wait(TimeSpan.FromSeconds(10)), Is.True);
+                    return new GitProcess.Result("", "", 0);
+                },
+                CompletionForWrite = write =>
+                {
+                    if (write == 20)
+                    {
+                        allWritten.TrySetResult(true);
+                    }
+
+                    return write % 2 == 0
+                        ? Task.FromException(new RetryableException("invalid supplied index"))
+                        : Task.CompletedTask;
+                },
+            };
+            Task<bool> prefetch = Task.Run(() => objects.TryDownloadPrefetchPacks(null, 0, true, out List<string> _));
+            try
+            {
+                await allWritten.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.That(prefetch.IsCompleted, Is.False);
+                Assert.That(requestor.Requests, Has.Count.EqualTo(1));
+            }
+            finally
+            {
+                release.Set();
+                await prefetch.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            Assert.That(await prefetch, Is.True);
+            Assert.That(objects.IndexCalls, Is.EqualTo(10));
+            Assert.That(objects.Moves, Is.EqualTo(20));
         }
 
         [TestCase]
