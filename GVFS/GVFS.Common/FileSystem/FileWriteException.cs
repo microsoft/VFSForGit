@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
@@ -20,6 +21,25 @@ namespace GVFS.Common.FileSystem
         {
             return failure is FileWriteException
                 || (failure is AggregateException aggregate && aggregate.InnerExceptions.Any(IsLocalFailure));
+        }
+
+        internal static string GetFailureDescription(Exception failure)
+        {
+            ArgumentNullException.ThrowIfNull(failure);
+            if (failure is AggregateException aggregate && aggregate.InnerExceptions.Count > 0)
+            {
+                return string.Join("; ", aggregate.InnerExceptions.Select(GetFailureDescription).Distinct(StringComparer.Ordinal));
+            }
+
+            if (failure is Win32Exception native)
+            {
+                string systemMessage = new Win32Exception(native.NativeErrorCode).Message;
+                return native.Message == systemMessage
+                    ? $"{native.Message} (Win32 error {native.NativeErrorCode})"
+                    : $"{native.Message} (Win32 error {native.NativeErrorCode}: {systemMessage})";
+            }
+
+            return failure.InnerException == null ? failure.Message : GetFailureDescription(failure.InnerException);
         }
 
         internal static OperationCanceledException GetCancellation(Exception failure)

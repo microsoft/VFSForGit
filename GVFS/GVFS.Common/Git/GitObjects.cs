@@ -415,7 +415,7 @@ namespace GVFS.Common.Git
 
         private void TraceTempFileFailure(ITracer tracer, string tempFilePath, Exception failure)
         {
-            if (tracer != null && !ContainsCancellation(failure))
+            if (tracer != null && (!ContainsCancellation(failure) || FileWriteException.IsLocalFailure(failure)))
             {
                 EventMetadata metadata = CreateEventMetadata(failure);
                 metadata.Add("tempFilePath", tempFilePath);
@@ -822,7 +822,7 @@ namespace GVFS.Common.Git
                 }
 
                 var tempPackOperations = new List<TempPrefetchPackAndIdx>();
-                Queue<Task> pendingFileCompletions = new Queue<Task>();
+                Queue<(Task Completion, bool HasIndexFallback)> pendingFileCompletions = new Queue<(Task Completion, bool HasIndexFallback)>();
                 // Future: We could manage cancellation of index building tasks if one fails (to stop indexing of later
                 // files if an early one fails), but in practice the first pack file takes the majority of the time and
                 // all the others will finish long before it so there would be no benefit to doing so.
@@ -856,8 +856,7 @@ namespace GVFS.Common.Git
                         data["PackBytes"] = pack.PackStream.Length;
                         activity.RelatedEvent(10101, EventLevel.Informational, "Receiving Pack/Index", data, Keywords.Telemetry);
 
-                        // Write the pack
-                        // If it fails, TryWriteTempFile cleans up the file and we retry the prefetch
+                        // TryWriteTempFile cleans up failed writes. Local failures stop network retries.
                         Task packFlushTask;
                         WaitForFileCompletionSlot(pendingFileCompletions);
                         if (!this.TryWriteTempFile(activity, pack.PackStream, packTempPath, out packLength, out packFlushTask))
@@ -867,7 +866,7 @@ namespace GVFS.Common.Git
                             allSucceeded = false;
                             break;
                         }
-                        pendingFileCompletions.Enqueue(packFlushTask);
+                        pendingFileCompletions.Enqueue((packFlushTask, HasIndexFallback: false));
                         var currentOperation = new TempPrefetchPackAndIdx(pack.Timestamp, packName, packTempPath, packFlushTask);
                         tempPackOperations.Add(currentOperation);
                         bytesDownloaded += packLength;
@@ -878,7 +877,7 @@ namespace GVFS.Common.Git
                             WaitForFileCompletionSlot(pendingFileCompletions);
                             if (this.TryWriteTempFile(activity, pack.IndexStream, currentOperation.IndexTempPath, out var indexLength, out var indexFlushTask))
                             {
-                                pendingFileCompletions.Enqueue(indexFlushTask);
+                                pendingFileCompletions.Enqueue((indexFlushTask, HasIndexFallback: true));
                                 bytesDownloaded += indexLength;
                                 Task indexReadyTask = this.CompleteSuppliedIndexAsync(activity, packTempPath, packFlushTask, indexFlushTask);
                                 currentOperation.ReadyTask = Task.WhenAll(currentOperation.ReadyTask, indexReadyTask);
@@ -1002,21 +1001,28 @@ namespace GVFS.Common.Git
             return currentOperation.ReadyTask;
         }
 
-        private static void WaitForFileCompletionSlot(Queue<Task> pendingCompletions)
+        private static void WaitForFileCompletionSlot(Queue<(Task Completion, bool HasIndexFallback)> pendingCompletions)
         {
             while (true)
             {
                 int count = pendingCompletions.Count;
                 for (int i = 0; i < count; ++i)
                 {
-                    Task completion = pendingCompletions.Dequeue();
-                    if (!completion.IsCompleted)
+                    (Task Completion, bool HasIndexFallback) pending = pendingCompletions.Dequeue();
+                    if (!pending.Completion.IsCompleted)
                     {
-                        pendingCompletions.Enqueue(completion);
+                        pendingCompletions.Enqueue(pending);
                     }
-                    else if (GetTaskFailureOrNull(completion) is Exception failure)
+                    else if (GetTaskFailureOrNull(pending.Completion) is Exception failure)
                     {
-                        ExceptionDispatchInfo.Throw(failure);
+                        AggregateException errors = pending.Completion.Exception;
+                        bool hasRecoveryOwner = pending.HasIndexFallback
+                            && errors?.InnerExceptions.Count == 1
+                            && IsRecoverableIndexFailure(errors.InnerException);
+                        if (!hasRecoveryOwner)
+                        {
+                            ExceptionDispatchInfo.Throw(failure);
+                        }
                     }
                 }
 
@@ -1025,8 +1031,13 @@ namespace GVFS.Common.Git
                     return;
                 }
 
-                Task.WhenAny(pendingCompletions).GetAwaiter().GetResult();
+                Task.WhenAny(pendingCompletions.Select(pending => pending.Completion)).GetAwaiter().GetResult();
             }
+        }
+
+        private static bool IsRecoverableIndexFailure(Exception failure)
+        {
+            return failure is RetryableException;
         }
 
         private async Task CompleteSuppliedIndexAsync(ITracer activity, string packTempPath, Task packCompletion, Task indexCompletion)
@@ -1035,7 +1046,7 @@ namespace GVFS.Common.Git
             {
                 await indexCompletion.ConfigureAwait(false);
             }
-            catch (RetryableException)
+            catch (Exception ex) when (IsRecoverableIndexFailure(ex))
             {
                 await this.StartPackIndexAsync(activity, packTempPath, packCompletion).ConfigureAwait(false);
             }
@@ -1344,7 +1355,8 @@ namespace GVFS.Common.Git
                 }
                 if (result.ExitCodeIsFailure)
                 {
-                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(new InvalidOperationException("Could not add pack file: " + result.Errors), shouldRetry: false);
+                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(
+                        result.FailureException ?? new InvalidOperationException("Could not add pack file: " + result.Errors), shouldRetry: false);
                 }
             }
 
