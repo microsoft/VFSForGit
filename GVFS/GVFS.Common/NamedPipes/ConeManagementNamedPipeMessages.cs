@@ -56,6 +56,13 @@ namespace GVFS.Common.NamedPipes
             public const string NarrowRequest = "ConeNarrow";
             public const string ApplyRequest = "ConeApply";
 
+            /// <summary>
+            /// Asks whether the mount manages the sparse-index cone. The reply is
+            /// <see cref="SuccessResult"/> when it does, and <see cref="NotEnabledResult"/> when it
+            /// does not. The request has no body. <c>gvfs sparse-index</c> sends it.
+            /// </summary>
+            public const string StatusRequest = "ConeStatus";
+
             /// <summary>The mount applied the request.</summary>
             public const string SuccessResult = "S";
 

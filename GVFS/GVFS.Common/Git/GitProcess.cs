@@ -868,6 +868,29 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
+        /// Make a sparse index full while the enlistment is not mounted, with
+        /// <see cref="Sparse.SparseIndexOptIn.ExpandIndexWithoutMountArguments"/>. This also works
+        /// with a Git that does not support the sparse index under a virtual file system.
+        /// </summary>
+        /// <remarks>
+        /// The read-object hook needs the mount, so it is off. Git reads the tree of each
+        /// sparse-directory entry. VFS for Git downloads the trees of a commit before Git checks
+        /// it out, so these trees are in the local object store.
+        /// </remarks>
+        public Result ExpandSparseIndexWithoutMount()
+        {
+            return this.InvokeGitImpl(
+                Sparse.SparseIndexOptIn.ExpandIndexWithoutMountArguments,
+                workingDirectory: this.workingDirectoryRoot,
+                dotGitDirectory: null,
+                useReadObjectHook: false,
+                writeStdIn: null,
+                parseStdOutLine: null,
+                timeoutMs: -1,
+                usePreCommandHook: false);
+        }
+
+        /// <summary>
         /// List the sparse-directory entries of the index with <c>git ls-files --sparse</c>.
         /// </summary>
         /// <remarks>

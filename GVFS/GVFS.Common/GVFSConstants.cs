@@ -166,6 +166,7 @@ namespace GVFS.Common
             public const string Repair = "repair";
             public const string Service = "service";
             public const string Sparse = "sparse";
+            public const string SparseIndex = "sparse_index";
             public const string UpgradeVerb = UpgradePrefix + "_verb";
             public const string UpgradeProcess = UpgradePrefix + "_process";
             public const string UpgradeSystemInstaller = UpgradePrefix + "_system_installer";
