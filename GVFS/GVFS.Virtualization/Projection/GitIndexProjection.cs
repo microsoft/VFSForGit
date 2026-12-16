@@ -1004,7 +1004,7 @@ namespace GVFS.Virtualization.Projection
         /// <summary>
         /// Return true when the sparse-index state file records "on". The mount refuses to start
         /// when the Git config does not agree with the file, so the file is the value that the
-        /// mount and the hooks use.
+        /// mount and the hooks use. A linked worktree never uses the sparse index.
         /// </summary>
         private bool IsSparseIndexRecordOn()
         {
@@ -1015,7 +1015,9 @@ namespace GVFS.Virtualization.Projection
             }
 
             string recordPath = SparseIndexState.GetRecordPath(this.context.Enlistment.PrimaryDotGVFSRoot);
-            return SparseIndexState.ReadRecord(recordPath, path => fileSystem.FileExists(path) ? fileSystem.ReadAllText(path) : null) == SparseIndexMode.On;
+            return SparseIndexState.GetEnlistmentMode(
+                this.context.Enlistment.IsWorktree,
+                () => SparseIndexState.ReadRecord(recordPath, path => fileSystem.FileExists(path) ? fileSystem.ReadAllText(path) : null)) == SparseIndexMode.On;
         }
 
         /// <summary>

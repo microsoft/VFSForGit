@@ -680,6 +680,30 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
+        public void WorktreeMountTurnsOffTheSparseIndexInItsConfig()
+        {
+            this.RunWithMountedWorktree("sparse-index-off", (worktreePath, worktreeGitDir) =>
+            {
+                // A linked worktree never uses the sparse index, so its config.worktree overrides
+                // the shared settings that 'gvfs sparse-index --enable' can set for the primary.
+                foreach (string setting in new[] { "gvfs.auto-sparse-index", "core.sparseCheckoutCone", "index.sparse" })
+                {
+                    this.GetConfigValue(worktreePath, "--worktree --get " + setting).ShouldEqual("false", setting);
+                }
+
+                ProcessResult headFiles = GitHelpers.InvokeGitAgainstGVFSRepo(worktreePath, "ls-tree -r --name-only HEAD");
+                headFiles.ExitCode.ShouldEqual(0, headFiles.Errors);
+                int headEntryCount = headFiles.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
+                GVFSHelpers.IndexHeaderEntryCount(this.GetGitIndexPath(worktreePath)).ShouldEqual(headEntryCount, "The worktree index is not full");
+                File.Exists(Path.Combine(worktreeGitDir, "info", "sparse-checkout")).ShouldBeFalse("The worktree has a sparse-checkout file");
+
+                GVFSProcess worktreeGVFS = this.CreateWorktreeGVFSProcess(worktreePath);
+                worktreeGVFS.Status().ShouldNotContain(ignoreCase: false, "Sparse index");
+                worktreeGVFS.SparseIndex("--status", shouldSucceed: false).ShouldContain("A linked worktree does not use the sparse index");
+            });
+        }
+
+        [TestCase]
         public void UnattendedMountDeletesTheStatusCacheThatItDoesNotUpdate()
         {
             string primaryStatusCachePath = this.GetPrimaryConfigValue(StatusDeserializePath);

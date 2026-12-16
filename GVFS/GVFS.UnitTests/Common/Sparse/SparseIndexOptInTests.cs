@@ -55,27 +55,24 @@ namespace GVFS.UnitTests.Common.Sparse
                 GitPath,
                 "2.56.1.vfs.0.1",
                 indexError: "no index",
-                countLinkedWorktrees: () => throw new InvalidOperationException("The worktrees were read."),
                 countSparseFolders: () => throw new InvalidOperationException("The sparse folders were read."));
 
             refusal.ShouldContain($"'{GitPath}', version 2.56.1.vfs.0.1", "'feature: vfs-sparse-index'", "Nothing was changed.");
-            SparseIndexOptIn.GetEnableRefusal(false, GitPath, gitVersion: null, null, () => 0, () => 0).ShouldContain("version unknown");
+            SparseIndexOptIn.GetEnableRefusal(false, GitPath, gitVersion: null, null, () => 0).ShouldContain("version unknown");
         }
 
-        [TestCase("no index", 0, 0, "The index cannot be read: no index")]
-        [TestCase(null, -1, 0, "linked worktrees of this enlistment cannot be read")]
-        [TestCase(null, 2, 0, "has linked worktrees")]
-        [TestCase(null, 0, 3, "'gvfs sparse' (3 folders)")]
-        public void EnableRefusesWhatTheSparseIndexDoesNotSupport(string indexError, int worktrees, int sparseFolders, string expected)
+        [TestCase("no index", 0, "The index cannot be read: no index")]
+        [TestCase(null, 3, "'gvfs sparse' (3 folders)")]
+        public void EnableRefusesWhatTheSparseIndexDoesNotSupport(string indexError, int sparseFolders, string expected)
         {
-            SparseIndexOptIn.GetEnableRefusal(true, GitPath, "2.56.1", indexError, () => worktrees, () => sparseFolders)
+            SparseIndexOptIn.GetEnableRefusal(true, GitPath, "2.56.1", indexError, () => sparseFolders)
                 .ShouldContain(expected, "Nothing was changed.");
         }
 
         [TestCase]
         public void EnableRunsWithAGitWithTheFeature()
         {
-            SparseIndexOptIn.GetEnableRefusal(true, GitPath, "2.56.1", null, () => 0, () => 0).ShouldBeNull();
+            SparseIndexOptIn.GetEnableRefusal(true, GitPath, "2.56.1", null, () => 0).ShouldBeNull();
         }
 
         [TestCase(false, false, false, Missing, false, false, true)]

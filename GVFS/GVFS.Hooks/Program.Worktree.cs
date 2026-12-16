@@ -1,5 +1,6 @@
 using GVFS.Common;
 using GVFS.Common.NamedPipes;
+using GVFS.Common.Sparse;
 using GVFS.Hooks.HooksPlatform;
 using System;
 using System.IO;
@@ -417,6 +418,13 @@ namespace GVFS.Hooks
                     }
                 }
 
+                // A linked worktree never uses the sparse index (see
+                // SparseIndexOptIn.LinkedWorktreeSettings). When it is on in the primary,
+                // 'git worktree add' copied the primary's cone-mode sparse-checkout file, and the
+                // primary's index can be sparse. Delete the copy, and make the checkout write a
+                // full index. Otherwise the worktree mount would refuse the index.
+                DeleteConeModeSparseCheckoutFile(wtInfo);
+
                 // Run checkout to reconcile the index with the worktree's HEAD.
                 // With a pre-populated index this is fast (incremental diff).
                 // Override core.virtualfilesystem with an empty script that
@@ -435,7 +443,7 @@ namespace GVFS.Hooks
 
                     ProcessResult checkoutResult = ProcessHelper.RunGit(
                         "git",
-                        $"-C \"{fullPath}\" -c core.virtualfilesystem=\"'{emptyVfsHookGitPath}'\" -c core.hookspath= checkout -f HEAD",
+                        $"-C \"{fullPath}\" -c core.virtualfilesystem=\"'{emptyVfsHookGitPath}'\" -c core.hookspath= {SparseIndexOptIn.GetLinkedWorktreeConfigArguments()} checkout -f HEAD",
                         redirectOutput: false);
                     checkoutSucceeded = checkoutResult.ExitCode == 0;
                 }
@@ -471,6 +479,44 @@ namespace GVFS.Hooks
                         $"warning: failed to mount GVFS for worktree '{fullPath}' after multiple attempts.\n" +
                         $"Files may not be visible. Run 'gvfs mount \"{fullPath}\"' to recover.");
                 }
+            }
+        }
+
+        /// <summary>
+        /// Delete the sparse-checkout file of a new linked worktree when it is a cone-mode file.
+        /// Only the sparse index uses a cone-mode file in a GVFS enlistment, and a linked worktree
+        /// never uses the sparse index. Without the file, the worktree mount does not need a Git
+        /// that supports the sparse index. A file that is not in cone mode stays.
+        /// </summary>
+        private static void DeleteConeModeSparseCheckoutFile(GVFSEnlistment.WorktreeInfo wtInfo)
+        {
+            if (wtInfo?.WorktreeGitDir == null)
+            {
+                return;
+            }
+
+            string path = SparseCheckoutPathResolver.GetSparseCheckoutFilePath(isWorktree: true, dotGitRoot: wtInfo.SharedGitDir, worktreeGitDir: wtInfo.WorktreeGitDir);
+            try
+            {
+                byte[] start;
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    byte[] buffer = new byte[SparseIndexGitSupportGuard.ConeHeaderReadLength];
+                    int length = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+                    start = buffer.AsSpan(0, length).ToArray();
+                }
+
+                if (ConeCoverage.HasConeHeader(ConeCoverage.DecodeConeFile(start)))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException)
+            {
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"warning: cannot remove the sparse-checkout file '{path}' that 'git worktree add' copied: {e.Message}");
             }
         }
 

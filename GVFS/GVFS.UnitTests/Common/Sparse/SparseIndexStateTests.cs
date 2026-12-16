@@ -77,6 +77,37 @@ namespace GVFS.UnitTests.Common.Sparse
         }
 
         [TestCase]
+        public void ALinkedWorktreeIsOffWithoutAReadOfThePrimaryRecord()
+        {
+            SparseIndexState.GetEnlistmentMode(isLinkedWorktree: true, () => throw new InvalidOperationException("The primary record was read."))
+                .ShouldEqual(SparseIndexMode.Off);
+            SparseIndexState.GetEnlistmentMode(isLinkedWorktree: false, () => SparseIndexMode.On).ShouldEqual(SparseIndexMode.On);
+            SparseIndexState.GetEnlistmentMode(isLinkedWorktree: false, () => SparseIndexMode.Unreadable).ShouldEqual(SparseIndexMode.Unreadable);
+        }
+
+        [TestCase]
+        public void ALinkedWorktreeAgreesWhenOnlyTheSharedGitSettingsAreOn()
+        {
+            // Its config.worktree turns the flag off. A Git setting that a stray command turned on
+            // does not make Git write a sparse index without a cone-mode file.
+            SparseIndexState.GetMismatch(SparseIndexMode.Off, new SparseIndexRequest(false, true, true, true), RecordPath, linkedWorktree: true).ShouldBeNull();
+            SparseIndexState.GetMismatch(SparseIndexMode.Off, SparseIndexRequest.Unreadable("locked"), RecordPath, linkedWorktree: true).ShouldBeNull();
+        }
+
+        [TestCase]
+        public void ALinkedWorktreeWithTheFlagNamesARemountAndNotTheVerb()
+        {
+            // The verb does not run in a linked worktree, and the worktree mount writes the flag
+            // to false in config.worktree when it starts.
+            string message = string.Join("\n", SparseIndexState.GetMismatch(SparseIndexMode.Off, AllOn, RecordPath, linkedWorktree: true));
+
+            message.ShouldContain(
+                "gvfs.auto-sparse-index is true in this linked worktree, but a linked worktree does not use the sparse index.",
+                "run 'gvfs unmount' and 'gvfs mount' in this worktree");
+            message.ShouldNotContain(ignoreCase: false, "gvfs sparse-index");
+        }
+
+        [TestCase]
         public void ARecordWithAConfigThatCannotBeReadNamesTheError()
         {
             string[] mismatch = SparseIndexState.GetMismatch(SparseIndexMode.On, SparseIndexRequest.Unreadable("Couldn't open repo"), RecordPath);

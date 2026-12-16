@@ -121,6 +121,24 @@ namespace GVFS.UnitTests.Common.Sparse
             this.mismatchFile[0].ShouldContain("gvfs.auto-sparse-index is true, but the sparse index is off");
         }
 
+        [TestCase]
+        public void ALinkedWorktreeMonitorWritesTheWorktreeMessage()
+        {
+            this.currentRecord = SparseIndexMode.Off;
+            this.request = new SparseIndexRequest(false, true, true, true);
+            SparseIndexStateMonitor monitor = this.CreateMonitor(SparseIndexMode.Off, linkedWorktree: true);
+
+            monitor.Check().ShouldBeTrue();
+            this.mismatchFile.ShouldBeNull();
+
+            // A user removed the value of config.worktree, so the shared flag shows.
+            this.stamp = "2:90";
+            this.request = new SparseIndexRequest(true, true, true, true);
+            monitor.Check().ShouldBeTrue();
+
+            this.mismatchFile[0].ShouldContain("is true in this linked worktree");
+        }
+
         [TestCase(SparseIndexMode.Off)]
         [TestCase(SparseIndexMode.Unreadable)]
         public void AStateFileThatChangedWhileMountedIsAMismatch(SparseIndexMode current)
@@ -237,7 +255,7 @@ namespace GVFS.UnitTests.Common.Sparse
             string.Join("\n", this.mismatchFile).ShouldContain("cannot read the Git config: broken");
         }
 
-        private SparseIndexStateMonitor CreateMonitor(SparseIndexMode record)
+        private SparseIndexStateMonitor CreateMonitor(SparseIndexMode record, bool linkedWorktree = false)
         {
             return new SparseIndexStateMonitor(
                 new MockTracer(),
@@ -277,7 +295,8 @@ namespace GVFS.UnitTests.Common.Sparse
 
                     this.deletes++;
                     this.mismatchFile = null;
-                });
+                },
+                linkedWorktree);
         }
     }
 }

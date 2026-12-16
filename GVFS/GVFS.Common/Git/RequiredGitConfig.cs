@@ -1,3 +1,4 @@
+using GVFS.Common.Sparse;
 using GVFS.Common.Tracing;
 using System;
 using System.Collections.Generic;
@@ -28,7 +29,9 @@ namespace GVFS.Common.Git
         /// config.worktree, and enables extensions.worktreeConfig so that git reads that file.
         /// The shared config keeps the value of the primary enlistment. A config.worktree
         /// value overrides the shared value, so every other required setting is removed from
-        /// the config.worktree file of the enlistment.
+        /// the config.worktree file of the enlistment. A linked worktree also writes
+        /// <see cref="SparseIndexOptIn.LinkedWorktreeSettings"/> to its config.worktree, because
+        /// it never uses the sparse index that the shared config can turn on for the primary.
         /// </remarks>
         public static bool TrySetRequiredSettings(GVFSEnlistment enlistment, out string error)
         {
@@ -79,6 +82,14 @@ namespace GVFS.Common.Git
             }
 
             GitProcess git = enlistment.CreateGitProcess(tracer);
+
+            if (enlistment.IsWorktree)
+            {
+                foreach (KeyValuePair<string, string> setting in SparseIndexOptIn.LinkedWorktreeSettings)
+                {
+                    worktreeConfigSettings[setting.Key] = setting.Value;
+                }
+            }
 
             Dictionary<string, List<string>> existingSharedEntries;
             if (!git.TryGetLocalConfigEntries(out existingSharedEntries))
