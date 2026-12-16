@@ -11,8 +11,9 @@ using System.Text;
 namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
 {
     /// <summary>
-    /// Mounts the fixture's enlistment with <c>gvfs.auto-sparse-index</c> on, a root-only cone,
-    /// and a collapsed sparse index, and has helpers for the tests of the sparse-index cone.
+    /// Mounts the fixture's enlistment with the sparse index on (the settings and the state file
+    /// that <c>gvfs sparse-index --enable</c> writes), a root-only cone, and a collapsed sparse
+    /// index, and has helpers for the tests of the sparse-index cone.
     /// </summary>
     public abstract class AutoSparseIndexTestsBase : TestsWithEnlistmentPerFixture
     {
@@ -56,6 +57,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             this.GitShouldSucceed("-c core.hookspath= config core.sparseCheckout true");
             this.GitShouldSucceed("-c core.hookspath= config core.sparseCheckoutCone true");
             this.GitShouldSucceed("-c core.hookspath= config index.sparse true");
+            GVFSHelpers.WriteSparseIndexStateFile(this.Enlistment);
             File.WriteAllText(this.SparseCheckoutPath, RootOnlyCone, Utf8NoBom);
             this.GitShouldSucceed($"{BypassGVFS} -c sparse.expectFilesOutsideOfPatterns=true update-index --force-write-index");
             this.SparseDirectoryEntries().ShouldBeNonEmpty();

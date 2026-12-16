@@ -12,7 +12,7 @@ namespace GVFS.Hooks
     /// Sends automatic sparse-index cone requests from the pre-command and post-command hooks.
     /// </summary>
     /// <remarks>
-    /// When <c>gvfs.auto-sparse-index</c> is true and a Git command names paths outside the
+    /// When the sparse index is on (see <c>SparseIndexState</c>) and a Git command names paths outside the
     /// sparse-index cone, the pre-command hook asks the mount to widen the cone before Git
     /// runs. Otherwise Git expands the whole sparse index in memory to find those paths.
     /// The post-command hook asks the mount to narrow the cone again.
@@ -92,7 +92,7 @@ namespace GVFS.Hooks
         }
 
         /// <summary>
-        /// Reads the <c>gvfs.auto-sparse-index</c> flag. When it is true, also reads
+        /// Reads whether the sparse index is on (the sparse-index state file). When it is on, also reads
         /// <c>core.ignoreCase</c>.
         /// </summary>
         /// <returns>The value of the feature flag.</returns>
@@ -193,7 +193,7 @@ namespace GVFS.Hooks
 
         /// <summary>
         /// Return true when GVFS manages a sparse-index cone for this worktree: the cone file is in
-        /// cone mode, and <c>gvfs.auto-sparse-index</c> is true. A widen and a narrow use the same
+        /// cone mode, and the sparse index is on. A widen and a narrow use the same
         /// checks.
         /// </summary>
         public bool IsSparseIndexConeManaged()

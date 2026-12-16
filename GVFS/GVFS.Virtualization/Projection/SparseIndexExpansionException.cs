@@ -4,7 +4,7 @@ namespace GVFS.Virtualization.Projection
 {
     /// <summary>
     /// The projection cannot expand a sparse-directory entry of a sparse index
-    /// (gvfs.auto-sparse-index is true). The message tells the user what to do next.
+    /// (the sparse index is on). The message tells the user what to do next.
     /// </summary>
     /// <remarks>
     /// Do not derive from IOException. The index parsing thread retries an IOException, and
