@@ -11,15 +11,19 @@ namespace GVFS.Common.NetworkStreams
         private readonly Stream stream;
         private readonly long length;
         private readonly bool leaveOpen;
+        private readonly bool requireExactLength;
 
         private long position;
         private bool closed;
 
-        public RestrictedStream(Stream stream, long length, bool leaveOpen = true)
+        public RestrictedStream(Stream stream, long length, bool leaveOpen = true, bool requireExactLength = false)
         {
+            ArgumentNullException.ThrowIfNull(stream);
+            ArgumentOutOfRangeException.ThrowIfNegative(length);
             this.stream = stream;
             this.length = length;
             this.leaveOpen = leaveOpen;
+            this.requireExactLength = requireExactLength;
         }
 
         public override bool CanRead
@@ -34,7 +38,7 @@ namespace GVFS.Common.NetworkStreams
         {
             get
             {
-                return this.stream.CanSeek;
+                return this.stream.CanSeek && !this.requireExactLength;
             }
         }
 
@@ -84,7 +88,15 @@ namespace GVFS.Common.NetworkStreams
 
         public override int Read(byte[] buffer, int offset, int count)
         {
-            int bytesToRead = (int)(Math.Min(this.position + count, this.length) - this.position);
+            ArgumentNullException.ThrowIfNull(buffer);
+            ArgumentOutOfRangeException.ThrowIfNegative(offset);
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+            if (offset > buffer.Length - count)
+            {
+                throw new ArgumentException("The read range exceeds the buffer.");
+            }
+
+            int bytesToRead = (int)Math.Min(count, this.length - this.position);
 
             // Some streams like HttpContent.ReadOnlyStream throw InvalidOperationException
             // when reading 0 bytes from huge streams. If that changes we can remove this check.
@@ -94,6 +106,10 @@ namespace GVFS.Common.NetworkStreams
             }
 
             int toReturn = this.stream.Read(buffer, offset, bytesToRead);
+            if (toReturn == 0 && this.requireExactLength)
+            {
+                throw new PrefetchFramingException($"Incomplete payload: expected {this.length} bytes, received {this.position}.");
+            }
 
             this.position += toReturn;
 
@@ -102,9 +118,9 @@ namespace GVFS.Common.NetworkStreams
 
         public override long Seek(long offset, SeekOrigin origin)
         {
-            if (!this.stream.CanSeek)
+            if (!this.CanSeek)
             {
-                throw new InvalidOperationException();
+                throw new NotSupportedException();
             }
 
             long newPosition;

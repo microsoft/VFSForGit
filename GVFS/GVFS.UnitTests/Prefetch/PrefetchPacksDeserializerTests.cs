@@ -2,6 +2,7 @@
 using GVFS.Tests.Should;
 using NUnit.Framework;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -11,6 +12,114 @@ namespace GVFS.UnitTests.Prefetch
     [TestFixture]
     public class PrefetchPacksDeserializerTests
     {
+        [Test]
+        public void RejectsEofAtEveryHeaderAndPayloadByte()
+        {
+            using MemoryStream full = new MemoryStream();
+            this.WriteToSpecs(full, new long[] { 1 }, withIndexes: true);
+            byte[] response = full.ToArray();
+            for (int length = 0; length < response.Length; length++)
+            {
+                using MemoryStream truncated = new MemoryStream(response, 0, length);
+                Assert.Throws<PrefetchFramingException>(() => Consume(truncated), $"length={length}");
+            }
+        }
+
+        [TestCase(-2L)]
+        [TestCase(long.MinValue)]
+        public void RejectsUnsupportedNegativeIndexLengths(long indexLength)
+        {
+            byte[] response = this.CreateResponse();
+            BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(24), indexLength);
+            using MemoryStream stream = new MemoryStream(response);
+            Assert.Throws<PrefetchFramingException>(() => Consume(stream));
+        }
+
+        [TestCase(0L)]
+        [TestCase(-1L)]
+        [TestCase(long.MinValue)]
+        [TestCase(long.MaxValue)]
+        [TestCase(long.MaxValue - 50)]
+        public void RejectsUnsupportedPackLengthsAndCombinedOverflow(long packLength)
+        {
+            byte[] response = this.CreateResponse();
+            BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(16), packLength);
+            using MemoryStream stream = new MemoryStream(response);
+            Assert.Throws<PrefetchFramingException>(() => Consume(stream));
+        }
+
+        [TestCase(-1L)]
+        [TestCase(0L)]
+        public void AbsentIndexEncodingsKeepMultiplePacksAligned(long absentLength)
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, new long[] { 1, 2 }, withIndexes: false);
+            byte[] bytes = response.ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(24), absentLength);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(148), absentLength);
+            using ShortReadStream stream = new ShortReadStream(bytes);
+            Assert.That(Consume(stream), Is.EqualTo(2));
+        }
+
+        [TestCase(1L)]
+        [TestCase(0L)]
+        public void RejectsDuplicateAndDecreasingTimestamps(long secondTimestamp)
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, new long[] { 1, secondTimestamp }, withIndexes: false);
+            response.Position = 0;
+            Assert.Throws<PrefetchFramingException>(() => Consume(response));
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        public void RejectsSurplusBytesAfterDeclaredPacks(int packCount)
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, Enumerable.Range(1, packCount).Select(value => (long)value).ToArray(), withIndexes: true);
+            response.WriteByte(0);
+            response.Position = 0;
+            Assert.Throws<PrefetchFramingException>(() => Consume(response));
+        }
+
+        [Test]
+        public void RequiresPayloadConsumptionAndPreventsSeekBypass()
+        {
+            using MemoryStream stream = new MemoryStream(this.CreateResponse());
+            using IEnumerator<PrefetchPacksDeserializer.PackAndIndex> packs = new PrefetchPacksDeserializer(stream).EnumeratePacks().GetEnumerator();
+            Assert.That(packs.MoveNext(), Is.True);
+            Assert.That(packs.Current.PackStream.CanSeek, Is.False);
+            Assert.Throws<NotSupportedException>(() => packs.Current.PackStream.Seek(0, SeekOrigin.End));
+            Assert.Throws<PrefetchFramingException>(() => packs.MoveNext());
+        }
+
+        private byte[] CreateResponse()
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, new long[] { 1 }, withIndexes: true);
+            return response.ToArray();
+        }
+
+        private static int Consume(Stream stream)
+        {
+            int count = 0;
+            foreach (PrefetchPacksDeserializer.PackAndIndex pair in new PrefetchPacksDeserializer(stream).EnumeratePacks())
+            {
+                pair.PackStream.CopyTo(Stream.Null);
+                pair.IndexStream?.CopyTo(Stream.Null);
+                pair.VerifyPayloadsConsumed();
+                count++;
+            }
+
+            return count;
+        }
+
+        private sealed class ShortReadStream : MemoryStream
+        {
+            public ShortReadStream(byte[] data) : base(data) { }
+            public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Math.Min(count, 1));
+        }
+
         private static readonly byte[] PrefetchPackExpectedHeader
             = new byte[]
             {

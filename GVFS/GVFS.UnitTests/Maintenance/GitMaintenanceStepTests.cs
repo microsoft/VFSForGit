@@ -105,7 +105,7 @@ namespace GVFS.UnitTests.Maintenance
                 Assert.That(error, Is.Null);
                 List<string> indexes = null;
                 gitObjects.Verify(objects => objects.TryDownloadPrefetchPacks(
-                    It.IsAny<GitProcess>(), It.IsAny<long>(), It.IsAny<bool>(), out indexes), Times.Never);
+                    It.IsAny<GitProcess>(), It.IsAny<long>(), It.IsAny<bool>(), out indexes, It.IsAny<bool>()), Times.Never);
             }
         }
 
@@ -184,7 +184,7 @@ namespace GVFS.UnitTests.Maintenance
             fileSystem.Verify(fs => fs.MoveAndOverwriteFile(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
             List<string> indexes = null;
             gitObjects.Verify(objects => objects.TryDownloadPrefetchPacks(
-                It.IsAny<GitProcess>(), It.IsAny<long>(), It.IsAny<bool>(), out indexes), Times.Never);
+                It.IsAny<GitProcess>(), It.IsAny<long>(), It.IsAny<bool>(), out indexes, It.IsAny<bool>()), Times.Never);
         }
 
         private void TestSetup()

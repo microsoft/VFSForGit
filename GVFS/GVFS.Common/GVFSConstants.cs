@@ -53,6 +53,8 @@ namespace GVFS.Common
              * before it is enabled by default. */
             public const string TrustPackIndexes = GVFSPrefix + "trust-pack-indexes";
             public const bool TrustPackIndexesDefault = true;
+            public const string ValidatePrefetchPacks = GVFSPrefix + "validate-prefetch-packs";
+            public const bool ValidatePrefetchPacksDefault = false;
 
             /* Kill switch for the destructive part of packfile-maintenance corruption recovery: when
              * false, GVFS still detects and reports corrupt packs but does not delete them (or later
