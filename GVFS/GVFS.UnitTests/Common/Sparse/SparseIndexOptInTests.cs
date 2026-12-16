@@ -15,6 +15,7 @@ namespace GVFS.UnitTests.Common.Sparse
     public class SparseIndexOptInTests
     {
         private const string GitPath = @"mock:\git\cmd\git.exe";
+        private const string RecordPath = @"mock:\repo\.gvfs\SparseIndexState";
         private const SparseIndexOptIn.ConeFileKind Missing = SparseIndexOptIn.ConeFileKind.Missing;
         private const SparseIndexOptIn.ConeFileKind Cone = SparseIndexOptIn.ConeFileKind.Cone;
 
@@ -88,13 +89,22 @@ namespace GVFS.UnitTests.Common.Sparse
         [TestCase(false, false, false, Missing, false, true, false)]
         public void IsOffOnlyWhenNothingOfTheSparseIndexIsLeft(bool flag, bool coneMode, bool indexSparse, SparseIndexOptIn.ConeFileKind coneFile, bool indexIsSparse, bool projectionIsSparse, bool expected)
         {
-            SparseIndexOptIn.IsOff(flag, coneMode, indexSparse, coneFile, indexIsSparse, projectionIsSparse).ShouldEqual(expected);
+            SparseIndexOptIn.IsOff(SparseIndexMode.Off, flag, coneMode, indexSparse, coneFile, indexIsSparse, projectionIsSparse).ShouldEqual(expected);
         }
 
         [TestCase]
         public void AFlagThatCannotBeReadIsNotOff()
         {
-            SparseIndexOptIn.IsOff(autoSparseIndex: null, false, false, Missing, false, false).ShouldBeFalse();
+            SparseIndexOptIn.IsOff(SparseIndexMode.Off, autoSparseIndex: null, false, false, Missing, false, false).ShouldBeFalse();
+        }
+
+        [TestCase(SparseIndexMode.On)]
+        [TestCase(SparseIndexMode.Unreadable)]
+        public void AStateFileThatIsOnOrCannotBeReadIsNotOff(SparseIndexMode record)
+        {
+            // An interrupted disable removed every setting, but not the state file. A second
+            // disable must finish it.
+            SparseIndexOptIn.IsOff(record, false, false, false, Missing, false, false).ShouldBeFalse();
         }
 
         [TestCase(SparseIndexOptIn.ConeManagerState.Active, SparseIndexOptIn.DisableMethod.WidenThroughMount)]
@@ -164,6 +174,8 @@ namespace GVFS.UnitTests.Common.Sparse
             GitIndexSummary index = ReadIndex(GitIndexSummaryTests.BuildIndex(2, ("A/", GitIndexSummaryTests.DirectoryMode, false)));
 
             List<string> lines = SparseIndexOptIn.FormatStatus(
+                record: SparseIndexMode.On,
+                recordPath: RecordPath,
                 autoSparseIndex: true,
                 coreSparseCheckout: true,
                 coreSparseCheckoutCone: true,
@@ -179,6 +191,8 @@ namespace GVFS.UnitTests.Common.Sparse
 
             string status = string.Join("\n", lines);
             status.ShouldContain(
+                "Sparse index (recorded by 'gvfs sparse-index'): on",
+                "Settings: agree with the record",
                 "gvfs.auto-sparse-index: true",
                 "core.sparsecheckout=true, core.sparsecheckoutcone=true, index.sparse=true",
                 $"'{GitPath}', version 2.56.1, supports the sparse index",
@@ -192,15 +206,29 @@ namespace GVFS.UnitTests.Common.Sparse
         {
             string status = string.Join(
                 "\n",
-                SparseIndexOptIn.FormatStatus(null, null, false, null, false, GitPath, null, SparseIndexOptIn.ConeFileKind.Unreadable, null, null, "no index", SparseIndexOptIn.ConeManagerState.NotMounted));
+                SparseIndexOptIn.FormatStatus(SparseIndexMode.Unreadable, RecordPath, null, null, false, null, false, GitPath, null, SparseIndexOptIn.ConeFileKind.Unreadable, null, null, "no index", SparseIndexOptIn.ConeManagerState.NotMounted));
 
             status.ShouldContain(
+                "Sparse index (recorded by 'gvfs sparse-index'): the state file cannot be read",
+                "Settings: do not agree with the record. VFS for Git cannot read the sparse-index state file '" + RecordPath + "'.",
                 "gvfs.auto-sparse-index: not readable",
                 "core.sparsecheckout=not readable, core.sparsecheckoutcone=false, index.sparse=not readable",
                 "version unknown, does not support the sparse index",
                 "the sparse-checkout file cannot be read",
                 "Index: cannot be read: no index",
                 "Mount: not mounted");
+        }
+
+        [TestCase]
+        public void StatusShowsAFlagThatWasSetByHand()
+        {
+            string status = string.Join(
+                "\n",
+                SparseIndexOptIn.FormatStatus(SparseIndexMode.Off, RecordPath, true, false, false, false, true, GitPath, "2.56.1", Missing, null, null, "no index", SparseIndexOptIn.ConeManagerState.NotActive));
+
+            status.ShouldContain(
+                "Sparse index (recorded by 'gvfs sparse-index'): off",
+                "Settings: do not agree with the record. gvfs.auto-sparse-index is true, but the sparse index is off for this enlistment.");
         }
 
         private static GitIndexSummary ReadIndex(byte[] index)

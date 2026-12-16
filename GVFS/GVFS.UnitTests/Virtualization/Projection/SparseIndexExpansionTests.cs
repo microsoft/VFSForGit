@@ -2,6 +2,7 @@ using GVFS.Common;
 using GVFS.Common.Database;
 using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
+using GVFS.Common.Sparse;
 using GVFS.Common.Tracing;
 using GVFS.Tests.Should;
 using GVFS.UnitTests.Category;
@@ -27,7 +28,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
 {
     /// <summary>
     /// Tests for the expansion of the sparse-directory entries of a sparse index (git index.sparse),
-    /// when gvfs.auto-sparse-index is true. Each test builds a repository of trees in memory, and
+    /// when the sparse-index state file records "on". Each test builds a repository of trees in memory, and
     /// writes the full index and a sparse index for the same files. The projection of the sparse
     /// index must be the same as the projection of the full index: every folder, every file, every
     /// SHA, and every file mode.
@@ -218,7 +219,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
 
         [TestCase]
         [Category(CategoryConstants.ExceptionExpected)]
-        public void FeatureFlagEnablesExpansionThroughRepository()
+        public void StateFileEnablesExpansionAndTheFlagDoesNot()
         {
             SetSupportsFileMode(false);
             TestRepository repository = new TestRepository();
@@ -230,8 +231,10 @@ namespace GVFS.UnitTests.Virtualization.Projection
             MockTracer tracer = new MockTracer();
             MockGVFSEnlistment enlistment = new MockGVFSEnlistment(this.testRoot, "mock://repoUrl", Path.Combine("mock:", "git"), gitProcess: null);
             ConfiguredGitRepo gitRepo = new ConfiguredGitRepo(tracer, enlistment, repository.Store);
-            gitRepo.Config[GVFSConstants.GitConfig.AutoSparseIndex] = true;
             GVFSContext context = new GVFSContext(tracer, new PhysicalFileSystem(), gitRepo, enlistment);
+            string recordPath = SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot);
+            Directory.CreateDirectory(Path.GetDirectoryName(recordPath));
+            File.WriteAllText(recordPath, SparseIndexState.OnContent);
 
             using (GitIndexProjection projection = new GitIndexProjection(context, null, null, null, null, null, null, null))
             {
@@ -243,7 +246,10 @@ namespace GVFS.UnitTests.Virtualization.Projection
                     "d.txt=" + TestRepository.HashOf("blob d.txt"));
             }
 
-            gitRepo.Config[GVFSConstants.GitConfig.AutoSparseIndex] = false;
+            // The hooks follow the state file, so the projection does too. A flag in the Git
+            // config without the state file does not turn the expansion on.
+            File.Delete(recordPath);
+            gitRepo.Config[GVFSConstants.GitConfig.AutoSparseIndex] = true;
             using (GitIndexProjection projection = new GitIndexProjection(context, null, null, null, null, null, null, null))
             {
                 Assert.Throws<SparseIndexNotSupportedException>(() => projection.BuildProjectionFromPath(tracer, indexPath));

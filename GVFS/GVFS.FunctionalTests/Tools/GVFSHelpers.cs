@@ -201,6 +201,25 @@ namespace GVFS.FunctionalTests.Tools
         }
 
         /// <summary>
+        /// The path of the sparse-index state file. The name and the content are an on-disk
+        /// contract between versions of VFS for Git, so the tests use literals.
+        /// </summary>
+        public static string SparseIndexStateFilePath(GVFSFunctionalTestEnlistment enlistment)
+        {
+            return Path.Combine(enlistment.DotGVFSRoot, "SparseIndexState");
+        }
+
+        /// <summary>
+        /// Write the sparse-index state file that <c>gvfs sparse-index --enable</c> writes. Only for
+        /// tests that turn the sparse index on with <c>git config</c> while the enlistment is not
+        /// mounted. Without this file, the mount refuses the settings.
+        /// </summary>
+        public static void WriteSparseIndexStateFile(GVFSFunctionalTestEnlistment enlistment)
+        {
+            File.WriteAllText(SparseIndexStateFilePath(enlistment), "on\n");
+        }
+
+        /// <summary>
         /// Asserts that the modified-paths set, after replaying the on-disk
         /// A/D log, contains exactly <paramref name="gitPaths"/> -- no more,
         /// no fewer. Use this when a test wants to prove that some sequence

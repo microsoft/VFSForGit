@@ -46,6 +46,9 @@
     <Compile Include="..\GVFS.Hooks\SparseCheckoutCommandGuard.cs">
       <Link>Hooks\SparseCheckoutCommandGuard.cs</Link>
     </Compile>
+    <Compile Include="..\GVFS.Hooks\SparseIndexMismatchHook.cs">
+      <Link>Hooks\SparseIndexMismatchHook.cs</Link>
+    </Compile>
     <Compile Include="..\GVFS.Hooks\GitCommandLock.cs">
       <Link>Hooks\GitCommandLock.cs</Link>
     </Compile>

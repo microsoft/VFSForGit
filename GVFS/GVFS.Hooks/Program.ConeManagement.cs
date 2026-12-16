@@ -30,7 +30,7 @@ namespace GVFS.Hooks
         private static ConeManagementHook widenHook;
         private static PendingConeChangeHook applyHook;
 
-        // True when a read of the cone file or of the feature flag failed since the last reset.
+        // True when a read of the cone file or of the sparse-index state file failed since the last reset.
         private static bool coneStateReadFailed;
 
         private static ConeRequestOutcome TrySendConeWiden(string[] args)
@@ -106,15 +106,26 @@ namespace GVFS.Hooks
 
         /// <summary>
         /// Return false only when it is known that GVFS does not manage a sparse-index cone for
-        /// this worktree. When the hook cannot read the cone file or the feature flag, it cannot
-        /// tell, and a command that writes the index must stop. A hand edit can remove the
-        /// cone-mode header while the feature is on, so without the header the hook reads the
-        /// flag. The hook calls this only after a cone request failed.
+        /// this worktree. When the hook cannot read the cone file or the sparse-index state file,
+        /// it cannot tell, and a command that writes the index must stop. A hand edit can remove
+        /// the cone-mode header while the sparse index is on, so without the header the hook reads
+        /// the state file. The hook calls this only after a cone request failed.
         /// </summary>
         private static bool MayManageSparseIndexCone()
         {
             coneStateReadFailed = false;
-            return IsSparseIndexConeManaged() || coneStateReadFailed || ReadAutoSparseIndexFlag() != false;
+            return IsSparseIndexConeManaged() || coneStateReadFailed || ReadSparseIndexRecord() != SparseIndexMode.Off;
+        }
+
+        /// <summary>
+        /// Return the lines of the mount's mismatch file (see
+        /// <see cref="GVFSConstants.DotGVFS.SparseIndexMismatch"/>), or null when it does not
+        /// exist. A file that cannot be checked or read counts as a mismatch. When nothing is
+        /// wrong, this costs one file status read, as <see cref="IsConeChangePending"/> does.
+        /// </summary>
+        private static string[] ReadSparseIndexMismatch()
+        {
+            return SparseIndexState.ReadMismatchFile(SparseIndexState.GetMismatchPath(Path.GetDirectoryName(GetConeChangePendingPath())));
         }
 
         /// <summary>
@@ -181,7 +192,7 @@ namespace GVFS.Hooks
         private static ConeManagementHook CreateConeManagementHook()
         {
             return new ConeManagementHook(
-                ReadAutoSparseIndexConfig,
+                ReadSparseIndexConfig,
                 ReadConeFile,
                 () => new NamedPipeClient(enlistmentPipename),
                 normalizedCurrentDirectory,
@@ -189,6 +200,23 @@ namespace GVFS.Hooks
                 Environment.GetEnvironmentVariable(GitPrefixEnvironmentVariable),
                 TraceConeDiagnostic,
                 IsConeChangePending);
+        }
+
+        /// <summary>
+        /// Return the mode of the sparse-index state file of the enlistment (see
+        /// <see cref="SparseIndexState"/>). The hooks use it, not <c>gvfs.auto-sparse-index</c>,
+        /// so that they always agree with the mount.
+        /// </summary>
+        private static SparseIndexMode ReadSparseIndexRecord()
+        {
+            string dotGVFSRoot = Path.Combine(enlistmentRoot, WindowsPlatform.DotGVFSRoot);
+            SparseIndexMode mode = SparseIndexState.ReadRecordFile(dotGVFSRoot);
+            if (mode == SparseIndexMode.Unreadable)
+            {
+                TraceConeDiagnostic($"cannot read the sparse-index state file {SparseIndexState.GetRecordPath(dotGVFSRoot)}");
+            }
+
+            return mode;
         }
 
         /// <summary>
@@ -211,30 +239,39 @@ namespace GVFS.Hooks
             }
         }
 
-        private static bool ReadAutoSparseIndexConfig(out bool ignoreCase)
+        /// <summary>
+        /// Return true when the sparse-index state file records "on", and read
+        /// <c>core.ignoreCase</c> then. When the state file cannot be read, return false and
+        /// remember the failure, so that <see cref="MayManageSparseIndexCone"/> stops a command
+        /// that writes the index.
+        /// </summary>
+        private static bool ReadSparseIndexConfig(out bool ignoreCase)
         {
             ignoreCase = false;
+            SparseIndexMode mode = ReadSparseIndexRecord();
+            if (mode != SparseIndexMode.On)
+            {
+                coneStateReadFailed |= mode == SparseIndexMode.Unreadable;
+                return false;
+            }
+
             try
             {
                 using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, normalizedCurrentDirectory, GitConfigReadRetry.Delay, ConfigReadMaxAttempts))
                 {
                     // GetConfigBool throws for an unreadable or non-boolean value, so that the
                     // catch below can trace it.
-                    if (!(repo.GetConfigBool(GVFSConstants.GitConfig.AutoSparseIndex) ?? GVFSConstants.GitConfig.AutoSparseIndexDefault))
-                    {
-                        return false;
-                    }
-
                     ignoreCase = repo.GetConfigBool(GitConfigSetting.CoreIgnoreCaseName) ?? false;
-                    return true;
                 }
             }
             catch (Exception e)
             {
-                coneStateReadFailed = true;
-                TraceConeDiagnostic($"cannot read {GVFSConstants.GitConfig.AutoSparseIndex}: {e.Message}");
-                return GVFSConstants.GitConfig.AutoSparseIndexDefault;
+                // A case-sensitive match finds more paths outside the cone, so the hook widens
+                // for more paths, not fewer.
+                TraceConeDiagnostic($"cannot read {GitConfigSetting.CoreIgnoreCaseName}: {e.Message}");
             }
+
+            return true;
         }
 
         /// <summary>
