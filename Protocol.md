@@ -148,9 +148,13 @@ client to keep the packs it received successfully and "resume" by sending the hi
 
 The client requires complete headers and the exact declared payload lengths.
 It rejects duplicate or decreasing timestamps, unsupported negative lengths, arithmetic overflow, and bytes after the declared packs.
+Timestamps must fit the UTC range from 1970-01-01 through 9999-12-31.
 The client accepts both `-1` and the legacy value `0` for an absent index.
 An absent index consumes no payload bytes.
 Each download uses fresh staging files.
+The client retains incomplete markers until response parsing establishes a safe timestamp order.
+A disordered response cannot advance an accepted checkpoint.
+Normal interruption preserves only complete accepted predecessor pairs.
 
 The configuration `gvfs.validate-prefetch-packs` defaults to `false`.
 This soak gate controls new pack and supplied-index content checks, not the framing requirements.
@@ -160,7 +164,7 @@ The configuration `gvfs.trust-pack-indexes` retains its existing default of `tru
 With content checks enabled, the client accepts SHA-1 packs with version 2 or 3 headers.
 It checks the header, object-count length bounds, exact received length, and pack trailer hash.
 It accepts supplied SHA-1 v2 indexes only after structural and checksum checks.
-These checks include fanout order, object-ID order and buckets, exact table lengths, large-offset references, and pack-offset bounds.
+These checks include fanout order, nondecreasing object IDs and their buckets, exact table lengths, large-offset references, and pack-offset bounds.
 The index object count and pack checksum must match the accepted pack.
 An unknown index signature does not establish a valid v1 index.
 An unsupported or invalid complete index requires local index generation from an accepted pack.
@@ -169,10 +173,13 @@ Incomplete framing and local I/O failures do not use that content-error recovery
 The checks use bounded memory.
 Full pack hashes require a sequential pack read.
 Index structural checks require linear table reads.
+The client checks every large-offset value, including values without a distinct reference.
 Index checksum checks also require a sequential index read.
 Representative latency measurements remain necessary before default enforcement.
 Checksums and offset bounds do not prove object mappings, object boundaries, or CRC correctness against a server that recomputes checksums.
 The stronger existing mode, `gvfs.trust-pack-indexes=false`, derives the index locally.
+Prefetch index generation and content checks have separate bounded concurrency.
+The incomplete markers do not add a crash-recovery or power-loss guarantee.
 
 # `POST /gvfs/sizes`
 Will return the uncompressed, undeltified length of the requested objects in JSON format.

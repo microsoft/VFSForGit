@@ -15,13 +15,15 @@ namespace GVFS.Common.Git
     public sealed class PackIndexValidationResult
     {
         internal PackIndexValidationResult(
-            PackValidationStatus status, PackIndexValidationLevel level, string error, uint objectCount = 0, byte[] packChecksum = null)
+            PackValidationStatus status, PackIndexValidationLevel level, string error, uint objectCount = 0,
+            byte[] packChecksum = null, bool? expectedPackChecksumVerified = null)
         {
             this.Status = status;
             this.Level = level;
             this.Error = error;
             this.ObjectCount = objectCount;
             this.PackChecksum = packChecksum ?? Array.Empty<byte>();
+            this.ExpectedPackChecksumVerified = expectedPackChecksumVerified;
         }
 
         public PackValidationStatus Status { get; }
@@ -29,12 +31,15 @@ namespace GVFS.Common.Git
         public string Error { get; }
         public uint ObjectCount { get; }
         public ReadOnlyMemory<byte> PackChecksum { get; }
+        public bool? ExpectedPackChecksumVerified { get; }
     }
 
     /// <summary>
     /// Checks SHA-1 v2 indexes without changing the stream. Unknown signatures are not interpreted as v1.
     /// Envelope uses bounded reads. Structural and Checksum use linear work and bounded memory.
     /// Expected pack metadata is optional; its ChecksumVerified property states the pack's separate assurance.
+    /// OID order is nondecreasing. Normal Git index generation can retain duplicate packed objects.
+    /// The result labels index checks separately from ExpectedPackChecksumVerified.
     /// I/O exceptions propagate. These checks do not establish object mappings or CRC correctness.
     /// </summary>
     public static class PackIndexValidator
@@ -95,7 +100,8 @@ namespace GVFS.Common.Git
                 uint count = fanout[255];
                 long minimumLength = HeaderAndFanoutSize + ((long)ObjectEntrySize * count) + TrailerSize;
                 long largeTableBytes = length - minimumLength;
-                if (largeTableBytes < 0 || largeTableBytes % 8 != 0 || largeTableBytes / 8 > count)
+                if (largeTableBytes < 0 || largeTableBytes % 8 != 0 || largeTableBytes / 8 > count
+                    || largeTableBytes / 8 > 0x80000000L)
                 {
                     return Invalid(level, "The index length does not match its tables.");
                 }
@@ -125,7 +131,8 @@ namespace GVFS.Common.Git
                     return Invalid(level, "The index checksum does not match.");
                 }
 
-                return new PackIndexValidationResult(PackValidationStatus.Valid, level, null, count, packChecksum);
+                return new PackIndexValidationResult(
+                    PackValidationStatus.Valid, level, null, count, packChecksum, expectedPack?.ChecksumVerified);
             }
             catch (PackValidationIO.IncompleteDataException)
             {
@@ -148,9 +155,9 @@ namespace GVFS.Common.Git
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 PackValidationIO.ReadExactly(stream, oid);
-                if (i > 0 && oid.SequenceCompareTo(previousOid) <= 0)
+                if (i > 0 && oid.SequenceCompareTo(previousOid) < 0)
                 {
-                    return "The index object IDs are not strictly sorted.";
+                    return "The index object IDs are not sorted.";
                 }
 
                 while (bucket < oid[0])
@@ -173,7 +180,6 @@ namespace GVFS.Common.Git
             }
 
             long offsetTable = HeaderAndFanoutSize + (24L * count);
-            long largeTable = offsetTable + (4L * count);
             stream.Position = offsetTable;
             Span<byte> offsetBytes = stackalloc byte[8];
             long references = 0;
@@ -191,15 +197,6 @@ namespace GVFS.Common.Git
                     }
 
                     references++;
-                    long nextOffset = stream.Position;
-                    stream.Position = largeTable + (8L * reference);
-                    PackValidationIO.ReadExactly(stream, offsetBytes);
-                    ulong largeOffset = BinaryPrimitives.ReadUInt64BigEndian(offsetBytes);
-                    stream.Position = nextOffset;
-                    if (largeOffset > long.MaxValue || !IsPackOffset((long)largeOffset, pack))
-                    {
-                        return "The index large offset is outside the pack.";
-                    }
                 }
                 else if (!IsPackOffset(offset, pack))
                 {
@@ -207,7 +204,23 @@ namespace GVFS.Common.Git
                 }
             }
 
-            return references == largeCount ? null : "The index length does not match its large-offset references.";
+            if (references != largeCount)
+            {
+                return "The index length does not match its large-offset references.";
+            }
+
+            for (long i = 0; i < largeCount; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                PackValidationIO.ReadExactly(stream, offsetBytes);
+                ulong offset = BinaryPrimitives.ReadUInt64BigEndian(offsetBytes);
+                if (offset > long.MaxValue || !IsPackOffset((long)offset, pack))
+                {
+                    return "The index large offset is outside the pack.";
+                }
+            }
+
+            return null;
         }
 
         private static bool IsPackOffset(long offset, PackFileMetadata pack)

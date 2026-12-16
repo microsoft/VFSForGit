@@ -46,6 +46,11 @@ namespace GVFS.Common.NetworkStreams
                 long packLength;
                 long indexLength;
                 this.ReadPackHeader(buffer, out timestamp, out packLength, out indexLength);
+                if (previousTimestamp.HasValue && timestamp <= previousTimestamp.Value)
+                {
+                    throw new PrefetchFramingException("Prefetch timestamps must increase.", invalidatesResponsePrefix: true);
+                }
+
                 if (packLength <= 0 || indexLength < -1 || packLength > long.MaxValue - Math.Max(indexLength, 0))
                 {
                     throw new PrefetchFramingException("Invalid prefetch pack or index length.");
@@ -60,9 +65,9 @@ namespace GVFS.Common.NetworkStreams
                     throw new PrefetchFramingException("The declared prefetch response length exceeds the supported range.");
                 }
 
-                if (previousTimestamp.HasValue && timestamp <= previousTimestamp.Value)
+                if (timestamp < 0 || timestamp > DateTimeOffset.MaxValue.ToUnixTimeSeconds())
                 {
-                    throw new PrefetchFramingException("Prefetch timestamps must increase.");
+                    throw new PrefetchFramingException("The prefetch timestamp is outside the supported UTC range.");
                 }
 
                 previousTimestamp = timestamp;

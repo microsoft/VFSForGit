@@ -12,7 +12,7 @@ namespace GVFS.UnitTests.Prefetch
 {
     internal sealed class PackTestData
     {
-        private PackTestData(byte[] pack, byte[] index)
+        internal PackTestData(byte[] pack, byte[] index)
         {
             this.Pack = pack;
             this.Index = index;
@@ -21,7 +21,7 @@ namespace GVFS.UnitTests.Prefetch
         public byte[] Pack { get; }
         public byte[] Index { get; }
 
-        public static PackTestData Create(int count = 3, bool largeOffsets = false)
+        public static PackTestData Create(int count = 3, bool largeOffsets = false, bool duplicateObjects = false)
         {
             using MemoryStream pack = new MemoryStream();
             pack.Write("PACK"u8);
@@ -30,7 +30,7 @@ namespace GVFS.UnitTests.Prefetch
             List<(byte[] Oid, uint Offset, uint Crc)> entries = new List<(byte[], uint, uint)>();
             for (int i = 0; i < count; i++)
             {
-                byte[] content = Encoding.ASCII.GetBytes("test object " + i);
+                byte[] content = Encoding.ASCII.GetBytes("test object " + (duplicateObjects ? 0 : i));
                 byte[] objectHeader = Encoding.ASCII.GetBytes($"blob {content.Length}\0");
                 byte[] oid = SHA1.HashData(objectHeader.Concat(content).ToArray());
                 uint offset = (uint)pack.Position;

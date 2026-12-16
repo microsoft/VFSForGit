@@ -1,4 +1,5 @@
-﻿using GVFS.Common.NetworkStreams;
+﻿using GVFS.Common;
+using GVFS.Common.NetworkStreams;
 using GVFS.Tests.Should;
 using NUnit.Framework;
 using System;
@@ -71,6 +72,17 @@ namespace GVFS.UnitTests.Prefetch
             Assert.Throws<PrefetchFramingException>(() => Consume(response));
         }
 
+        [TestCase(-1L)]
+        [TestCase(253402300800L)]
+        [TestCase(long.MaxValue)]
+        public void RejectsTimestampsOutsideTheSupportedRange(long timestamp)
+        {
+            byte[] response = this.CreateResponse();
+            BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(8), timestamp);
+            using MemoryStream stream = new MemoryStream(response);
+            Assert.Throws<PrefetchFramingException>(() => Consume(stream));
+        }
+
         [TestCase(0)]
         [TestCase(1)]
         public void RejectsSurplusBytesAfterDeclaredPacks(int packCount)
@@ -91,6 +103,22 @@ namespace GVFS.UnitTests.Prefetch
             Assert.That(packs.Current.PackStream.CanSeek, Is.False);
             Assert.Throws<NotSupportedException>(() => packs.Current.PackStream.Seek(0, SeekOrigin.End));
             Assert.Throws<PrefetchFramingException>(() => packs.MoveNext());
+        }
+
+        [Test]
+        public void SharedLooseObjectConsumerKeepsMalformedLengthsRetryable()
+        {
+            using MemoryStream response = new MemoryStream();
+            using (BinaryWriter writer = new BinaryWriter(response, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(new byte[] { (byte)'G', (byte)'V', (byte)'F', (byte)'S', (byte)' ', 1 });
+                writer.Write(Enumerable.Repeat((byte)1, 20).ToArray());
+                writer.Write(-1L);
+            }
+            response.Position = 0;
+            BatchedLooseObjectDeserializer deserializer = new BatchedLooseObjectDeserializer(
+                response, (stream, _) => StreamUtil.CopyToWithBuffer(stream, Stream.Null));
+            Assert.Throws<RetryableException>(() => deserializer.ProcessObjects());
         }
 
         private byte[] CreateResponse()

@@ -65,7 +65,6 @@ namespace GVFS.UnitTests.Prefetch
         [TestCase("fanout-bucket")]
         [TestCase("huge-count")]
         [TestCase("oid-order")]
-        [TestCase("duplicate-oid")]
         [TestCase("offset-header")]
         [TestCase("offset-trailer")]
         [TestCase("large-reference")]
@@ -86,15 +85,25 @@ namespace GVFS.UnitTests.Prefetch
                     for (int i = 0; i < 256; i++) PackTestData.SetUInt32(bytes, 8 + (i * 4), 3);
                     break;
                 case "huge-count": PackTestData.SetUInt32(bytes, 1028, uint.MaxValue); break;
-                case "oid-order": bytes.AsSpan(1032, 20).Fill(255); break;
-                case "duplicate-oid": bytes.AsSpan(1032, 20).CopyTo(bytes.AsSpan(1052, 20)); break;
+                case "oid-order":
+                    for (int i = 0; i < 3; i++)
+                    {
+                        bytes.AsSpan(1032 + (20 * i), 20).Fill(127);
+                        bytes[1051 + (20 * i)] = (byte)(3 - i);
+                    }
+                    for (int i = 0; i < 256; i++) PackTestData.SetUInt32(bytes, 8 + (i * 4), i < 127 ? 0U : 3U);
+                    break;
                 case "offset-header": PackTestData.SetUInt32(bytes, 1032 + (24 * 3), 0); break;
                 case "offset-trailer": PackTestData.SetUInt32(bytes, 1032 + (24 * 3), (uint)data.Pack.Length - 20); break;
                 case "large-reference": PackTestData.SetUInt32(bytes, 1032 + (24 * 3), 0x80000000); break;
                 case "unused-large-table": bytes = bytes.Take(bytes.Length - 40).Concat(new byte[8]).Concat(bytes.Skip(bytes.Length - 40)).ToArray(); break;
                 case "index-checksum": bytes[bytes.Length - 1] ^= 1; break;
                 case "pack-association": bytes[bytes.Length - 40] ^= 1; break;
-                case "count-association": data = PackTestData.Create(1); break;
+                case "count-association":
+                    PackTestData.SetUInt32(data.Pack, 8, 2);
+                    PackTestData.Resign(data.Pack);
+                    data.Pack.AsSpan(data.Pack.Length - 20).CopyTo(bytes.AsSpan(bytes.Length - 40));
+                    break;
                 case "truncated": bytes = bytes.Take(bytes.Length - 1).ToArray(); break;
                 case "tail": bytes = bytes.Concat(new byte[1]).ToArray(); break;
             }
@@ -104,6 +113,30 @@ namespace GVFS.UnitTests.Prefetch
             using MemoryStream index = new MemoryStream(bytes);
             Assert.That(PackIndexValidator.Validate(index, expectedPack: PackFileValidator.Validate(pack).Metadata).Status,
                 Is.EqualTo(PackValidationStatus.Malformed));
+        }
+
+        [Test]
+        public void AcceptsNondecreasingIdsForDuplicatePackedObjects()
+        {
+            PackTestData data = PackTestData.Create(3, duplicateObjects: true);
+            using MemoryStream pack = new MemoryStream(data.Pack);
+            using MemoryStream index = new MemoryStream(data.Index);
+            Assert.That(PackIndexValidator.Validate(index, expectedPack: PackFileValidator.Validate(pack).Metadata).Status,
+                Is.EqualTo(PackValidationStatus.Valid));
+        }
+
+        [Test]
+        public void ChecksEveryLargeOffsetEvenWhenReferencesRepeat()
+        {
+            PackTestData data = PackTestData.Create(2, largeOffsets: true);
+            PackTestData.SetUInt32(data.Index, 1032 + (24 * 2) + 4, 0x80000000);
+            data.Index.AsSpan(1032 + (28 * 2) + 8, 8).Fill(255);
+            PackTestData.Resign(data.Index);
+            using MemoryStream pack = new MemoryStream(data.Pack);
+            using MemoryStream index = new MemoryStream(data.Index);
+            PackIndexValidationResult result = PackIndexValidator.Validate(index, expectedPack: PackFileValidator.Validate(pack).Metadata);
+            Assert.That(result.Status, Is.EqualTo(PackValidationStatus.Malformed));
+            Assert.That(result.Error, Does.Contain("large offset is outside"));
         }
 
         [TestCase(0)]
@@ -161,6 +194,20 @@ namespace GVFS.UnitTests.Prefetch
         {
             using MemoryStream stream = new MemoryStream(PackTestData.Create().Index);
             Assert.That(PackIndexValidator.Validate(stream).Status, Is.EqualTo(PackValidationStatus.Valid));
+        }
+
+        [Test]
+        public void IndexResultKeepsPackHashAssuranceSeparate()
+        {
+            PackTestData data = PackTestData.Create();
+            using MemoryStream pack = new MemoryStream(data.Pack);
+            using MemoryStream index = new MemoryStream(data.Index);
+            PackIndexValidationResult result = PackIndexValidator.Validate(index, expectedPack: PackFileValidator.ReadMetadata(pack).Metadata);
+            Assert.That(result.Status, Is.EqualTo(PackValidationStatus.Valid));
+            Assert.That(result.Level, Is.EqualTo(PackIndexValidationLevel.Checksum));
+            Assert.That(result.ExpectedPackChecksumVerified, Is.False);
+            Assert.That(PackIndexValidator.Validate(index, expectedPack: PackFileValidator.Validate(pack).Metadata).ExpectedPackChecksumVerified, Is.True);
+            Assert.That(PackIndexValidator.Validate(index).ExpectedPackChecksumVerified, Is.Null);
         }
 
         [Test]

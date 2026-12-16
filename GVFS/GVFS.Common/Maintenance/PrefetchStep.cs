@@ -210,7 +210,7 @@ namespace GVFS.Common.Maintenance
             DateTime lastDateTime = EpochConverter.FromUnixEpochSeconds(last);
             DateTime now = DateTime.UtcNow;
 
-            if (now <= lastDateTime + this.timeBetweenPrefetches)
+            if (now - lastDateTime <= this.timeBetweenPrefetches)
             {
                 this.Context.Tracer.RelatedInfo(10259, this.Area + ": Skipping prefetch since most-recent prefetch ({0}) is too close to now ({1})", lastDateTime, now);
                 return;

@@ -19,7 +19,10 @@ namespace GVFS.Common.NetworkStreams
         public RestrictedStream(Stream stream, long length, bool leaveOpen = true, bool requireExactLength = false)
         {
             ArgumentNullException.ThrowIfNull(stream);
-            ArgumentOutOfRangeException.ThrowIfNegative(length);
+            if (requireExactLength)
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(length);
+            }
             this.stream = stream;
             this.length = length;
             this.leaveOpen = leaveOpen;
@@ -120,6 +123,11 @@ namespace GVFS.Common.NetworkStreams
         {
             if (!this.CanSeek)
             {
+                if (!this.requireExactLength)
+                {
+                    throw new InvalidOperationException();
+                }
+
                 throw new NotSupportedException();
             }
 
