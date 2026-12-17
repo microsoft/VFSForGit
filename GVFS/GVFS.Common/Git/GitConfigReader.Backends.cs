@@ -22,9 +22,10 @@ namespace GVFS.Common.Git
 
         /// <param name="backendTracer">Receives the traces of each backend read, such as retries.</param>
         /// <param name="environment">The environment to test. Null selects the process environment at each read.</param>
-        /// <param name="readWithoutRepository">
-        /// When the working directory does not exist, read only the global and system configuration
-        /// instead of failing. Only callers that run before clone creates the repository set this.
+        /// <param name="requiresRepository">
+        /// When false and the working directory does not exist, read only the global and system
+        /// configuration instead of failing. Only callers that run before clone creates the
+        /// repository pass false.
         /// </param>
         internal GitConfigReader(
             ITracer tracer,
@@ -32,17 +33,17 @@ namespace GVFS.Common.Git
             ITracer backendTracer,
             IDictionary? environment = null,
             Action<Exception>? reportDiagnosticFailure = null,
-            bool readWithoutRepository = false)
+            bool requiresRepository = true)
             : this(
                   tracer,
-                  CreateLibGit2Backend(backendTracer, (enlistment ?? throw new ArgumentNullException(nameof(enlistment))).WorkingDirectoryBackingRoot, readWithoutRepository),
-                  CreateGitBackend(backendTracer, enlistment, readWithoutRepository),
+                  CreateLibGit2Backend(backendTracer, (enlistment ?? throw new ArgumentNullException(nameof(enlistment))).WorkingDirectoryBackingRoot, requiresRepository),
+                  CreateGitBackend(backendTracer, enlistment, requiresRepository),
                   environment,
                   reportDiagnosticFailure)
         {
         }
 
-        internal static TryReadConfigEntries CreateLibGit2Backend(ITracer tracer, string workingDirectoryRoot, bool readWithoutRepository)
+        internal static TryReadConfigEntries CreateLibGit2Backend(ITracer tracer, string workingDirectoryRoot, bool requiresRepository)
         {
             return (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
             {
@@ -50,7 +51,7 @@ namespace GVFS.Common.Git
                 string? repoPath = workingDirectoryRoot;
                 if (!Directory.Exists(workingDirectoryRoot))
                 {
-                    if (!readWithoutRepository)
+                    if (requiresRepository)
                     {
                         entries = null;
                         error = GitProcess.MissingWorkingDirectoryError(workingDirectoryRoot);
@@ -64,11 +65,11 @@ namespace GVFS.Common.Git
             };
         }
 
-        internal static TryReadConfigEntries CreateGitBackend(ITracer tracer, Enlistment enlistment, bool readWithoutRepository)
+        internal static TryReadConfigEntries CreateGitBackend(ITracer tracer, Enlistment enlistment, bool requiresRepository)
         {
             return (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
                 enlistment.CreateGitProcess(tracer).TryGetConfigEntries(
-                    GitConfigSnapshot.CreateGitPattern(names), readWithoutRepository, cancellation, out entries, out error);
+                    GitConfigSnapshot.CreateGitPattern(names), requiresRepository, cancellation, out entries, out error);
         }
     }
 }

@@ -336,7 +336,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 GitProcess git = new ConfigEnlistment(repo.WorkingDirectory).CreateGitProcess(NullTracer.Instance);
                 string pattern = GitConfigSnapshot.CreateGitPattern(
                     new[] { "GVFS.TEST-LABEL", "gvfs.test-bare", "gvfs.test-empty", "gvfs.test-absent" });
-                git.TryGetConfigEntries(pattern, readWithoutRepository: false, CancellationToken.None,
+                git.TryGetConfigEntries(pattern, requiresRepository: true, CancellationToken.None,
                     out Dictionary<string, List<string>> entries, out string error).ShouldBeTrue(error);
                 entries["gvfs.test-label"].Count.ShouldEqual(2);
                 entries["gvfs.test-label"][1].ShouldEqual(Value);
@@ -632,7 +632,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
 
                         string missingWorkingDirectory = Path.Combine(machineConfig.Directory, "missing");
                         using MockTracer tracer = new MockTracer();
-                        GitConfigReader.CreateLibGit2Backend(tracer, missingWorkingDirectory, readWithoutRepository: true)(
+                        GitConfigReader.CreateLibGit2Backend(tracer, missingWorkingDirectory, requiresRepository: false)(
                             new[] { "gvfs.timeout-seconds" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                         libGit2Error.ShouldContain("libgit2 reads the global config file", Path.Combine(profile, ".gitconfig"));
 
@@ -689,7 +689,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         "[includeIf \"hasconfig:remote.*.url:https://example.com/**\"]\n\tpath = " + includedPath.Replace('\\', '/') + "\n");
 
                     using MockTracer tracer = new MockTracer();
-                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory, readWithoutRepository: false)(
+                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory, requiresRepository: true)(
                         new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                     libGit2Error.ShouldContain("libgit2 does not evaluate like git: includeif.hasconfig:remote.*.url:https://example.com/**.path");
 
@@ -726,7 +726,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         includedPath.Replace('\\', '/') + "\n");
 
                     using MockTracer tracer = new MockTracer();
-                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory, readWithoutRepository: false)(
+                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory, requiresRepository: true)(
                         new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                     libGit2Error.ShouldContain("libgit2 does not evaluate like git");
 

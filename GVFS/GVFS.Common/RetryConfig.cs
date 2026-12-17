@@ -55,7 +55,7 @@ namespace GVFS.Common
             ArgumentNullException.ThrowIfNull(enlistment);
 
             // Clone reads these settings before it creates the repository.
-            return LoadFromGitConfig(tracer, new GitConfigReader(tracer, enlistment, tracer, readWithoutRepository: true));
+            return LoadFromGitConfig(tracer, new GitConfigReader(tracer, enlistment, tracer, requiresRepository: false));
         }
 
         /// <summary>

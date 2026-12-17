@@ -38,7 +38,7 @@ namespace GVFS.UnitTests.Common
 
             RetryConfig.LoadFromGitConfig(
                 tracer,
-                new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "GIT_CONFIG_COUNT", "1" } }, readWithoutRepository: true));
+                new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "GIT_CONFIG_COUNT", "1" } }, requiresRepository: false));
 
             // One git.exe process reads all settings.
             enlistment.CapturedTracers.Count.ShouldEqual(1);
@@ -56,7 +56,7 @@ namespace GVFS.UnitTests.Common
                 MockTracer tracer = new MockTracer();
                 RetryConfig.LoadFromGitConfig(
                     tracer,
-                    new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "PATH", "C:\\bin" } }, readWithoutRepository: true));
+                    new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "PATH", "C:\\bin" } }, requiresRepository: false));
             }
 
             enlistment.CapturedTracers.Count.ShouldEqual(0);

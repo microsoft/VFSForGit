@@ -650,19 +650,19 @@ namespace GVFS.Common.Git
 
         /// <summary>
         /// Reads every value of the keys that match <paramref name="pattern"/>, with includes.
-        /// When the working directory does not exist, the read fails, or reads only the global and
-        /// system configuration if <paramref name="readWithoutRepository"/> is true.
+        /// When the working directory does not exist, the read fails if <paramref name="requiresRepository"/>
+        /// is true, and otherwise reads only the global and system configuration.
         /// The keys of <paramref name="entries"/> are Git's normalized names, compared ordinally.
         /// </summary>
         internal bool TryGetConfigEntries(
             string pattern,
-            bool readWithoutRepository,
+            bool requiresRepository,
             CancellationToken cancellation,
             out Dictionary<string, List<string>> entries,
             out string error)
         {
             bool useRepository = this.workingDirectoryRoot != null && Directory.Exists(this.workingDirectoryRoot);
-            if (!useRepository && !readWithoutRepository)
+            if (!useRepository && requiresRepository)
             {
                 entries = null;
                 error = MissingWorkingDirectoryError(this.workingDirectoryRoot);

@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace GVFS.FunctionalTests.Tests.LocalComponents
 {
@@ -50,7 +51,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
                 GVFSEnlistment enlistment = CreateProbeEnlistment(configuration);
                 using MockTracer tracer = new MockTracer();
-                GitConfigReader reader = CreateReader(tracer, enlistment, readWithGit);
+                GitConfigSnapshot snapshot = ReadAll(tracer, enlistment, readWithGit, StringKeys);
                 List<string> mismatches = new List<string>();
                 foreach (string key in StringKeys)
                 {
@@ -62,9 +63,11 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         continue;
                     }
 
-                    if (!reader.TryGetString(key, out string actual, out string error) || actual != expected)
+                    // git config prints an empty line for a key without a value, as TryGetString returns.
+                    string actual = snapshot.TryGetValue(key, out string raw) ? raw ?? string.Empty : null;
+                    if (actual != expected)
                     {
-                        mismatches.Add($"{key}: git '{expected ?? "<unset>"}', reader '{actual ?? "<unset>"}' {error}");
+                        mismatches.Add($"{key}: git '{expected ?? "<unset>"}', reader '{actual ?? "<unset>"}'");
                     }
                 }
 
@@ -82,14 +85,14 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
                 GVFSEnlistment enlistment = CreateProbeEnlistment(configuration);
                 using MockTracer tracer = new MockTracer();
-                GitConfigReader reader = CreateReader(tracer, enlistment, readWithGit);
+                GitConfigSnapshot snapshot = ReadAll(tracer, enlistment, readWithGit, BoolKeys);
                 List<string> mismatches = new List<string>();
                 foreach (string key in BoolKeys)
                 {
                     GitResult git = RunGit(enlistment.WorkingDirectoryBackingRoot, "config", "--type=bool", key);
                     bool gitSucceeded = git.ExitCode == 0 || (git.ExitCode == 1 && string.IsNullOrWhiteSpace(git.Errors));
                     bool? expected = git.ExitCode == 0 ? bool.Parse(git.Output.Trim()) : null;
-                    bool readerSucceeded = reader.TryGetBool(key, out bool? actual, out string error);
+                    bool readerSucceeded = snapshot.TryGetBool(key, out bool? actual, out string error);
                     if (readerSucceeded != gitSucceeded || actual != expected)
                     {
                         mismatches.Add($"{key}: git exit {git.ExitCode} '{git.Output.Trim()}', reader {readerSucceeded} '{actual}' {error}");
@@ -143,7 +146,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 Hashtable environment = readWithGit ? new Hashtable { { "GIT_CONFIG_COUNT", "0" } } : new Hashtable();
                 using MockTracer tracer = new MockTracer();
 
-                GitConfigReader preClone = new GitConfigReader(tracer, missing, tracer, environment, readWithoutRepository: true);
+                GitConfigReader preClone = new GitConfigReader(tracer, missing, tracer, environment, requiresRepository: false);
                 preClone.TryGetString("probe.globalOnly", out string value, out string error).ShouldBeTrue(error);
                 value.ShouldEqual("global");
                 preClone.TryGetString("probe.other", out value, out error).ShouldBeTrue(error);
@@ -161,6 +164,17 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             // GIT_CONFIG_COUNT=0 adds no settings for git.exe, but the reader then uses only git.exe.
             Hashtable environment = readWithGit ? new Hashtable { { "GIT_CONFIG_COUNT", "0" } } : new Hashtable();
             return new GitConfigReader(tracer, enlistment, tracer, environment);
+        }
+
+        /// <summary>
+        /// Reads every key in one libgit2 snapshot or one git.exe process, so that each case starts
+        /// one git.exe process per key only for the reference values.
+        /// </summary>
+        private static GitConfigSnapshot ReadAll(ITracer tracer, Enlistment enlistment, bool readWithGit, string[] keys)
+        {
+            CreateReader(tracer, enlistment, readWithGit).TryRead(keys, CancellationToken.None, out GitConfigSnapshot snapshot, out string error)
+                .ShouldBeTrue(error);
+            return snapshot;
         }
 
         private static void AssertBackend(MockTracer tracer, bool readWithGit)
