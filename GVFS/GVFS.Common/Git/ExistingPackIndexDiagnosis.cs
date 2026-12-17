@@ -65,13 +65,17 @@ namespace GVFS.Common.Git
         public bool IsAdvisory { get; }
         public bool IsValid => this.Status == ExistingPackIndexStatus.Valid;
 
-        public string Description => $"Pack index diagnosis for '{this.FailedPath}': {this.Status}. {this.Error} " +
-            $"Check the logs. To restore legacy behavior, run 'git config --local {GVFSConstants.GitConfig.DetectInvalidPackIndexes} false'. " +
-            "This does not repair files.";
+        public string Description => $"Pack index diagnosis for '{this.FailedPath}': {this.Status}. {this.Error} Check the logs. " +
+            (this.Status is ExistingPackIndexStatus.AccessDenied or ExistingPackIndexStatus.SharingViolation
+                or ExistingPackIndexStatus.DeviceUnavailable or ExistingPackIndexStatus.IoFailure
+                ? "Retry after the file or device becomes available."
+                : $"To restore legacy behavior, run 'git config --local {GVFSConstants.GitConfig.DetectInvalidPackIndexes} false'. " +
+                  "Legacy recovery can delete packs. Protect local-only objects before recovery. " +
+                  "The flag change does not repair files or prove cache health.");
 
         public void Report(
-            ITracer tracer, PackIndexDiagnosisSource source, int? gitExitCode = null,
-            bool? recoveryEnabled = null, bool operationStopped = true)
+            ITracer tracer, PackIndexDiagnosisSource operationSource, int? gitExitCode = null,
+            bool? recoveryEnabled = null, bool operationStopped = true, bool gitErrorsTruncated = false)
         {
             EventMetadata metadata = new EventMetadata
             {
@@ -79,8 +83,10 @@ namespace GVFS.Common.Git
                 { "Index", Path.GetFileName(this.IndexPath) },
                 { "FailureCategory", this.Status.ToString() },
                 { "ValidationLevel", this.Level.ToString() },
-                { "Source", source.ToString() },
+                { "Source", (this.Source == PackIndexDiagnosisSource.Unknown ? operationSource : this.Source).ToString() },
+                { "OperationSource", operationSource.ToString() },
                 { "GitExitCode", gitExitCode },
+                { "GitErrorsTruncated", gitErrorsTruncated },
                 { "DetectionEnabled", true },
                 { "AutomaticIndexRepairEnabled", false },
                 { "PackfileRecoveryEnabled", recoveryEnabled },
@@ -145,7 +151,7 @@ namespace GVFS.Common.Git
                 if (index.Length > maximumIndexLength)
                 {
                     return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.Deferred, level,
-                        "The index exceeds the remaining scan byte budget.");
+                        "The index exceeds the remaining scan byte budget.", indexLength: index.Length);
                 }
 
                 PackIndexValidationResult indexResult = PackIndexValidator.Validate(index, level, cancellationToken: cancellationToken);

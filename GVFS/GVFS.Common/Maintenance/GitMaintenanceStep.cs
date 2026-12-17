@@ -287,7 +287,7 @@ namespace GVFS.Common.Maintenance
             }
         }
 
-        protected void LogErrorAndRewriteMultiPackIndex(ITracer activity)
+        protected GitProcess.Result LogErrorAndRewriteMultiPackIndex(ITracer activity)
         {
             EventMetadata errorMetadata = this.CreateEventMetadata();
             string multiPackIndexPath = Path.Combine(this.Context.Enlistment.GitPackRoot, "multi-pack-index");
@@ -297,6 +297,7 @@ namespace GVFS.Common.Maintenance
             errorMetadata["RewriteResultExitCode"] = rewriteResult.ExitCode;
 
             activity.RelatedWarning(10235, errorMetadata, "multi-pack-index is corrupt after write. Deleting and rewriting.", Keywords.Telemetry);
+            return rewriteResult;
         }
 
         protected void LogErrorAndRewriteCommitGraph(ITracer activity, List<string> packs)

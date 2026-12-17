@@ -139,16 +139,14 @@ namespace GVFS.Common.Maintenance
                 string multiPackIndexLockPath = Path.Combine(this.Context.Enlistment.GitPackRoot, MultiPackIndexLock);
                 this.Context.FileSystem.TryDeleteFile(multiPackIndexLockPath);
 
-                // Read the recovery kill switch while the repo is open. When disabled, we still detect and
-                // report corrupt packs but do not delete anything.
-
                 // A corrupt or truncated packfile in the shared object cache (e.g. introduced by a
                 // disk-full event) makes 'git multi-pack-index write' fail with "could not load pack N".
                 // The existing self-heal only ran after a later verify failed - but the write is first,
                 // so recover on the write path too rather than pressing on with a broken cache.
                 GitProcess.Result writeResult = this.RunGitCommand((process) => process.WriteMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.WriteMultiPackIndex));
 
-                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, writeResult, recoveryEnabled, includeLegacyScan: true))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(
+                    activity, writeResult, recoveryEnabled, includeLegacyScan: true, allowLegacyRecovery: true))
                 {
                     return;
                 }
@@ -183,7 +181,7 @@ namespace GVFS.Common.Maintenance
 
                 GitProcess.Result verifyAfterExpire = this.RunGitCommand((process) => process.VerifyMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.VerifyMultiPackIndex));
 
-                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, verifyAfterExpire, recoveryEnabled))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, verifyAfterExpire, recoveryEnabled, allowLegacyRecovery: true))
                 {
                     return;
                 }
@@ -205,7 +203,7 @@ namespace GVFS.Common.Maintenance
 
                 GitProcess.Result verifyAfterRepack = this.RunGitCommand((process) => process.VerifyMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.VerifyMultiPackIndex));
 
-                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, verifyAfterRepack, recoveryEnabled))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, verifyAfterRepack, recoveryEnabled, allowLegacyRecovery: true))
                 {
                     return;
                 }
@@ -241,7 +239,8 @@ namespace GVFS.Common.Maintenance
         }
 
         private bool ScanAndReportIndexFailure(
-            ITracer activity, GitProcess.Result result, bool recoveryEnabled, bool includeLegacyScan = false)
+            ITracer activity, GitProcess.Result result, bool recoveryEnabled,
+            bool includeLegacyScan = false, bool allowLegacyRecovery = false)
         {
             IEnumerable<string> candidates = string.IsNullOrEmpty(result?.Errors)
                 ? Enumerable.Empty<string>()
@@ -254,15 +253,22 @@ namespace GVFS.Common.Maintenance
                     .Select(name => Path.Combine(this.Context.Enlistment.GitPackRoot, name));
             ExistingPackIndexDiagnosis diagnosis = this.Context.PackIndexDiagnostics.Scan(
                 this.Context.Enlistment.GitPackRoot, candidates, includeLegacyScan || result?.ErrorsTruncated == true, this.PackIndexDetectionToken);
+            if (result?.ErrorsTruncated == true && diagnosis?.IsAdvisory == true && diagnosis.Status == ExistingPackIndexStatus.Deferred)
+            {
+                diagnosis = new ExistingPackIndexDiagnosis(this.Context.Enlistment.GitPackRoot, ExistingPackIndexStatus.Deferred,
+                    PackIndexValidationLevel.Checksum, "Git diagnostics were truncated and fallback coverage is incomplete.",
+                    source: PackIndexDiagnosisSource.GitDiagnostic);
+            }
             if (diagnosis == null)
             {
                 return false;
             }
 
-            bool existingPackRecovery = result?.ExitCodeIsFailure == true
+            bool existingPackRecovery = allowLegacyRecovery && result?.ExitCodeIsFailure == true
                 && ResultIndicatesCorruptPack(result) && diagnosis.Status == ExistingPackIndexStatus.InvalidPack;
             bool stop = !diagnosis.IsAdvisory && !existingPackRecovery;
-            diagnosis.Report(activity, diagnosis.Source, result?.ExitCode, recoveryEnabled, operationStopped: stop);
+            diagnosis.Report(activity, diagnosis.Source, result?.ExitCode, recoveryEnabled,
+                operationStopped: stop, gitErrorsTruncated: result?.ErrorsTruncated == true);
             return stop;
         }
 
@@ -273,9 +279,7 @@ namespace GVFS.Common.Maintenance
                 return false;
             }
 
-            // 'git multi-pack-index write/verify' reports an unreadable underlying packfile with
-            // messages like "could not load pack N" or "failed to load pack in position N". Both mean
-            // a packfile - not just the multi-pack-index - is corrupt.
+            // Keep the existing pack-load recovery trigger separate from independent file diagnosis.
             return errors.IndexOf("could not load pack", StringComparison.OrdinalIgnoreCase) >= 0
                 || errors.IndexOf("failed to load pack", StringComparison.OrdinalIgnoreCase) >= 0;
         }
@@ -284,7 +288,7 @@ namespace GVFS.Common.Maintenance
         /// Returns the prefetch timestamp encoded in a prefetch pack file name
         /// (prefetch-&lt;timestamp&gt;-&lt;uniqueId&gt;.pack), or null if the file is not a prefetch pack.
         /// </summary>
-        private static long? GetPrefetchTimestamp(string packFileName)
+        internal static long? GetPrefetchTimestamp(string packFileName)
         {
             if (!packFileName.StartsWith(GVFSConstants.PrefetchPackPrefix, StringComparison.OrdinalIgnoreCase))
             {
@@ -301,12 +305,11 @@ namespace GVFS.Common.Maintenance
         }
 
         /// <summary>
-        /// Recovers from a failed multi-pack-index write or verify. When git reports it could not load a
-        /// pack, a packfile itself is corrupt (e.g. truncated by a past disk-full event) and regenerating
-        /// the multi-pack-index (MIDX) alone keeps failing because the rewrite re-scans the same bad pack.
-        /// Detect the corrupt pack(s) - and, when recovery is enabled, remove them - then delete and
-        /// regenerate the MIDX from the packs that remain (fast path, no full repack).
+        /// Handles failed MIDX writes or verification. The recovery control gates existing pack deletion.
+        /// Detection mode requires independent malformed-pack evidence before that path.
+        /// The existing failed-command MIDX rewrite remains eligible when pack recovery is blocked.
         /// </summary>
+        /// <returns>True when independent diagnosis blocks further pack maintenance.</returns>
         private bool RepairMultiPackIndex(ITracer activity, GitProcess.Result failure, bool recoveryEnabled, bool independentlyValidateFailures)
         {
             bool prefetchRestoreNeeded = false;
@@ -319,7 +322,11 @@ namespace GVFS.Common.Maintenance
 
             // Delete the (now stale) multi-pack-index and rebuild it from the packs that remain. This is
             // non-destructive and runs regardless of the recovery kill switch.
-            this.LogErrorAndRewriteMultiPackIndex(activity);
+            GitProcess.Result rewriteResult = this.LogErrorAndRewriteMultiPackIndex(activity);
+            if (independentlyValidateFailures && this.ScanAndReportIndexFailure(activity, rewriteResult, recoveryEnabled))
+            {
+                this.independentRecoveryBlocked = true;
+            }
 
             if (prefetchRestoreNeeded && !this.Stopping && !this.independentRecoveryBlocked)
             {
@@ -337,6 +344,7 @@ namespace GVFS.Common.Maintenance
         /// later (higher-timestamp) prefetch pack and sets <paramref name="prefetchRestoreNeeded"/>,
         /// because prefetch packs are incremental - leaving a hole would let the newest surviving
         /// timestamp advance past it so a later prefetch never backfills the gap.
+        /// Detection mode blocks all deletion if any failed verification lacks independent malformed-pack evidence.
         /// </summary>
         // public only for unit tests
         public void DetectAndRemoveCorruptPacks(
@@ -450,6 +458,19 @@ namespace GVFS.Common.Maintenance
             // running the restore now would just re-download around a cache that is still broken.
             bool corruptPrefetchPackRemoved = false;
 
+            if (independentlyValidateFailures)
+            {
+                ExistingPackIndexDiagnosis observation = this.Context.PackIndexDiagnostics.BeginLegacyRecovery(
+                    this.Context.Enlistment.GitPackRoot, corruptNonPrefetchIdxPaths.Concat(laterPrefetchIdxPaths),
+                    minCorruptPrefetchTimestamp);
+                if (observation != null)
+                {
+                    this.independentRecoveryBlocked = true;
+                    observation.Report(activity, PackIndexDiagnosisSource.RecoveryVerification, recoveryEnabled: recoveryEnabled);
+                    return;
+                }
+            }
+
             // Close the LibGit2 repo so the .idx files can be deleted, then remove each pack set.
             this.Context.Repository.CloseActiveRepo();
             try
@@ -488,9 +509,13 @@ namespace GVFS.Common.Maintenance
             }
 
             ExistingPackIndexDiagnosis remainingFailure = independentlyValidateFailures
-                ? this.Context.PackIndexDiagnostics.ObserveLegacyRecovery(this.Context.Enlistment.GitPackRoot, this.PackIndexDetectionToken)
+                ? this.Context.PackIndexDiagnostics.ObserveLegacyRecovery(this.PackIndexDetectionToken)
                 : null;
             remainingFailure?.Report(activity, PackIndexDiagnosisSource.RecoveryVerification, recoveryEnabled: recoveryEnabled);
+            if (remainingFailure != null)
+            {
+                this.independentRecoveryBlocked = true;
+            }
             prefetchRestoreNeeded = corruptPrefetchPackRemoved && remainingFailure == null;
         }
 

@@ -45,7 +45,7 @@ namespace GVFS.Common.Git
         private readonly TimeProvider timeProvider;
         private readonly long byteBudget;
         private readonly object diagnosisLock = new object();
-        private ExistingPackIndexDiagnosis knownFailure;
+        private NegativeDiagnosis knownFailure;
         private int legacyScanOffset;
 
         public PackIndexDiagnostics(PhysicalFileSystem fileSystem, TimeProvider timeProvider = null, long byteBudget = ScanByteBudget)
@@ -88,45 +88,37 @@ namespace GVFS.Common.Git
             }
         }
 
-        internal ExistingPackIndexDiagnosis ObserveLegacyRecovery(string packRoot, CancellationToken cancellationToken)
+        internal ExistingPackIndexDiagnosis BeginLegacyRecovery(
+            string packRoot, IEnumerable<string> targetIndexPaths, long? minimumPrefetchTimestamp)
+        {
+            lock (this.diagnosisLock)
+            {
+                string[] targets = targetIndexPaths.Take(MaximumDirectoryEntries + 1).ToArray();
+                if (targets.Length > MaximumDirectoryEntries)
+                {
+                    return Deferred(packRoot, "The legacy recovery target set exceeds the observation budget.");
+                }
+
+                if (this.knownFailure == null || targets.Length == 0)
+                {
+                    throw new InvalidOperationException("Legacy recovery requires an independently diagnosed pack and a target set.");
+                }
+
+                this.knownFailure.Recovery = new RecoveryObservation(packRoot, targets, minimumPrefetchTimestamp);
+                return null;
+            }
+        }
+
+        internal ExistingPackIndexDiagnosis ObserveLegacyRecovery(CancellationToken cancellationToken)
         {
             using WorkBudget budget = new WorkBudget(this.timeProvider, this.byteBudget, cancellationToken);
+            string packRoot = null;
             try
             {
                 lock (this.diagnosisLock)
                 {
-                    if (this.knownFailure?.Status != ExistingPackIndexStatus.InvalidPack)
-                    {
-                        return this.knownFailure;
-                    }
-
-                    string indexPath = this.knownFailure.IndexPath;
-                    long? timestamp = PrefetchStep.GetPrefetchPackTimestamp(indexPath);
-                    if (timestamp.HasValue)
-                    {
-                        List<string> candidates = this.ReadCandidates(packRoot, budget.Token, out bool truncated);
-                        if (truncated)
-                        {
-                            return Deferred(packRoot, "The removed incremental suffix could not be fully checked.");
-                        }
-
-                        if (candidates.Any(path => PrefetchStep.GetPrefetchPackTimestamp(path) >= timestamp))
-                        {
-                            return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.Incomplete,
-                                PackIndexValidationLevel.Envelope, "The incremental suffix remains after legacy recovery.");
-                        }
-                    }
-                    else
-                    {
-                        ExistingPackIndexDiagnosis probe = this.ProbeCandidate(indexPath, out bool exists);
-                        if (probe != null || exists)
-                        {
-                            return probe ?? this.knownFailure;
-                        }
-                    }
-
-                    this.knownFailure = null;
-                    return null;
+                    packRoot = this.knownFailure?.Recovery?.PackRoot;
+                    return this.CheckRecoveryObservation(budget);
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && budget.Expired)
@@ -239,25 +231,43 @@ namespace GVFS.Common.Git
                 {
                     source = PackIndexDiagnosisSource.LegacyScan;
                     List<string> legacy = this.ReadCandidates(packRoot, budget.Token, out bool truncated);
-                    int offset = legacy.Count == 0 ? 0 : (int)(unchecked((uint)Interlocked.Increment(ref this.legacyScanOffset) - 1) % (uint)legacy.Count);
+                    int offset = legacy.Count == 0 ? 0 : Volatile.Read(ref this.legacyScanOffset) % legacy.Count;
+                    ExistingPackIndexDiagnosis skipped = null;
                     for (int i = 0; i < legacy.Count; i++)
                     {
-                        string path = legacy[(offset + i) % legacy.Count];
+                        int position = (offset + i) % legacy.Count;
+                        string path = legacy[position];
                         if (budget.HasChecksumCheck(path))
                         {
+                            Interlocked.Exchange(ref this.legacyScanOffset, (position + 1) % legacy.Count);
                             continue;
                         }
 
                         ExistingPackIndexDiagnosis diagnosis = this.CheckWithBudget(path, budget);
                         if (!diagnosis.IsValid)
                         {
+                            if (diagnosis.Status == ExistingPackIndexStatus.Deferred
+                                && diagnosis.IndexLength > (this.byteBudget - EstimatedReadOverhead) / EstimatedIndexPasses)
+                            {
+                                skipped ??= diagnosis.WithSource(source, isAdvisory: true);
+                                Interlocked.Exchange(ref this.legacyScanOffset, (position + 1) % legacy.Count);
+                                continue;
+                            }
+
                             return diagnosis.WithSource(source, isAdvisory: diagnosis.Status == ExistingPackIndexStatus.Deferred);
                         }
+
+                        Interlocked.Exchange(ref this.legacyScanOffset, (position + 1) % legacy.Count);
                     }
 
                     if (truncated)
                     {
                         return Deferred(packRoot, "The legacy scan reached its directory-entry budget.").WithSource(source, isAdvisory: true);
+                    }
+
+                    if (skipped != null)
+                    {
+                        return skipped;
                     }
                 }
 
@@ -283,18 +293,79 @@ namespace GVFS.Common.Git
                     return null;
                 }
 
-                bool contentFailure = this.knownFailure.Status == ExistingPackIndexStatus.InvalidIndex
-                    || this.knownFailure.Status == ExistingPackIndexStatus.PairMismatch;
-                ExistingPackIndexDiagnosis result = this.CheckWithBudget(this.knownFailure.IndexPath, budget,
-                    contentFailure ? this.knownFailure.Level : PackIndexValidationLevel.Envelope);
+                if (this.knownFailure.Recovery != null)
+                {
+                    return this.CheckRecoveryObservation(budget)?.WithSource(PackIndexDiagnosisSource.KnownFailure);
+                }
+
+                ExistingPackIndexDiagnosis original = this.knownFailure.Diagnosis;
+                bool contentFailure = original.Status == ExistingPackIndexStatus.InvalidIndex || original.Status == ExistingPackIndexStatus.PairMismatch;
+                ExistingPackIndexDiagnosis result = this.CheckWithBudget(original.IndexPath, budget,
+                    contentFailure ? original.Level : PackIndexValidationLevel.Envelope);
                 if (!result.IsValid)
                 {
+                    if ((result.Status == ExistingPackIndexStatus.MissingIndex || result.Status == ExistingPackIndexStatus.MissingPack)
+                        && !PackfileMaintenanceStep.GetPrefetchTimestamp(Path.GetFileName(original.IndexPath)).HasValue)
+                    {
+                        ExistingPackIndexDiagnosis probe = this.ProbeCandidate(original.IndexPath, out bool exists);
+                        if (probe == null && !exists)
+                        {
+                            this.knownFailure = null;
+                            return null;
+                        }
+                    }
+
                     return result.WithSource(PackIndexDiagnosisSource.KnownFailure);
                 }
 
                 this.knownFailure = null;
                 return null;
             }
+        }
+
+        private ExistingPackIndexDiagnosis CheckRecoveryObservation(WorkBudget budget)
+        {
+            RecoveryObservation observation = this.knownFailure?.Recovery;
+            if (observation == null)
+            {
+                return this.knownFailure?.Diagnosis;
+            }
+
+            foreach (string target in observation.TargetIndexPaths)
+            {
+                budget.Token.ThrowIfCancellationRequested();
+                ExistingPackIndexDiagnosis probe = this.ProbeCandidate(target, out bool exists);
+                if (probe != null)
+                {
+                    return probe;
+                }
+
+                if (exists)
+                {
+                    return new ExistingPackIndexDiagnosis(target, ExistingPackIndexStatus.Incomplete,
+                        PackIndexValidationLevel.Envelope, "A targeted pack set remains after legacy recovery.");
+                }
+            }
+
+            if (observation.MinimumPrefetchTimestamp.HasValue)
+            {
+                List<string> candidates = this.ReadCandidates(observation.PackRoot, budget.Token, out bool truncated);
+                if (truncated)
+                {
+                    return Deferred(observation.PackRoot, "The removed incremental suffix could not be fully checked.");
+                }
+
+                string remaining = candidates.FirstOrDefault(path =>
+                    PackfileMaintenanceStep.GetPrefetchTimestamp(Path.GetFileName(path)) >= observation.MinimumPrefetchTimestamp);
+                if (remaining != null)
+                {
+                    return new ExistingPackIndexDiagnosis(remaining, ExistingPackIndexStatus.Incomplete,
+                        PackIndexValidationLevel.Envelope, "The incremental suffix remains after legacy recovery.");
+                }
+            }
+
+            this.knownFailure = null;
+            return null;
         }
 
         private ExistingPackIndexDiagnosis CheckWithBudget(
@@ -315,7 +386,7 @@ namespace GVFS.Common.Git
                 level == PackIndexValidationLevel.Envelope ? long.MaxValue
                     : Math.Max(0, (budget.RemainingBytes - EstimatedReadOverhead) / EstimatedIndexPasses),
                 budget.Token);
-            budget.CheckedPaths[path] = level;
+            budget.CheckedPaths[path] = result.IsValid ? level : null;
             if (result.IsValid)
             {
                 budget.RemainingBytes -= level == PackIndexValidationLevel.Envelope ? EstimatedReadOverhead
@@ -331,7 +402,7 @@ namespace GVFS.Common.Git
             {
                 lock (this.diagnosisLock)
                 {
-                    this.knownFailure ??= diagnosis;
+                    this.knownFailure ??= new NegativeDiagnosis(diagnosis);
                 }
             }
         }
@@ -404,6 +475,26 @@ namespace GVFS.Common.Git
                 level, exception.Message, packRoot, exception);
         }
 
+        private sealed class NegativeDiagnosis
+        {
+            public NegativeDiagnosis(ExistingPackIndexDiagnosis diagnosis) => this.Diagnosis = diagnosis;
+            public ExistingPackIndexDiagnosis Diagnosis { get; }
+            public RecoveryObservation Recovery { get; set; }
+        }
+
+        private sealed class RecoveryObservation
+        {
+            public RecoveryObservation(string packRoot, string[] targetIndexPaths, long? minimumPrefetchTimestamp)
+            {
+                this.PackRoot = packRoot;
+                this.TargetIndexPaths = targetIndexPaths;
+                this.MinimumPrefetchTimestamp = minimumPrefetchTimestamp;
+            }
+            public string PackRoot { get; }
+            public string[] TargetIndexPaths { get; }
+            public long? MinimumPrefetchTimestamp { get; }
+        }
+
         private sealed class WorkBudget : IDisposable
         {
             private readonly CancellationTokenSource deadline;
@@ -412,19 +503,19 @@ namespace GVFS.Common.Git
             public WorkBudget(TimeProvider timeProvider, long bytes, CancellationToken cancellationToken)
             {
                 this.RemainingBytes = bytes;
-                this.CheckedPaths = new Dictionary<string, PackIndexValidationLevel>(GVFSPlatform.Instance.Constants.PathComparer);
+                this.CheckedPaths = new Dictionary<string, PackIndexValidationLevel?>(GVFSPlatform.Instance.Constants.PathComparer);
                 this.deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5), timeProvider);
                 this.linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, this.deadline.Token);
             }
 
             public long RemainingBytes { get; set; }
-            public Dictionary<string, PackIndexValidationLevel> CheckedPaths { get; }
+            public Dictionary<string, PackIndexValidationLevel?> CheckedPaths { get; }
             public CancellationToken Token => this.linked.Token;
             public bool Expired => this.deadline.IsCancellationRequested;
 
             public bool HasChecksumCheck(string path)
             {
-                return this.CheckedPaths.TryGetValue(path, out PackIndexValidationLevel level) && level == PackIndexValidationLevel.Checksum;
+                return this.CheckedPaths.TryGetValue(path, out PackIndexValidationLevel? level) && level == PackIndexValidationLevel.Checksum;
             }
 
             public void Dispose()
