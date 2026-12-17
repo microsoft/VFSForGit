@@ -62,7 +62,9 @@ namespace GVFS.Common.NetworkStreams
                 }
                 catch (OverflowException)
                 {
-                    throw new PrefetchFramingException("The declared prefetch response length exceeds the supported range.");
+                    throw new PrefetchFramingException(
+                        $"The declared prefetch response length exceeds the supported range " +
+                        $"(pack {i + 1}/{packCount}, timestamp={timestamp}, packLength={packLength}, indexLength={indexLength}, priorLength={declaredLength}).");
                 }
 
                 if (timestamp < 0 || timestamp > DateTimeOffset.MaxValue.ToUnixTimeSeconds())

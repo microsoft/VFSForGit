@@ -49,6 +49,17 @@ namespace GVFS.UnitTests.Prefetch
             Assert.Throws<PrefetchFramingException>(() => Consume(stream));
         }
 
+        [Test]
+        public void OverflowDiagnosticIdentifiesOnlyNumericFrameContext()
+        {
+            byte[] response = this.CreateResponse();
+            BinaryPrimitives.WriteInt64LittleEndian(response.AsSpan(16), long.MaxValue - 50);
+            using MemoryStream stream = new MemoryStream(response);
+            PrefetchFramingException failure = Assert.Throws<PrefetchFramingException>(() => Consume(stream));
+            Assert.That(failure.Message, Does.Contain("pack 1/1").And.Contain("timestamp=1")
+                .And.Contain("packLength=9223372036854775757").And.Contain("indexLength=50").And.Contain("priorLength=8"));
+        }
+
         [TestCase(-1L)]
         [TestCase(0L)]
         public void AbsentIndexEncodingsKeepMultiplePacksAligned(long absentLength)
