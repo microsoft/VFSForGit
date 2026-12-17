@@ -25,6 +25,10 @@ namespace GVFS.Virtualization.Projection
             private byte[] page;
             private int nextByteIndex;
 
+            // The number of bytes of the stream in the page. Only the last page of the stream is
+            // shorter than PageSize. The bytes after it are left from an earlier page.
+            private int pageLength;
+
             private GitIndexProjection projection;
 
             /// <summary>
@@ -494,6 +498,7 @@ namespace GVFS.Virtualization.Projection
                 }
 
                 uint entryCount = this.ReadFromIndexHeader();
+                this.ThrowIfPastEndOfStream(entryIndex: 0, entryCount);
 
                 // Don't want to flood the logs on large indexes so only log every 500ms
                 const int LoggingTicksThreshold = 500;
@@ -591,6 +596,7 @@ namespace GVFS.Virtualization.Projection
                     int bytesToRead = resuableParsedIndexEntry.PathLength - resuableParsedIndexEntry.ReplaceIndex + 1;
                     this.ReadPath(resuableParsedIndexEntry, resuableParsedIndexEntry.ReplaceIndex, bytesToRead);
                     previousPathLength = resuableParsedIndexEntry.PathLength;
+                    this.ThrowIfPastEndOfStream(i, entryCount);
 
                     this.HandleSparseDirectoryEntry(resuableParsedIndexEntry, sparseDirectoryHandling, parseMode);
 
@@ -614,12 +620,28 @@ namespace GVFS.Virtualization.Projection
 
             private void ReadNextPage()
             {
-                // Last page may be smaller than PageSize; partial fill is safe because
-                // the parser stops after entryCount entries and never reads stale bytes.
-#pragma warning disable CA2022 // Avoid inexact read
-                this.indexStream.Read(this.page, 0, PageSize);
-#pragma warning restore CA2022
+                // The parser reads a page only when it needs more bytes. So a stream without more
+                // bytes is a truncated index, and a short page is the end of the stream.
+                this.pageLength = this.indexStream.ReadAtLeast(this.page, PageSize, throwOnEndOfStream: false);
+                if (this.pageLength == 0)
+                {
+                    throw new EndOfStreamException("The git index ends before its last entry. The file is truncated.");
+                }
+
                 this.nextByteIndex = 0;
+            }
+
+            /// <summary>
+            /// Throw if the parser read past the end of the stream. The header declares the number
+            /// of entries, so without this check the parser reads the bytes that an earlier page
+            /// left in the buffer as entries when the file is truncated.
+            /// </summary>
+            private void ThrowIfPastEndOfStream(int entryIndex, uint entryCount)
+            {
+                if (this.nextByteIndex > this.pageLength)
+                {
+                    throw new EndOfStreamException($"The git index ends in entry {entryIndex} of {entryCount}. The file is truncated.");
+                }
             }
 
             private int ReadReplaceLength()
