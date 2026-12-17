@@ -882,10 +882,62 @@ namespace GVFS.Common.Git
         /// </param>
         /// <remarks>
         /// The read-object hook needs the mount, so it is off. When Git cannot read the tree of a
-        /// sparse-directory entry, it drops the entry without an error, so the caller first checks
-        /// each tree with <see cref="CountTreeEntries"/>.
+        /// sparse-directory entry, it drops the files of that tree, writes an error, and exits with
+        /// 0, so the caller first checks each tree with <see cref="CountTreeEntries"/>.
         /// </remarks>
         public Result ExpandSparseIndexWithoutMount(string indexFile)
+        {
+            return this.InvokeGitOnIndexCopy(Sparse.SparseIndexOptIn.ExpandIndexWithoutMountArguments, indexFile, timeoutMs: -1);
+        }
+
+        /// <summary>
+        /// Make the copy of an index in <paramref name="indexFile"/> full, for the projection seed of
+        /// a starting mount, with <see cref="GetProjectionSeedArguments"/>.
+        /// </summary>
+        /// <remarks>
+        /// <c>GIT_INDEX_FILE</c> makes Git read and write only the copy. Git writes the result to
+        /// <c>&lt;indexFile&gt;.lock</c> and renames it, so the copy is never a part of an index.
+        /// The read-object hook needs the mount, so it is off. For a tree that Git cannot read, see
+        /// <see cref="ExpandSparseIndexWithoutMount"/>: the caller must not use the result when
+        /// <see cref="Result.Errors"/> has text. Git stops the command after <paramref name="timeoutMs"/>.
+        /// </remarks>
+        public Result WriteProjectionSeed(string indexFile, int timeoutMs)
+        {
+            ArgumentNullException.ThrowIfNull(indexFile);
+            return this.InvokeGitOnIndexCopy(GetProjectionSeedArguments(indexFile + ".hooks"), indexFile, timeoutMs);
+        }
+
+        /// <summary>
+        /// The arguments of <see cref="WriteProjectionSeed"/>. They make a full index as
+        /// <see cref="Sparse.SparseIndexOptIn.ExpandIndexWithoutMountArguments"/> does, but the mount
+        /// runs them before it applies the required Git config, so they also turn off what that
+        /// config turns off or what could act outside the copy:
+        /// </summary>
+        /// <remarks>
+        /// <list type="bullet">
+        /// <item>Hooks: an empty <c>core.hooksPath</c> makes Git look for hooks at the root of the
+        /// drive, so the path is a folder that does not exist, and the <c>hook.&lt;event&gt;.enabled</c>
+        /// settings turn off the hooks from the config.</item>
+        /// <item><c>core.fsmonitor</c>, <c>core.splitIndex</c>, and <c>core.untrackedCache</c>: a
+        /// monitor process, shared index files next to the index, and an untracked cache.</item>
+        /// <item><c>core.protectNTFS</c>: Git refuses the paths that the expansion of the
+        /// projection refuses, and writes an error.</item>
+        /// <item><c>--no-replace-objects</c>: Git reads the recorded trees, as the expansion does.</item>
+        /// <item><c>advice.sparseIndexExpanded</c>: no hint on standard error.</item>
+        /// </list>
+        /// </remarks>
+        /// <param name="missingHooksPath">A folder that does not exist.</param>
+        public static string GetProjectionSeedArguments(string missingHooksPath)
+        {
+            return
+                "-c core.virtualfilesystem= " +
+                $"-c core.hooksPath=\"{missingHooksPath}\" -c hook.post-index-change.enabled=false -c hook.post-indexchanged.enabled=false " +
+                "-c index.sparse=false -c core.sparseCheckout=false -c sparse.expectFilesOutsideOfPatterns=true " +
+                "-c core.fsmonitor=false -c core.splitIndex=false -c core.untrackedCache=false -c core.protectNTFS=true " +
+                "-c advice.sparseIndexExpanded=false --no-replace-objects update-index --force-write-index";
+        }
+
+        private Result InvokeGitOnIndexCopy(string arguments, string indexFile, int timeoutMs)
         {
             ArgumentNullException.ThrowIfNull(indexFile);
 
@@ -893,13 +945,13 @@ namespace GVFS.Common.Git
             try
             {
                 return this.InvokeGitImpl(
-                    Sparse.SparseIndexOptIn.ExpandIndexWithoutMountArguments,
+                    arguments,
                     workingDirectory: this.workingDirectoryRoot,
                     dotGitDirectory: null,
                     useReadObjectHook: false,
                     writeStdIn: null,
                     parseStdOutLine: null,
-                    timeoutMs: -1,
+                    timeoutMs: timeoutMs,
                     usePreCommandHook: false);
             }
             finally

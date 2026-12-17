@@ -662,6 +662,151 @@ namespace GVFS.UnitTests.Virtualization.Projection
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ASeedGivesTheProjectionOfTheExpansionOnEveryMount(bool supportsFileMode)
+        {
+            // Mount, mount again without a seed, and mount again with a seed made from the backup.
+            // The seed must not become the backup: the backup stays a copy of the index.
+            SetSupportsFileMode(supportsFileMode);
+            TestRepository repository = CreateRepositoryWithModifiedPaths(out string[] sparseDirectories, out string[] notSkipWorktree, out string[] modified);
+            ModifiedPathsDatabase modifiedPaths = this.CreateModifiedPaths(modified);
+            byte[] sparseIndex = WithChecksum(repository.CreateSparseIndex(sparseDirectories, notSkipWorktree));
+            List<string> expected = this.BuildProjection(sparseIndex, repository, modifiedPaths);
+            expected.ShouldContain(line => line.StartsWith("s/keep.txt="));
+            expected.ShouldContain(line => line.StartsWith("s/item="));
+            expected.ShouldContain(line => line.StartsWith("m/z.txt="));
+            expected.ShouldNotContain(line => line.StartsWith("s/edited.txt=") || line.StartsWith("s/dir/") || line.StartsWith("t/") || line.StartsWith("p/"));
+
+            MockGVFSEnlistment enlistment = this.CreateSparseIndexEnlistment(sparseIndex);
+            string backupPath = Path.Combine(enlistment.DotGVFSRoot, ProjectionIndexBackupName);
+
+            // Git sets the skip-worktree bit on every file of a sparse directory, also on a modified path.
+            byte[] seedIndex = repository.CreateFullIndex(notSkipWorktree);
+            ProjectionSeed firstSeed = this.WriteSeed(enlistment, seedIndex);
+            firstSeed.Source.ShouldEqual("index");
+            MockTracer tracer = new MockTracer();
+            this.InitializeProjection(repository, modifiedPaths, firstSeed, tracer).ShouldMatchInOrder(expected);
+            tracer.StartActivityTracer.RelatedEventNames.ShouldContain(name => name == "ProjectionSeed_Used");
+            File.Exists(firstSeed.SeedPath).ShouldBeFalse("Initialize did not delete the seed");
+            File.ReadAllBytes(backupPath).SequenceEqual(sparseIndex).ShouldBeTrue("The backup is not a copy of the index");
+
+            this.InitializeProjection(repository, modifiedPaths, seed: null, new MockTracer()).ShouldMatchInOrder(expected);
+
+            ProjectionSeed secondSeed = this.WriteSeed(enlistment, seedIndex);
+            secondSeed.Source.ShouldEqual("backup");
+            tracer = new MockTracer();
+            this.InitializeProjection(repository, modifiedPaths, secondSeed, tracer).ShouldMatchInOrder(expected);
+            tracer.StartActivityTracer.RelatedEventNames.ShouldContain(name => name == "ProjectionSeed_Used");
+            File.ReadAllBytes(backupPath).SequenceEqual(sparseIndex).ShouldBeTrue("The backup is not a copy of the index");
+        }
+
+        [TestCase]
+        public void ASeedIsDiscardedWhenTheIndexChangesBeforeTheProjectionUsesIt()
+        {
+            SetSupportsFileMode(false);
+            TestRepository repository = CreateRepositoryWithModifiedPaths(out string[] sparseDirectories, out string[] notSkipWorktree, out string[] modified);
+            ModifiedPathsDatabase modifiedPaths = this.CreateModifiedPaths(modified);
+            MockGVFSEnlistment enlistment = this.CreateSparseIndexEnlistment(WithChecksum(repository.CreateSparseIndex(sparseDirectories, notSkipWorktree)));
+            ProjectionSeed seed = this.WriteSeed(enlistment, repository.CreateFullIndex(notSkipWorktree));
+
+            repository.AddFile("s/new.txt");
+            byte[] changedIndex = WithChecksum(repository.CreateSparseIndex(sparseDirectories, notSkipWorktree));
+            File.WriteAllBytes(enlistment.GitIndexPath, changedIndex);
+
+            MockTracer tracer = new MockTracer();
+            List<string> projection = this.InitializeProjection(repository, modifiedPaths, seed, tracer);
+
+            projection.ShouldMatchInOrder(this.BuildProjection(changedIndex, repository, modifiedPaths));
+            projection.ShouldContain(line => line.StartsWith("s/new.txt="));
+            tracer.StartActivityTracer.RelatedEventNames.ShouldContain(name => name == "ProjectionSeed_Discarded");
+            File.Exists(seed.SeedPath).ShouldBeFalse("Initialize did not delete the seed");
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void ACorruptSeedFallsBackToTheExpansion()
+        {
+            SetSupportsFileMode(false);
+            TestRepository repository = CreateRepositoryWithModifiedPaths(out string[] sparseDirectories, out string[] notSkipWorktree, out string[] modified);
+            ModifiedPathsDatabase modifiedPaths = this.CreateModifiedPaths(modified);
+            byte[] sparseIndex = WithChecksum(repository.CreateSparseIndex(sparseDirectories, notSkipWorktree));
+            MockGVFSEnlistment enlistment = this.CreateSparseIndexEnlistment(sparseIndex);
+
+            // The header is valid and declares more entries than the source, but the file ends early.
+            byte[] seedIndex = repository.CreateFullIndex(notSkipWorktree);
+            ProjectionSeed seed = this.WriteSeed(enlistment, seedIndex.Take(seedIndex.Length - 10).ToArray());
+
+            MockTracer tracer = new MockTracer();
+            this.InitializeProjection(repository, modifiedPaths, seed, tracer).ShouldMatchInOrder(this.BuildProjection(sparseIndex, repository, modifiedPaths));
+
+            int failed = tracer.StartActivityTracer.RelatedEventNames.IndexOf("ProjectionSeed_Failed");
+            failed.ShouldBeAtLeast(0, "No ProjectionSeed_Failed event");
+            tracer.StartActivityTracer.RelatedEventMetadata[failed]["Exception"].ToString().ShouldContain("The file is truncated");
+            RepoMetadata.Instance.GetProjectionInvalid().ShouldBeFalse();
+            File.Exists(seed.SeedPath).ShouldBeFalse("Initialize did not delete the seed");
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void AnOfferedSeedIsDeletedWhenAnotherReplacesItOrInitializeFails()
+        {
+            SetSupportsFileMode(false);
+            TestRepository repository = CreateRepositoryWithModifiedPaths(out string[] sparseDirectories, out string[] notSkipWorktree, out string[] modified);
+            MockGVFSEnlistment enlistment = this.CreateSparseIndexEnlistment(WithChecksum(repository.CreateSparseIndex(sparseDirectories, notSkipWorktree)));
+            ProjectionSeed first = this.WriteSeed(enlistment, repository.CreateFullIndex(notSkipWorktree));
+            ProjectionSeed second = this.WriteSeed(enlistment, repository.CreateFullIndex(notSkipWorktree));
+            File.Exists(first.SeedPath).ShouldBeTrue("The start of the second seed deleted the open first seed");
+
+            GitIndexProjection projection = this.CreateProjection(new Mock<IPlaceholderCollection>(MockBehavior.Strict).Object, this.CreateModifiedPaths(modified), sparseCollection: null, RepoMetadata.Instance);
+            try
+            {
+                projection.OfferSeed(first);
+                projection.OfferSeed(second);
+                File.Exists(first.SeedPath).ShouldBeFalse("The replaced seed was not deleted");
+
+                File.Delete(enlistment.GitIndexPath);
+                Assert.Throws<FileNotFoundException>(() => projection.Initialize(backgroundFileSystemTaskRunner: null));
+                File.Exists(second.SeedPath).ShouldBeFalse("A failed Initialize did not delete the seed");
+            }
+            finally
+            {
+                projection.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// Files in four sparse directories, with modified paths under them, above them, and outside
+        /// them. "a.txt" and "p/y.txt" are materialized, so they do not have the skip-worktree bit.
+        /// "m/z.txt" has the bit and is under a modified folder, but it is not in a sparse directory,
+        /// so the projection keeps it, as for a full index. "s/item" is a file at the path of a
+        /// modified folder, for example after a folder became a file, so the expansion keeps it.
+        /// </summary>
+        private static TestRepository CreateRepositoryWithModifiedPaths(out string[] sparseDirectories, out string[] notSkipWorktree, out string[] modifiedPaths)
+        {
+            TestRepository repository = new TestRepository();
+            foreach (string file in new[] { "a.txt", "m/z.txt", "s/item", "s/keep.txt", "s/edited.txt", "s/dir/1.txt", "s/dir/sub/2.txt", "t/5.txt", "u/6.txt", "p/x/7.txt", "p/y.txt" })
+            {
+                repository.AddFile(file);
+            }
+
+            repository.AddFile("s/run.sh", ExecutableMode);
+            repository.AddFile("s/link", SymLinkMode);
+
+            sparseDirectories = new[] { "p/x", "s", "t", "u" };
+            notSkipWorktree = new[] { "a.txt", "p/y.txt" };
+
+            // "S/EDITED.txt" differs in case. "p/" is a modified folder above the sparse directory "p/x".
+            modifiedPaths = new[] { "a.txt", "m/", "S/EDITED.txt", "s/dir/", "s/item/", "t/", "p/" };
+            return repository;
+        }
+
+        /// <summary>Add the 20 bytes of a checksum, which a real index has after its entries.</summary>
+        private static byte[] WithChecksum(byte[] index)
+        {
+            return index.Concat(new byte[20]).ToArray();
+        }
+
         private static void SetSupportsFileMode(bool value)
         {
             ((MockPlatformFileSystem)GVFSPlatform.Instance.FileSystem).SupportsFileMode = value;
@@ -763,9 +908,60 @@ namespace GVFS.UnitTests.Virtualization.Projection
             return modifiedPaths;
         }
 
-        private GitIndexProjection CreateProjection(IPlaceholderCollection placeholders, ModifiedPathsDatabase modifiedPaths, ISparseCollection sparseCollection, RepoMetadata repoMetadata = null)
+        /// <summary>An enlistment with the sparse index on in the state file, and <paramref name="index"/> as the index.</summary>
+        private MockGVFSEnlistment CreateSparseIndexEnlistment(byte[] index)
         {
-            MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = this.CreateEnlistmentWithMetadata();
+            File.WriteAllBytes(enlistment.GitIndexPath, index);
+            File.WriteAllText(SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot), SparseIndexState.OnContent);
+            return enlistment;
+        }
+
+        /// <summary>Write a projection seed with a fake for Git, which writes <paramref name="seedIndex"/>.</summary>
+        private ProjectionSeed WriteSeed(MockGVFSEnlistment enlistment, byte[] seedIndex)
+        {
+            ProjectionSeed seed = ProjectionSeed.TryStart(
+                new MockTracer(),
+                enlistment,
+                RepoMetadata.Instance,
+                (indexFile, timeoutMs) =>
+                {
+                    File.WriteAllBytes(indexFile, seedIndex);
+                    return new GitProcess.Result(string.Empty, string.Empty, GitProcess.Result.SuccessCode);
+                });
+            seed.ShouldNotBeNull();
+            seed.WaitUntilWritten().ShouldBeTrue();
+            return seed;
+        }
+
+        /// <summary>Initialize a projection as a mount does, and return its content.</summary>
+        private List<string> InitializeProjection(TestRepository repository, ModifiedPathsDatabase modifiedPaths, ProjectionSeed seed, MockTracer tracer)
+        {
+            GitIndexProjection projection = this.CreateProjection(new Mock<IPlaceholderCollection>(MockBehavior.Strict).Object, modifiedPaths, sparseCollection: null, RepoMetadata.Instance, tracer);
+            bool initialized = false;
+            try
+            {
+                projection.EnableSparseIndexExpansionForTests(repository.Store);
+                projection.OfferSeed(seed);
+                projection.Initialize(backgroundFileSystemTaskRunner: null);
+                initialized = true;
+                projection.GetProjectedFileCountIfSparseIndex().ShouldBeAtLeast(1);
+                return DumpProjection(projection);
+            }
+            finally
+            {
+                if (initialized)
+                {
+                    projection.Shutdown();
+                }
+
+                projection.Dispose();
+            }
+        }
+
+        private GitIndexProjection CreateProjection(IPlaceholderCollection placeholders, ModifiedPathsDatabase modifiedPaths, ISparseCollection sparseCollection, RepoMetadata repoMetadata = null, MockTracer tracer = null)
+        {
+            tracer = tracer ?? new MockTracer();
             MockGVFSEnlistment enlistment = this.CreateEnlistment();
             GVFSContext context = new GVFSContext(tracer, new PhysicalFileSystem(), new MockGitRepo(tracer, enlistment, fileSystem: null), enlistment);
             return new GitIndexProjection(

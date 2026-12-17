@@ -159,6 +159,19 @@ The background placeholder scan treats a placeholder under a sparse-directory en
 
 The expansion reads every tree under every sparse-directory entry on each projection build.
 
+### `ProjectionSeed`
+
+The first projection build of a mount can parse a seed instead of the expansion. A seed is a full index that the mount writes while it starts, at the same time as authentication, the local checks, and the hooks update. The mount writes a seed only for a primary enlistment whose state file records that the sparse index is on, and only when no `.git\index.lock` exists.
+
+1. The mount reads the file that `Initialize` will parse: `GVFS_projection` when it exists and the projection is valid, or else `.git\index`. If that file has no sparse-directory entries, the mount writes no seed and traces the informational event `ProjectionSeed_NotNeeded`. Otherwise it copies the file, and records the length and the SHA-256 of the copy and its sparse-directory paths.
+2. A separate Git process makes the copy full with `GIT_INDEX_FILE` (`GitProcess.GetProjectionSeedArguments`): no virtual file system, no hooks (also none from the config), no sparse index or sparse checkout, no fsmonitor, split index, untracked cache, or replace refs, and `core.protectNTFS`. The read-object hook is off. Git writes the result to a lock file and renames it. Git keeps the ids, the skip-worktree bits, and the merge stages of the other entries, and it sets the skip-worktree bit on the files of each sparse-directory entry.
+3. The mount uses the seed only if Git exits with 0, writes nothing to standard error, and writes more entries than the copy had. When Git cannot read a tree, it drops the files of the tree and exits with 0, but it writes an error. After these checks, the seed stays open with no write or delete sharing until `Initialize` parses it.
+4. `Initialize` uses the seed only if `GVFS_projection`, after its usual copy of the index, has the recorded length and hash. It parses the seed with the normal parser, and skips the modified paths in the files of the sparse directories of the source, as the expansion does. Any failure falls back to the expansion of `GVFS_projection`.
+
+The seed is used only by the first `Initialize` of the mount process. At that time the mount answers only status requests, so no Git command holds the GVFS lock, and the index parsing thread does not run. `Initialize` deletes the seed after it. When the mount stops waiting for a seed, the writer deletes its files. A mount deletes the seeds of earlier mounts when it starts. `GVFS_projection` stays a copy of the index, so a later mount without a seed builds the same projection.
+
+Each mount writes a new seed, because `GVFS_projection` is a copy of the sparse index. A seed that stays between mounts needs a marker that tells which format `GVFS_projection` has, and the refresh of `GVFS_projection` from the index after an index change must keep that format.
+
 ## Other classes
 
 ### `ProjectedFileInfo`
@@ -174,7 +187,7 @@ Class used to hold the projection data and keep it up to date. This code uses an
 Found in the `Initialize` method and does the following:
 
 1. Take a projection write lock
-2. Build the projection
+2. Build the projection, from the projection seed if the mount offered one (see `ProjectionSeed`)
 3. Release the write lock
 4. Update placeholders if needed
 5. Start the index parsing thread

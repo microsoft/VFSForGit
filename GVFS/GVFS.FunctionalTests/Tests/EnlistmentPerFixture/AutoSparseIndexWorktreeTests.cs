@@ -149,6 +149,11 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             removedGVFS.Mount();
             worktreeGVFS.Mount();
 
+            // The sparse index is on in the primary, but only the primary writes a projection seed.
+            string[] worktreeMountLogs = Directory.GetFiles(Path.Combine(worktree.GitDir, GVFSTestConfig.DotGVFSRoot, "logs"), "gvfs_mount_process_*.log");
+            worktreeMountLogs.Length.ShouldBeAtLeast(1, "The worktree mount wrote no mount log");
+            worktreeMountLogs.Select(GVFSHelpers.ReadAllTextFromWriteLockedFile).ShouldNotContain(log => log.Contains("ProjectionSeed"));
+
             // While the sparse index is on, the other worktree subcommands run, and the add also
             // stops in a linked worktree.
             this.LinkedWorktreeCount().ShouldEqual(2);

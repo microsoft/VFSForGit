@@ -23,6 +23,20 @@ namespace GVFS.UnitTests.Mock.Git
 
         public static byte[] Create(params Entry[] entries)
         {
+            return Create(entries, withChecksum: false);
+        }
+
+        /// <summary>
+        /// Write an index with the 20 bytes of a checksum after the entries, as Git writes it. The
+        /// checksum is zero, as Git writes it with <c>index.skipHash</c>.
+        /// </summary>
+        public static byte[] CreateWithChecksum(params Entry[] entries)
+        {
+            return Create(entries, withChecksum: true);
+        }
+
+        private static byte[] Create(Entry[] entries, bool withChecksum)
+        {
             using (MemoryStream stream = new MemoryStream())
             using (BinaryWriter writer = new BinaryWriter(stream))
             {
@@ -57,6 +71,11 @@ namespace GVFS.UnitTests.Mock.Git
                     writer.Write((byte)0);
 
                     previousPath = entry.Path;
+                }
+
+                if (withChecksum)
+                {
+                    writer.Write(new byte[20]);
                 }
 
                 return stream.ToArray();
