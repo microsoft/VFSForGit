@@ -34,7 +34,7 @@ on:
         required: false
         type: string
       require_sparse_index_tests:
-        description: 'Fail if a sparse-index functional test (AutoSparseIndex*, SparseIndexMountTests, ConeManagementHookTests, SparseCheckoutGuardTests, SparseIndexVerbTests, SparseIndexSettingsDriftTests, CloneWithSparseIndexTests, MountProjectionSeedTests) is ignored or skipped, or if none ran. Tests for a git without the feature (*WithoutGitSupport*, or a skip reason "This git reports ''feature: vfs-sparse-index''") do not count'
+        description: 'Fail if a sparse-index functional test (AutoSparseIndex*, SparseIndexMountTests, ConeManagementHookTests, SparseCheckoutGuardTests, SparseIndexVerbTests, SparseIndexSettingsDriftTests, CloneWithSparseIndexTests, MountProjectionSeedTests, ProjectionRebuildTests) is ignored or skipped, or if none ran. Tests for a git without the feature (*WithoutGitSupport*, or a skip reason "This git reports ''feature: vfs-sparse-index''") do not count'
         required: false
         type: boolean
         default: false
@@ -448,7 +448,7 @@ jobs:
         $all = [ordered]@{ passed = 0; failed = 0; ignored = 0 }
         $sparse = [ordered]@{ passed = 0; failed = 0; ignored = 0 }
         $fixtures = @{}
-        $sparseFixtures = 'SparseIndexMountTests', 'ConeManagementHookTests', 'SparseCheckoutGuardTests', 'SparseIndexVerbTests', 'SparseIndexSettingsDriftTests', 'CloneWithSparseIndexTests', 'MountProjectionSeedTests'
+        $sparseFixtures = 'SparseIndexMountTests', 'ConeManagementHookTests', 'SparseCheckoutGuardTests', 'SparseIndexVerbTests', 'SparseIndexSettingsDriftTests', 'CloneWithSparseIndexTests', 'MountProjectionSeedTests', 'ProjectionRebuildTests'
         $slices = Get-ChildItem results -Recurse -Filter TestResult.xml
         foreach ($file in $slices) {
           [xml]$xml = Get-Content $file.FullName -Raw
