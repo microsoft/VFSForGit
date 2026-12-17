@@ -12,6 +12,7 @@ namespace GVFS.Common.Maintenance
     {
         public const string ObjectCacheLock = "git-maintenance-step.lock";
         private readonly Lock gitProcessLock = new Lock();
+        private readonly CancellationTokenSource packIndexDetectionCancellation = new CancellationTokenSource();
 
         public GitMaintenanceStep(GVFSContext context, bool requireObjectCacheLock, GitProcessChecker gitProcessChecker = null)
         {
@@ -28,6 +29,7 @@ namespace GVFS.Common.Maintenance
         protected bool Stopping { get; private set; }
         protected bool RequireObjectCacheLock { get; }
         protected GitProcessChecker GitProcessChecker { get; }
+        protected CancellationToken PackIndexDetectionToken => this.packIndexDetectionCancellation.Token;
 
         public static bool EnlistmentRootReady(GVFSContext context)
         {
@@ -104,6 +106,7 @@ namespace GVFS.Common.Maintenance
 
         public void Stop()
         {
+            this.packIndexDetectionCancellation.Cancel();
             lock (this.gitProcessLock)
             {
                 this.Stopping = true;
@@ -175,6 +178,13 @@ namespace GVFS.Common.Maintenance
             return this.Context.Repository?.LibGit2RepoInvoker?.GetConfigBoolOrDefault(
                 GVFSConstants.GitConfig.DetectInvalidPackIndexes, GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault)
                 ?? GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault;
+        }
+
+        protected virtual bool IsPackfileRecoveryEnabled()
+        {
+            return this.Context.Repository?.LibGit2RepoInvoker?.GetConfigBoolOrDefault(
+                GVFSConstants.GitConfig.EnablePackfileRecovery, GVFSConstants.GitConfig.EnablePackfileRecoveryDefault)
+                ?? GVFSConstants.GitConfig.EnablePackfileRecoveryDefault;
         }
 
         protected GitProcess.Result RunGitCommand(Func<GitProcess, GitProcess.Result> work, string gitCommand)
@@ -329,6 +339,10 @@ namespace GVFS.Common.Maintenance
             catch (StoppingException)
             {
                 // Part of shutdown, skipped commands have already been logged
+            }
+            catch (OperationCanceledException) when (this.PackIndexDetectionToken.IsCancellationRequested)
+            {
+                this.Context.Tracer.RelatedInfo(11502, "Pack index diagnosis canceled because maintenance stopped.");
             }
         }
 

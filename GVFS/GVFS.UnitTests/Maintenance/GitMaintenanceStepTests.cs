@@ -8,6 +8,7 @@ using GVFS.UnitTests.Category;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.FileSystem;
 using GVFS.UnitTests.Mock.Git;
+using GVFS.UnitTests.Prefetch;
 using Moq;
 using NUnit.Framework;
 using System;
@@ -47,6 +48,8 @@ namespace GVFS.UnitTests.Maintenance
                 () => new GitProcess.Result(trustIndexes.ToString().ToLowerInvariant(), "", 0));
             process.SetExpectedCommandResult(LibGit2Repo.GetConfigBoolArguments("gvfs.detect-invalid-pack-indexes"),
                 () => new GitProcess.Result(detectIndexes?.ToString().ToLowerInvariant() ?? "", "", detectIndexes.HasValue ? 0 : 1));
+            process.SetExpectedCommandResult(LibGit2Repo.GetConfigBoolArguments("gvfs.enable-packfile-recovery"),
+                () => new GitProcess.Result("true", "", 0));
             MockGVFSEnlistment enlistment = new MockGVFSEnlistment(process);
             Mock<PhysicalFileSystem> fileSystem = new Mock<PhysicalFileSystem>();
             fileSystem.Setup(value => value.EnumerateFiles(enlistment.GitPackRoot)).Returns(Array.Empty<string>());
@@ -63,6 +66,40 @@ namespace GVFS.UnitTests.Maintenance
             objects.Verify(value => value.TryDownloadPrefetchPacks(
                 process, -1, trustIndexes, out indexes, enabled ?? false), Times.Once);
             fileSystem.Verify(value => value.EnumerateFiles(enlistment.GitPackRoot), detectIndexes == true ? Times.Once() : Times.Never());
+        }
+
+        [Test]
+        public void HealthyEnabledCheckpointForwardsTimestampAndRunsStagingCleanup()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGitProcess process = new MockGitProcess();
+            foreach (string key in new[] { "gvfs.detect-invalid-pack-indexes", "gvfs.enable-packfile-recovery", "gvfs.trust-pack-indexes", "gvfs.validate-prefetch-packs" })
+            {
+                string value = key == "gvfs.validate-prefetch-packs" ? "false" : "true";
+                process.SetExpectedCommandResult(LibGit2Repo.GetConfigBoolArguments(key), () => new GitProcess.Result(value, "", 0));
+            }
+
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment(process);
+            Mock<PhysicalFileSystem> fileSystem = new Mock<PhysicalFileSystem>();
+            string index = Path.Combine(enlistment.GitPackRoot, "prefetch-1000-aaa.idx");
+            string pack = Path.ChangeExtension(index, ".pack");
+            PackTestData data = PackTestData.Create();
+            fileSystem.Setup(fs => fs.EnumerateFiles(enlistment.GitPackRoot)).Returns(new[] { pack, index });
+            fileSystem.Setup(fs => fs.GetAttributes(It.IsAny<string>())).Throws(new FileNotFoundException());
+            fileSystem.Setup(fs => fs.OpenFileStream(index, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.None, false))
+                .Returns(() => new MemoryStream(data.Index));
+            fileSystem.Setup(fs => fs.OpenFileStream(pack, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.None, false))
+                .Returns(() => new MemoryStream(data.Pack));
+            using GitRepo repository = new GitRepo(tracer, enlistment, fileSystem.Object, () => new PrefetchConfigRepo(tracer, false, true, true));
+            Mock<GitObjects> objects = new Mock<GitObjects>(tracer, enlistment, null, fileSystem.Object);
+            List<string> indexes = new List<string>();
+            objects.Setup(value => value.TryDownloadPrefetchPacks(process, 1000, true, out indexes, false)).Returns(false);
+            PrefetchStep step = new PrefetchStep(new GVFSContext(tracer, fileSystem.Object, repository, enlistment), objects.Object, requireCacheLock: false);
+
+            Assert.That(step.TryPrefetchCommitsAndTrees(out string _, process), Is.False);
+            objects.Verify(value => value.TryDownloadPrefetchPacks(process, 1000, true, out indexes, false), Times.Once);
+            objects.Verify(value => value.DeleteStaleTempPrefetchPackAndIdxs(), Times.Once);
+            objects.Verify(value => value.DeleteTemporaryFiles(), Times.Once);
         }
 
         [Test]

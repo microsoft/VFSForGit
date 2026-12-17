@@ -39,6 +39,7 @@ namespace GVFS.Common.Maintenance
         // the rest of this maintenance run - once reported, skip re-verifying every pack on each
         // subsequent failure in the same run rather than repeating an identical, already-known result.
         private bool reportedCorruptPacksWithRecoveryDisabled;
+        private bool independentRecoveryBlocked;
 
         public PackfileMaintenanceStep(
             GVFSContext context,
@@ -99,6 +100,7 @@ namespace GVFS.Common.Maintenance
 
         protected override void PerformMaintenance()
         {
+            this.independentRecoveryBlocked = false;
             using (ITracer activity = this.Context.Tracer.StartActivity(10243, this.Area, EventLevel.Informational, Keywords.Telemetry, metadata: null))
             {
                 // forceRun is only currently true for functional tests
@@ -120,12 +122,14 @@ namespace GVFS.Common.Maintenance
 
                 this.GetPackFilesInfo(out int beforeCount, out long beforeSize, out bool hasKeep);
                 bool detectionEnabled = this.IsPackIndexDetectionEnabled();
+                bool recoveryEnabled = (hasKeep || detectionEnabled)
+                    ? this.IsPackfileRecoveryEnabled() : GVFSConstants.GitConfig.EnablePackfileRecoveryDefault;
 
                 if (!hasKeep)
                 {
                     if (detectionEnabled)
                     {
-                        this.DetectExistingIndexFailure(activity, null, includeLegacyScan: true);
+                        this.ScanAndReportIndexFailure(activity, null, recoveryEnabled, includeLegacyScan: true);
                     }
 
                     activity.RelatedWarning(10246, this.CreateEventMetadata(), "Skipping pack maintenance due to no .keep file.");
@@ -137,7 +141,6 @@ namespace GVFS.Common.Maintenance
 
                 // Read the recovery kill switch while the repo is open. When disabled, we still detect and
                 // report corrupt packs but do not delete anything.
-                bool recoveryEnabled = this.IsPackfileRecoveryEnabled();
 
                 // A corrupt or truncated packfile in the shared object cache (e.g. introduced by a
                 // disk-full event) makes 'git multi-pack-index write' fail with "could not load pack N".
@@ -145,14 +148,17 @@ namespace GVFS.Common.Maintenance
                 // so recover on the write path too rather than pressing on with a broken cache.
                 GitProcess.Result writeResult = this.RunGitCommand((process) => process.WriteMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.WriteMultiPackIndex));
 
-                if (detectionEnabled && this.DetectExistingIndexFailure(activity, writeResult, includeLegacyScan: true))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, writeResult, recoveryEnabled, includeLegacyScan: true))
                 {
                     return;
                 }
 
                 if (!this.Stopping && writeResult.ExitCodeIsFailure)
                 {
-                    this.RepairMultiPackIndex(activity, writeResult, recoveryEnabled);
+                    if (this.RepairMultiPackIndex(activity, writeResult, recoveryEnabled, detectionEnabled))
+                    {
+                        return;
+                    }
                 }
 
                 // If a LibGit2Repo is active, then it may hold handles to the .idx and .pack files we want
@@ -167,7 +173,7 @@ namespace GVFS.Common.Maintenance
 
                 this.Context.Repository.OpenRepo();
 
-                if (detectionEnabled && this.DetectExistingIndexFailure(activity, expireResult))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, expireResult, recoveryEnabled))
                 {
                     return;
                 }
@@ -177,18 +183,21 @@ namespace GVFS.Common.Maintenance
 
                 GitProcess.Result verifyAfterExpire = this.RunGitCommand((process) => process.VerifyMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.VerifyMultiPackIndex));
 
-                if (detectionEnabled && this.DetectExistingIndexFailure(activity, verifyAfterExpire))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, verifyAfterExpire, recoveryEnabled))
                 {
                     return;
                 }
 
                 if (!this.Stopping && verifyAfterExpire.ExitCodeIsFailure)
                 {
-                    this.RepairMultiPackIndex(activity, verifyAfterExpire, recoveryEnabled);
+                    if (this.RepairMultiPackIndex(activity, verifyAfterExpire, recoveryEnabled, detectionEnabled))
+                    {
+                        return;
+                    }
                 }
 
                 GitProcess.Result repackResult = this.RunGitCommand((process) => process.MultiPackIndexRepack(this.Context.Enlistment.GitObjectsRoot, this.batchSize), nameof(GitProcess.MultiPackIndexRepack));
-                if (detectionEnabled && this.DetectExistingIndexFailure(activity, repackResult))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, repackResult, recoveryEnabled))
                 {
                     return;
                 }
@@ -196,14 +205,17 @@ namespace GVFS.Common.Maintenance
 
                 GitProcess.Result verifyAfterRepack = this.RunGitCommand((process) => process.VerifyMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.VerifyMultiPackIndex));
 
-                if (detectionEnabled && this.DetectExistingIndexFailure(activity, verifyAfterRepack))
+                if (detectionEnabled && this.ScanAndReportIndexFailure(activity, verifyAfterRepack, recoveryEnabled))
                 {
                     return;
                 }
 
                 if (!this.Stopping && verifyAfterRepack.ExitCodeIsFailure)
                 {
-                    this.RepairMultiPackIndex(activity, verifyAfterRepack, recoveryEnabled);
+                    if (this.RepairMultiPackIndex(activity, verifyAfterRepack, recoveryEnabled, detectionEnabled))
+                    {
+                        return;
+                    }
                 }
 
                 EventMetadata metadata = new EventMetadata();
@@ -228,39 +240,30 @@ namespace GVFS.Common.Maintenance
             }
         }
 
-        /// <summary>
-        /// Reads the <c>gvfs.enable-packfile-recovery</c> kill switch. Virtual so unit tests can
-        /// override it; the LibGit2 invoker is null in tests, in which case recovery defaults to enabled.
-        /// </summary>
-        protected virtual bool IsPackfileRecoveryEnabled()
-        {
-            LibGit2RepoInvoker repoInvoker = this.Context.Repository.LibGit2RepoInvoker;
-            if (repoInvoker == null)
-            {
-                return GVFSConstants.GitConfig.EnablePackfileRecoveryDefault;
-            }
-
-            return repoInvoker.GetConfigBoolOrDefault(
-                GVFSConstants.GitConfig.EnablePackfileRecovery,
-                GVFSConstants.GitConfig.EnablePackfileRecoveryDefault);
-        }
-
-        private bool DetectExistingIndexFailure(ITracer activity, GitProcess.Result result, bool includeLegacyScan = false)
+        private bool ScanAndReportIndexFailure(
+            ITracer activity, GitProcess.Result result, bool recoveryEnabled, bool includeLegacyScan = false)
         {
             IEnumerable<string> candidates = string.IsNullOrEmpty(result?.Errors)
                 ? Enumerable.Empty<string>()
                 : CorruptPackFileNamePattern.Matches(result.Errors).Cast<Match>()
+                    .Select(match => Path.ChangeExtension(match.Value, ".idx"))
+                    .Where(name => name.StartsWith("pack-", StringComparison.OrdinalIgnoreCase)
+                        || name.StartsWith(GVFSConstants.PrefetchPackPrefix + "-", StringComparison.OrdinalIgnoreCase))
+                    .Distinct(GVFSPlatform.Instance.Constants.PathComparer)
                     .Take(PackIndexDiagnostics.MaximumChecks + 1)
-                    .Select(match => Path.Combine(this.Context.Enlistment.GitPackRoot, Path.ChangeExtension(match.Value, ".idx")));
+                    .Select(name => Path.Combine(this.Context.Enlistment.GitPackRoot, name));
             ExistingPackIndexDiagnosis diagnosis = this.Context.PackIndexDiagnostics.Scan(
-                this.Context.Enlistment.GitPackRoot, candidates, includeLegacyScan || result?.ErrorsTruncated == true);
+                this.Context.Enlistment.GitPackRoot, candidates, includeLegacyScan || result?.ErrorsTruncated == true, this.PackIndexDetectionToken);
             if (diagnosis == null)
             {
                 return false;
             }
 
-            diagnosis.Report(activity, result == null ? "LegacyScan" : "MultiPackIndex", result?.ExitCode);
-            return true;
+            bool existingPackRecovery = result?.ExitCodeIsFailure == true
+                && ResultIndicatesCorruptPack(result) && diagnosis.Status == ExistingPackIndexStatus.InvalidPack;
+            bool stop = !diagnosis.IsAdvisory && !existingPackRecovery;
+            diagnosis.Report(activity, diagnosis.Source, result?.ExitCode, recoveryEnabled, operationStopped: stop);
+            return stop;
         }
 
         private static bool ResultIndicatesCorruptPack(GitProcess.Result result)        {
@@ -304,23 +307,26 @@ namespace GVFS.Common.Maintenance
         /// Detect the corrupt pack(s) - and, when recovery is enabled, remove them - then delete and
         /// regenerate the MIDX from the packs that remain (fast path, no full repack).
         /// </summary>
-        private void RepairMultiPackIndex(ITracer activity, GitProcess.Result failure, bool recoveryEnabled)
+        private bool RepairMultiPackIndex(ITracer activity, GitProcess.Result failure, bool recoveryEnabled, bool independentlyValidateFailures)
         {
             bool prefetchRestoreNeeded = false;
 
             if (!this.Stopping && ResultIndicatesCorruptPack(failure))
             {
-                this.DetectAndRemoveCorruptPacks(activity, recoveryEnabled, out prefetchRestoreNeeded, failure.Errors);
+                this.DetectAndRemoveCorruptPacks(
+                    activity, recoveryEnabled, out prefetchRestoreNeeded, failure.Errors, independentlyValidateFailures);
             }
 
             // Delete the (now stale) multi-pack-index and rebuild it from the packs that remain. This is
             // non-destructive and runs regardless of the recovery kill switch.
             this.LogErrorAndRewriteMultiPackIndex(activity);
 
-            if (prefetchRestoreNeeded && !this.Stopping)
+            if (prefetchRestoreNeeded && !this.Stopping && !this.independentRecoveryBlocked)
             {
                 this.RequestPrefetchRestore(activity);
             }
+
+            return this.independentRecoveryBlocked;
         }
 
         /// <summary>
@@ -333,7 +339,9 @@ namespace GVFS.Common.Maintenance
         /// timestamp advance past it so a later prefetch never backfills the gap.
         /// </summary>
         // public only for unit tests
-        public void DetectAndRemoveCorruptPacks(ITracer activity, bool recoveryEnabled, out bool prefetchRestoreNeeded, string failureErrors = null)
+        public void DetectAndRemoveCorruptPacks(
+            ITracer activity, bool recoveryEnabled, out bool prefetchRestoreNeeded, string failureErrors = null,
+            bool independentlyValidateFailures = false)
         {
             prefetchRestoreNeeded = false;
 
@@ -366,10 +374,16 @@ namespace GVFS.Common.Maintenance
                 activity,
                 recoveryEnabled,
                 idxItemsToVerify,
+                independentlyValidateFailures,
                 out corruptNonPrefetchIdxPaths,
                 out minCorruptPrefetchTimestamp);
 
             if (this.Stopping)
+            {
+                return;
+            }
+
+            if (this.independentRecoveryBlocked)
             {
                 return;
             }
@@ -382,6 +396,7 @@ namespace GVFS.Common.Maintenance
                     activity,
                     recoveryEnabled,
                     packDirContents,
+                    independentlyValidateFailures,
                     out corruptNonPrefetchIdxPaths,
                     out minCorruptPrefetchTimestamp);
 
@@ -472,7 +487,11 @@ namespace GVFS.Common.Maintenance
                 this.Context.Repository.OpenRepo();
             }
 
-            prefetchRestoreNeeded = corruptPrefetchPackRemoved;
+            ExistingPackIndexDiagnosis remainingFailure = independentlyValidateFailures
+                ? this.Context.PackIndexDiagnostics.ObserveLegacyRecovery(this.Context.Enlistment.GitPackRoot, this.PackIndexDetectionToken)
+                : null;
+            remainingFailure?.Report(activity, PackIndexDiagnosisSource.RecoveryVerification, recoveryEnabled: recoveryEnabled);
+            prefetchRestoreNeeded = corruptPrefetchPackRemoved && remainingFailure == null;
         }
 
         /// <summary>
@@ -524,6 +543,7 @@ namespace GVFS.Common.Maintenance
             ITracer activity,
             bool recoveryEnabled,
             List<DirectoryItemInfo> idxItemsToVerify,
+            bool independentlyValidateFailures,
             out List<string> corruptNonPrefetchIdxPaths,
             out long? minCorruptPrefetchTimestamp)
         {
@@ -563,6 +583,24 @@ namespace GVFS.Common.Maintenance
                 if (verifyPackResult.ExitCodeIsSuccess)
                 {
                     continue;
+                }
+
+                if (independentlyValidateFailures)
+                {
+                    ExistingPackIndexDiagnosis diagnosis = this.Context.PackIndexDiagnostics.CheckCandidate(idxPath, this.PackIndexDetectionToken);
+                    if (diagnosis.Status != ExistingPackIndexStatus.InvalidPack)
+                    {
+                        this.independentRecoveryBlocked = true;
+                        if (diagnosis.IsValid)
+                        {
+                            diagnosis = new ExistingPackIndexDiagnosis(idxPath, ExistingPackIndexStatus.UnverifiedPackFailure,
+                                PackIndexValidationLevel.Checksum,
+                                "Git verification failed, but the read-only checks do not establish malformed pack bytes.");
+                        }
+                        diagnosis.Report(activity, PackIndexDiagnosisSource.RecoveryVerification,
+                            verifyPackResult.ExitCode, recoveryEnabled);
+                        return new HashSet<string>(GVFSPlatform.Instance.Constants.PathComparer);
+                    }
                 }
 
                 long? prefetchTimestamp = GetPrefetchTimestamp(info.Name);

@@ -10,24 +10,38 @@ namespace GVFS.Common.Git
     {
         Valid,
         InvalidIndex,
+        PairMismatch,
         UnsupportedIndex,
         InvalidPack,
         UnsupportedPack,
         MissingIndex,
         MissingPack,
+        MissingDirectory,
         Incomplete,
         AccessDenied,
         SharingViolation,
         DeviceUnavailable,
         IoFailure,
+        UnverifiedPackFailure,
         Deferred,
+    }
+
+    public enum PackIndexDiagnosisSource
+    {
+        Unknown,
+        GitDiagnostic,
+        LegacyScan,
+        KnownFailure,
+        PrefetchCheckpoint,
+        RecoveryVerification,
     }
 
     public sealed class ExistingPackIndexDiagnosis
     {
         internal ExistingPackIndexDiagnosis(
             string indexPath, ExistingPackIndexStatus status, PackIndexValidationLevel level, string error = null,
-            string failedPath = null, Exception exception = null, long indexLength = 0)
+            string failedPath = null, Exception exception = null, long indexLength = 0,
+            PackIndexDiagnosisSource source = PackIndexDiagnosisSource.Unknown, bool isAdvisory = false)
         {
             this.IndexPath = indexPath;
             this.Status = status;
@@ -36,6 +50,8 @@ namespace GVFS.Common.Git
             this.FailedPath = failedPath ?? indexPath;
             this.Exception = exception;
             this.IndexLength = indexLength;
+            this.Source = source;
+            this.IsAdvisory = isAdvisory;
         }
 
         public string IndexPath { get; }
@@ -45,11 +61,17 @@ namespace GVFS.Common.Git
         public string FailedPath { get; }
         public Exception Exception { get; }
         public long IndexLength { get; }
+        public PackIndexDiagnosisSource Source { get; }
+        public bool IsAdvisory { get; }
         public bool IsValid => this.Status == ExistingPackIndexStatus.Valid;
 
-        public string Description => $"Pack index diagnosis for '{this.FailedPath}': {this.Status}. {this.Error}";
+        public string Description => $"Pack index diagnosis for '{this.FailedPath}': {this.Status}. {this.Error} " +
+            $"Check the logs. To restore legacy behavior, run 'git config --local {GVFSConstants.GitConfig.DetectInvalidPackIndexes} false'. " +
+            "This does not repair files.";
 
-        public void Report(ITracer tracer, string source, int? gitExitCode = null)
+        public void Report(
+            ITracer tracer, PackIndexDiagnosisSource source, int? gitExitCode = null,
+            bool? recoveryEnabled = null, bool operationStopped = true)
         {
             EventMetadata metadata = new EventMetadata
             {
@@ -57,10 +79,13 @@ namespace GVFS.Common.Git
                 { "Index", Path.GetFileName(this.IndexPath) },
                 { "FailureCategory", this.Status.ToString() },
                 { "ValidationLevel", this.Level.ToString() },
-                { "Source", source },
+                { "Source", source.ToString() },
                 { "GitExitCode", gitExitCode },
                 { "DetectionEnabled", true },
                 { "AutomaticIndexRepairEnabled", false },
+                { "PackfileRecoveryEnabled", recoveryEnabled },
+                { "OperationStopped", operationStopped },
+                { "CoverageOnly", this.IsAdvisory && this.Status == ExistingPackIndexStatus.Deferred },
                 { "PackChecksumVerified", false },
                 { "Reason", this.Error },
             };
@@ -68,13 +93,20 @@ namespace GVFS.Common.Git
             {
                 metadata.Add("Exception", this.Exception.ToString());
                 metadata.Add("HResult", this.Exception.HResult);
-                if ((this.Exception.HResult & unchecked((int)0xffff0000)) == unchecked((int)0x80070000))
+                int? nativeError = HydrationFailureDiagnostics.TryGetWin32ErrorCode(this.Exception.HResult);
+                if (nativeError.HasValue)
                 {
-                    metadata.Add("NativeError", this.Exception.HResult & 0xffff);
+                    metadata.Add("NativeError", nativeError.Value);
                 }
             }
 
-            tracer.RelatedWarning(11501, metadata, "Existing pack index checks stopped the operation. No automatic index repair occurred.", Keywords.Telemetry);
+            tracer.RelatedWarning(11501, metadata, "Existing pack index diagnosis. No automatic index repair occurred.", Keywords.Telemetry);
+        }
+
+        internal ExistingPackIndexDiagnosis WithSource(PackIndexDiagnosisSource source, bool isAdvisory = false)
+        {
+            return new ExistingPackIndexDiagnosis(this.IndexPath, this.Status, this.Level, this.Error,
+                this.FailedPath, this.Exception, this.IndexLength, source, isAdvisory);
         }
     }
 
@@ -105,6 +137,11 @@ namespace GVFS.Common.Git
                 path = indexPath;
                 using Stream index = fileSystem.OpenFileStream(
                     indexPath, FileMode.Open, FileAccess.Read, FileShare.Read, callFlushFileBuffers: false);
+                if (!index.CanRead || !index.CanSeek)
+                {
+                    return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.UnsupportedIndex, level,
+                        "The path does not identify a readable, seekable index file.");
+                }
                 if (index.Length > maximumIndexLength)
                 {
                     return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.Deferred, level,
@@ -123,6 +160,11 @@ namespace GVFS.Common.Git
                 missingStatus = ExistingPackIndexStatus.MissingPack;
                 using Stream pack = fileSystem.OpenFileStream(
                     path, FileMode.Open, FileAccess.Read, FileShare.Read, callFlushFileBuffers: false);
+                if (!pack.CanRead || !pack.CanSeek)
+                {
+                    return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.UnsupportedPack, level,
+                        "The path does not identify a readable, seekable pack file.", path);
+                }
                 PackFileValidationResult packResult = PackFileValidator.ReadMetadata(pack, cancellationToken);
                 if (packResult.Status != PackValidationStatus.Valid)
                 {
@@ -136,7 +178,7 @@ namespace GVFS.Common.Git
                     packResult.Metadata, cancellationToken);
                 if (association.Status != PackValidationStatus.Valid)
                 {
-                    return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.InvalidIndex, level, association.Error);
+                    return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.PairMismatch, level, association.Error);
                 }
 
                 return new ExistingPackIndexDiagnosis(indexPath, ExistingPackIndexStatus.Valid, level, indexLength: index.Length);
@@ -149,7 +191,12 @@ namespace GVFS.Common.Git
 
         internal static ExistingPackIndexStatus Classify(Exception exception, ExistingPackIndexStatus missingStatus)
         {
-            if (exception is FileNotFoundException || exception is DirectoryNotFoundException)
+            if (exception is DirectoryNotFoundException)
+            {
+                return ExistingPackIndexStatus.MissingDirectory;
+            }
+
+            if (exception is FileNotFoundException)
             {
                 return missingStatus;
             }
@@ -159,9 +206,10 @@ namespace GVFS.Common.Git
                 return ExistingPackIndexStatus.AccessDenied;
             }
 
-            if ((exception.HResult & unchecked((int)0xffff0000)) == unchecked((int)0x80070000))
+            int? nativeError = HydrationFailureDiagnostics.TryGetWin32ErrorCode(exception.HResult);
+            if (nativeError.HasValue)
             {
-                return (exception.HResult & 0xffff) switch
+                return nativeError.Value switch
                 {
                     5 => ExistingPackIndexStatus.AccessDenied,
                     32 or 33 => ExistingPackIndexStatus.SharingViolation,
