@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using Win32Exception = System.ComponentModel.Win32Exception;
 
 namespace GVFS.UnitTests.Hooks
@@ -29,7 +30,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase("status")]
         public void BuiltInsDoNotQueryAliasesOrSearchPath(string command)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 command,
                 () => throw new AssertionException("A built-in must not query aliases."),
                 SearchPath,
@@ -45,7 +46,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase(@"git-tools\command")]
         public void ExternalPathsDoNotQueryAliases(string command)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 command,
                 () => throw new AssertionException("An external path must not query aliases."),
                 SearchPath,
@@ -76,7 +77,7 @@ namespace GVFS.UnitTests.Hooks
         public void AliasKeysThatGitExpandsSkipTheOuterLock(string hookCommand, string aliasKeys)
         {
             int queries = 0;
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 hookCommand,
                 () =>
                 {
@@ -108,7 +109,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase("git-co", "", 1)]
         public void AliasKeysThatGitDoesNotExpandKeepTheLock(string hookCommand, string aliasKeys, int exitCode)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 hookCommand,
                 () => new ProcessResult(aliasKeys, "13:00:00.000000 git.c:1 trace: built-in: git config\n", exitCode),
                 SearchPath,
@@ -127,7 +128,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase("git-git-prefixed", @"mock:\tools\git-git-prefixed")]
         public void ProgramsTakePrecedenceWithoutAnAliasQuery(string hookCommand, string programPath)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 hookCommand,
                 () => throw new AssertionException("A program must not query aliases."),
                 SearchPath,
@@ -143,7 +144,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase(@"mock:\tools\git-co", true)]
         public void DirectoriesMatchOnlyTheExeCandidate(string directoryPath, bool isAliasExpected)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => new ProcessResult("alias.co\n", string.Empty, 0),
                 @"mock:\tools",
@@ -159,7 +160,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase(1)]
         public void UnreadConfigIsAFailure(int exitCode)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => new ProcessResult(string.Empty, UnreadConfigErrors, exitCode),
                 SearchPath,
@@ -176,7 +177,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase(1, "alias.co\n")]
         public void FailedAliasQueriesNeverGrantAnAliasExemption(int exitCode, string output)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => new ProcessResult(output, "config read failed", exitCode),
                 SearchPath,
@@ -201,7 +202,7 @@ namespace GVFS.UnitTests.Hooks
                 new UnauthorizedAccessException("Access denied"),
             })
             {
-                GitCommandResolver.TryIsAlias(
+                TryIsAlias(
                     "git-co",
                     () => throw failure,
                     SearchPath,
@@ -227,7 +228,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase("")]
         public void MissingSearchPathIsAFailure(string searchPath)
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => throw new AssertionException("An empty PATH must not query aliases."),
                 searchPath,
@@ -243,7 +244,7 @@ namespace GVFS.UnitTests.Hooks
         public void SearchPathUsesRawEntriesAndSkipsEmptyEntries()
         {
             List<string> candidates = new List<string>();
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => new ProcessResult("alias.co\n", string.Empty, 0),
                 @"; spaced ;relative tools;;mock:\tools\;",
@@ -272,7 +273,7 @@ namespace GVFS.UnitTests.Hooks
             // Git builds "<entry>\<command>.exe" in a 260-byte buffer. 259 bytes and the NUL fit.
             string directory = @"mock:\" + new string('d', 242);
             List<string> candidates = new List<string>();
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => new ProcessResult("alias.co\n", string.Empty, 0),
                 directory,
@@ -293,7 +294,7 @@ namespace GVFS.UnitTests.Hooks
         public void CandidatesLongerThanGitsPathBufferAreFailures(int directoryLength, string filler)
         {
             string directory = @"mock:\" + (filler.Length == 0 ? new string('d', directoryLength) : string.Concat(System.Linq.Enumerable.Repeat(filler, directoryLength)));
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => throw new AssertionException("A failed PATH search must not query aliases."),
                 @"mock:\tools-without-co;" + directory + @";mock:\tools",
@@ -308,7 +309,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase]
         public void ProgramsFoundBeforeALongEntryDoNotFail()
         {
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co",
                 () => throw new AssertionException("A program must not query aliases."),
                 @"mock:\tools;mock:\" + new string('d', 300),
@@ -324,7 +325,7 @@ namespace GVFS.UnitTests.Hooks
         public void ExecutableSuffixDoesNotAddASecondExtension()
         {
             List<string> candidates = new List<string>();
-            GitCommandResolver.TryIsAlias(
+            TryIsAlias(
                 "git-co.EXE",
                 () => new ProcessResult("alias.co.exe\n", string.Empty, 0),
                 @"mock:\tools",
@@ -418,19 +419,134 @@ namespace GVFS.UnitTests.Hooks
         }
 
         [TestCase]
-        public void ConfigBoolQueryUsesTheParentGit()
+        public void ConfigEntriesQueryUsesTheParentGit()
         {
             const string ParentGit = @"mock:\custom git\bin\git.exe";
-            ProcessStartInfo query = GitCommandResolver.CreateConfigBoolQuery(ParentGit, "gvfs.show-hydration-status");
+            ProcessStartInfo query = GitCommandResolver.CreateConfigEntriesQuery(ParentGit, "^(gvfs\\.show-hydration-status)$");
 
             query.FileName.ShouldEqual(ParentGit);
             query.UseShellExecute.ShouldBeFalse();
             query.RedirectStandardInput.ShouldBeTrue();
             query.RedirectStandardOutput.ShouldBeTrue();
             query.RedirectStandardError.ShouldBeTrue();
-            query.ArgumentList.ShouldMatchInOrder("config", "--type=bool", "gvfs.show-hydration-status");
+            query.ArgumentList.ShouldMatchInOrder("config", "--includes", "--null", "--get-regexp", "--", "^(gvfs\\.show-hydration-status)$");
             query.Environment["COMMAND_HOOK_LOCK"].ShouldEqual("true");
             query.Environment["LC_ALL"].ShouldEqual("C");
+        }
+
+        [TestCase("co", new[] { "alias.co", "alias..co", "alias.co.command" })]
+        [TestCase("Git-Prefixed2", new[] { "alias.Git-Prefixed2", "alias..Git-Prefixed2", "alias.Git-Prefixed2.command" })]
+        [TestCase("caf\u00e9", new[] { "alias.caf\u00e9.command" })]
+        [TestCase("2fa", new[] { "alias.2fa.command" })]
+        [TestCase("a_b", new[] { "alias.a_b.command" })]
+        [TestCase("-x", new[] { "alias.-x.command" })]
+        [TestCase("r\rdemo", new[] { "alias.r\rdemo.command" })]
+        [TestCase("co\nx", new string[0])]
+        [TestCase("co\0x", new string[0])]
+        [TestCase("", new string[0])]
+        public void AliasKeyNamesCoverEveryKeyThatCanNameACommandWithoutADot(string command, string[] expected)
+        {
+            GitCommandResolver.GetAliasKeyNames(command).ShouldMatchInOrder(expected);
+        }
+
+        [TestCase("a.b")]
+        [TestCase(".review")]
+        public void AliasKeyNamesForACommandWithADotRequireTheKeyList(string command)
+        {
+            GitCommandResolver.GetAliasKeyNames(command).ShouldBeNull();
+        }
+
+        [TestCase]
+        public void ConfigEntriesParseGitNullOutput()
+        {
+            GitCommandResolver.TryParseConfigEntries(
+                new ProcessResult("gvfs.a\ntrue\0gvfs.flag\0gvfs.a\nline1\nline2\0", string.Empty, 0),
+                out Dictionary<string, List<string>> entries,
+                out string error).ShouldBeTrue(error);
+
+            entries["gvfs.a"].ShouldMatchInOrder("true", "line1\nline2");
+            Assert.That(entries["gvfs.flag"], Is.EqualTo(new string[] { null }));
+        }
+
+        [TestCase(1, "", "", true)]
+        [TestCase(1, "", "13:00:00.000000 git.c:1 trace: built-in: git config\n", true)]
+        [TestCase(1, "", "warning: unable to access 'x': Permission denied\n", false)]
+        [TestCase(128, "", "fatal: bad config\n", false)]
+        [TestCase(0, "gvfs.a\ntrue", "", false)]
+        public void ConfigEntriesReportGitFailuresAndIncompleteOutput(int exitCode, string output, string errors, bool succeeds)
+        {
+            GitCommandResolver.TryParseConfigEntries(
+                new ProcessResult(output, errors, exitCode),
+                out Dictionary<string, List<string>> entries,
+                out string error).ShouldEqual(succeeds);
+
+            if (succeeds)
+            {
+                entries.Count.ShouldEqual(0);
+            }
+            else
+            {
+                error.ShouldNotBeNull();
+            }
+        }
+
+        internal static GitCommandResolver.TryReadAliasKeys ReadFromGitOutput(Func<ProcessResult> readAliasKeys)
+        {
+            return (string command, out IEnumerable<string> keys, out string error) =>
+                GitCommandResolver.TryParseAliasKeyOutput(readAliasKeys(), out keys, out error);
+        }
+
+        /// <summary>
+        /// Runs <see cref="GitCommandResolver.TryIsAlias"/> with the git.exe list of alias keys. For a
+        /// command without a dot, also runs it with the keys that a name lookup finds in the same
+        /// config, and checks that both give the same result.
+        /// </summary>
+        private static bool TryIsAlias(
+            string hookCommand,
+            Func<ProcessResult> readAliasKeys,
+            string searchPath,
+            Func<string, uint> getFileAttributes,
+            out bool isAlias,
+            out string error)
+        {
+            ProcessResult listed = null;
+            bool result = GitCommandResolver.TryIsAlias(
+                hookCommand, ReadFromGitOutput(() => listed = readAliasKeys()), searchPath, getFileAttributes, out isAlias, out error);
+            string command = hookCommand.StartsWith("git-", StringComparison.Ordinal) ? hookCommand.Substring("git-".Length) : null;
+            string[] names = command == null ? null : GitCommandResolver.GetAliasKeyNames(command);
+            if (result && listed != null && names != null)
+            {
+                HashSet<string> configured = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string key in listed.Output.Split('\n'))
+                {
+                    try
+                    {
+                        configured.Add(GVFS.Common.Git.GitConfigSnapshot.NormalizeName(key));
+                    }
+                    catch (ArgumentException)
+                    {
+                        // git.exe never lists an invalid key. The test lists some to check the key matching.
+                    }
+                }
+
+                // The key list was read, so the PATH search found no program.
+                GitCommandResolver.TryIsAlias(
+                    hookCommand,
+                    (string name, out IEnumerable<string> keys, out string readError) =>
+                    {
+                        name.ShouldEqual(command);
+                        keys = names.Where(candidate => configured.Contains(GVFS.Common.Git.GitConfigSnapshot.NormalizeName(candidate))).ToArray();
+                        readError = null;
+                        return true;
+                    },
+                    searchPath,
+                    path => GitCommandResolver.InvalidFileAttributes,
+                    out bool lookupIsAlias,
+                    out string lookupError).ShouldBeTrue(lookupError);
+                lookupIsAlias.ShouldEqual(isAlias, "The name lookup and the key list disagree for " + hookCommand);
+            }
+
+            return result;
         }
     }
 }

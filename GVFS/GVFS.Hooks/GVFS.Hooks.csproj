@@ -29,6 +29,15 @@
     <Compile Include="..\GVFS.Common\Git\GitConfigEnvironment.cs">
       <Link>Common\Git\GitConfigEnvironment.cs</Link>
     </Compile>
+    <Compile Include="..\GVFS.Common\Git\GitConfigProcessException.cs">
+      <Link>Common\Git\GitConfigProcessException.cs</Link>
+    </Compile>
+    <Compile Include="..\GVFS.Common\Git\GitConfigReader.cs">
+      <Link>Common\Git\GitConfigReader.cs</Link>
+    </Compile>
+    <Compile Include="..\GVFS.Common\Git\GitConfigSnapshot.cs">
+      <Link>Common\Git\GitConfigSnapshot.cs</Link>
+    </Compile>
     <Compile Include="..\GVFS.Common\Git\GitConfigHelper.cs">
       <Link>Common\Git\GitConfigHelper.cs</Link>
     </Compile>

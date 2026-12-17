@@ -226,9 +226,12 @@ namespace GVFS.Common.Git
             return section.All(character => IsAsciiLetterOrDigit(character) || character == '-');
         }
 
-        private static bool IsKeyName(string key)
+        /// <summary>
+        /// True for a non-empty config variable name: an ASCII letter, then ASCII letters, digits, or '-'.
+        /// </summary>
+        internal static bool IsKeyName(string key)
         {
-            return char.IsAsciiLetter(key[0]) && key.All(character => IsAsciiLetterOrDigit(character) || character == '-');
+            return key.Length > 0 && char.IsAsciiLetter(key[0]) && key.All(character => IsAsciiLetterOrDigit(character) || character == '-');
         }
 
         private static bool IsAsciiLetterOrDigit(char character)
