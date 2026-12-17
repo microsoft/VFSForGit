@@ -160,6 +160,7 @@ Completed pairs remain staged until publication, so they become visible later du
 After all completions settle, the client deletes only this attempt's owned unpublished staging files.
 Cleanup errors stop retries.
 Failed partial publications retain their existing incomplete markers and recovery state.
+Conservative marker retention can leave an empty marker after rollback removes the pair.
 An incomplete supplied-index transfer requires a new download of the current pair in both trust modes.
 An abrupt process stop during response parsing can require a new download of complete predecessor pairs.
 

@@ -1169,7 +1169,7 @@ namespace GVFS.Common.Git
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception || ex is RetryableException)
             {
                 Exception failure = ex is RetryableException ? ex : new FileWriteException("Failed to read the staged pack.", ex);
-                // Retain the pack so existing pack-based stale cleanup can discover the staged pair.
+                // Attempt cleanup removes owned staging files after all completions settle.
                 this.TraceTempFileFailure(
                     activity, packTempPath, failure, "PackValidation", status,
                     FileWriteException.IsLocalFailure(failure) ? "AbortLocalIO" : "RejectPack");
