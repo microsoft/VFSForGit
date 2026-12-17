@@ -409,6 +409,7 @@ namespace GVFS.UnitTests.Git
             TaskCompletionSource<bool> packCleaned = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<bool> indexClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource<bool> releaseIndex = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int prematureIndexDeletion = 0;
             CompletionFileSystem fileSystem = new CompletionFileSystem
             {
                 WriterOpened = path =>
@@ -429,6 +430,8 @@ namespace GVFS.UnitTests.Git
                 FileDeleted = path =>
                 {
                     if (path.EndsWith(".pack", StringComparison.Ordinal)) packCleaned.TrySetResult(true);
+                    if (path.EndsWith(".idx", StringComparison.Ordinal) && !indexClosed.Task.IsCompleted)
+                        Interlocked.Exchange(ref prematureIndexDeletion, 1);
                 },
                 WriterClosed = path =>
                 {
@@ -452,6 +455,7 @@ namespace GVFS.UnitTests.Git
             }
             Assert.That(succeeded, Is.False);
             Assert.That(indexOpened.Task.IsCompletedSuccessfully, Is.True);
+            Assert.That(Volatile.Read(ref prematureIndexDeletion), Is.Zero);
             Assert.That(fileSystem.Paths.Any(path => path.Contains("tempPacks", StringComparison.Ordinal)), Is.False);
             Assert.That(fileSystem.Moves, Is.Empty);
             Assert.That(indexes, Is.Empty);
