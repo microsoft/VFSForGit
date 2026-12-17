@@ -17,6 +17,12 @@ namespace GVFS.Virtualization.Projection
         {
             public const int PageSize = 512 * 1024;
 
+            private const int IndexHeaderLength = 12;
+
+            // Version 4: 40 bytes of stat data and mode, a 20-byte id, 2 bytes of flags, and at
+            // least 1 byte each for the prefix length and the NUL of the path.
+            private const int MinimumEntryLength = 64;
+
             private const ushort ExtendedBit = 0x4000;
             private const ushort SkipWorktreeBit = 0x4000;
             private const byte PathSeparatorByte = (byte)'/';
@@ -24,6 +30,10 @@ namespace GVFS.Virtualization.Projection
             private Stream indexStream;
             private byte[] page;
             private int nextByteIndex;
+
+            // The number of bytes of the stream in the page. Only the last page of the stream is
+            // shorter than PageSize. The bytes after it are left from an earlier page.
+            private int pageLength;
 
             private GitIndexProjection projection;
 
@@ -494,6 +504,14 @@ namespace GVFS.Virtualization.Projection
                 }
 
                 uint entryCount = this.ReadFromIndexHeader();
+                this.ThrowIfPastEndOfStream(entryIndex: 0, entryCount);
+
+                // The header count sizes the pools below, so reject a count that the stream
+                // cannot hold before the allocation.
+                if (indexStream.CanSeek && entryCount > (indexStream.Length - IndexHeaderLength) / MinimumEntryLength)
+                {
+                    throw new InvalidDataException($"The git index header declares {entryCount} entries, but the file has only {indexStream.Length} bytes. The file is truncated.");
+                }
 
                 // Don't want to flood the logs on large indexes so only log every 500ms
                 const int LoggingTicksThreshold = 500;
@@ -530,7 +548,7 @@ namespace GVFS.Virtualization.Projection
                                     typeAndMode.Mode != FileMode644 &&
                                     typeAndMode.Mode != FileMode664)
                                 {
-                                    throw new InvalidDataException($"Invalid file mode {typeAndMode.GetModeAsOctalString()} found for regular file in index");
+                                    throw this.CreateEntryException(i, entryCount, $"Invalid file mode {typeAndMode.GetModeAsOctalString()} found for regular file in index");
                                 }
 
                                 break;
@@ -539,7 +557,7 @@ namespace GVFS.Virtualization.Projection
                             case FileType.GitLink:
                                 if (typeAndMode.Mode != 0)
                                 {
-                                    throw new InvalidDataException($"Invalid file mode {typeAndMode.GetModeAsOctalString()} found for link file({typeAndMode.Type:X}) in index");
+                                    throw this.CreateEntryException(i, entryCount, $"Invalid file mode {typeAndMode.GetModeAsOctalString()} found for link file({typeAndMode.Type:X}) in index");
                                 }
 
                                 break;
@@ -549,13 +567,13 @@ namespace GVFS.Virtualization.Projection
                                 // after the parser reads its path.
                                 if (typeAndMode.Mode != 0)
                                 {
-                                    throw new InvalidDataException($"Invalid file mode {typeAndMode.GetModeAsOctalString()} found for sparse directory in index");
+                                    throw this.CreateEntryException(i, entryCount, $"Invalid file mode {typeAndMode.GetModeAsOctalString()} found for sparse directory in index");
                                 }
 
                                 break;
 
                             default:
-                                throw new InvalidDataException($"Invalid file type {typeAndMode.Type:X} found in index");
+                                throw this.CreateEntryException(i, entryCount, $"Invalid file type {typeAndMode.Type:X} found in index");
                         }
 
                         resuableParsedIndexEntry.TypeAndMode = typeAndMode;
@@ -572,7 +590,7 @@ namespace GVFS.Virtualization.Projection
                     ushort flags = this.ReadUInt16();
                     if (flags == 0)
                     {
-                        throw new InvalidDataException("Invalid flags found in index");
+                        throw this.CreateEntryException(i, entryCount, "Invalid flags found in index");
                     }
 
                     resuableParsedIndexEntry.MergeState = (MergeStage)((flags >> 12) & 3);
@@ -587,10 +605,23 @@ namespace GVFS.Virtualization.Projection
                     }
 
                     int replaceLength = this.ReadReplaceLength();
+                    if (replaceLength > previousPathLength)
+                    {
+                        throw this.CreateEntryException(i, entryCount, $"Invalid path prefix length {replaceLength} found in index");
+                    }
+
                     resuableParsedIndexEntry.ReplaceIndex = previousPathLength - replaceLength;
                     int bytesToRead = resuableParsedIndexEntry.PathLength - resuableParsedIndexEntry.ReplaceIndex + 1;
                     this.ReadPath(resuableParsedIndexEntry, resuableParsedIndexEntry.ReplaceIndex, bytesToRead);
                     previousPathLength = resuableParsedIndexEntry.PathLength;
+                    this.ThrowIfPastEndOfStream(i, entryCount);
+
+                    // A path of 4095 bytes or more stores 0xFFF as its length, and Git finds its
+                    // end at the NUL. This parser supports only shorter paths.
+                    if (resuableParsedIndexEntry.PathBuffer[resuableParsedIndexEntry.PathLength] != 0)
+                    {
+                        throw this.CreateEntryException(i, entryCount, $"The path of entry {i} of the git index is 4095 bytes or longer, or it does not end with NUL.");
+                    }
 
                     this.HandleSparseDirectoryEntry(resuableParsedIndexEntry, sparseDirectoryHandling, parseMode);
 
@@ -614,12 +645,48 @@ namespace GVFS.Virtualization.Projection
 
             private void ReadNextPage()
             {
-                // Last page may be smaller than PageSize; partial fill is safe because
-                // the parser stops after entryCount entries and never reads stale bytes.
-#pragma warning disable CA2022 // Avoid inexact read
-                this.indexStream.Read(this.page, 0, PageSize);
-#pragma warning restore CA2022
+                // The parser reads a page only when it needs more bytes. So a stream without more
+                // bytes is a truncated index, and a short page is the end of the stream.
+                this.pageLength = this.indexStream.ReadAtLeast(this.page, PageSize, throwOnEndOfStream: false);
+                if (this.pageLength == 0)
+                {
+                    throw new InvalidDataException("The git index ends before its last entry. The file is truncated.");
+                }
+
+                // Zeros, not the bytes of an earlier page, after the end of the stream.
+                if (this.pageLength < PageSize)
+                {
+                    Array.Clear(this.page, this.pageLength, PageSize - this.pageLength);
+                }
+
                 this.nextByteIndex = 0;
+            }
+
+            /// <summary>
+            /// Throw if the parser read past the end of the stream. The header declares the number
+            /// of entries, so without this check the parser reads the bytes that an earlier page
+            /// left in the buffer as entries when the file is truncated.
+            /// </summary>
+            /// <remarks>
+            /// <see cref="InvalidDataException"/>, not an <see cref="IOException"/>: the callers
+            /// retry an <see cref="IOException"/>, and a truncated file stays truncated.
+            /// </remarks>
+            /// <summary>
+            /// Create the exception for an entry that is not valid. If the parser read past the end
+            /// of the stream, the file is truncated, and that is the error.
+            /// </summary>
+            private InvalidDataException CreateEntryException(int entryIndex, uint entryCount, string message)
+            {
+                this.ThrowIfPastEndOfStream(entryIndex, entryCount);
+                return new InvalidDataException(message);
+            }
+
+            private void ThrowIfPastEndOfStream(int entryIndex, uint entryCount)
+            {
+                if (this.nextByteIndex > this.pageLength)
+                {
+                    throw new InvalidDataException($"The git index ends in entry {entryIndex} of {entryCount}. The file is truncated.");
+                }
             }
 
             private int ReadReplaceLength()

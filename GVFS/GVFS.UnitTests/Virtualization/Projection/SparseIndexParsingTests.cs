@@ -204,6 +204,71 @@ namespace GVFS.UnitTests.Virtualization.Projection
 
         [TestCase]
         [Category(CategoryConstants.ExceptionExpected)]
+        public void BuildProjectionRejectsATruncatedIndex()
+        {
+            // The parser reads pages, and an earlier parse leaves its bytes in the page. So without
+            // a check, a truncated copy of the same index parses without an error. The index has
+            // more than one page, so that an entry crosses the end of the first page.
+            SetSupportsFileMode(false);
+            byte[] entries = GitIndexV4Writer.Create(Enumerable.Range(0, 5000).Select(i => new Entry($"{i:D5}/{new string('n', 60)}.txt")).ToArray());
+            entries.Length.ShouldBeAtLeast(GitIndexParser.PageSize + 1000);
+
+            // A real index has extensions and a checksum after the last entry.
+            byte[] index = entries.Concat(new byte[20]).ToArray();
+            string fullPath = Path.Combine(this.testRoot, "full");
+            string truncatedPath = Path.Combine(this.testRoot, "truncated");
+            File.WriteAllBytes(fullPath, index);
+
+            GitIndexProjection projection = this.CreateProjection(new Mock<IPlaceholderCollection>(MockBehavior.Strict).Object);
+            try
+            {
+                projection.BuildProjectionFromPath(new MockTracer(), fullPath);
+                File.WriteAllBytes(truncatedPath, entries);
+                projection.BuildProjectionFromPath(new MockTracer(), truncatedPath);
+
+                // In the second page, at the end of the first page, in the last byte, and in the header.
+                foreach (int length in new[] { GitIndexParser.PageSize + 500, GitIndexParser.PageSize, entries.Length - 1, 8 })
+                {
+                    File.WriteAllBytes(truncatedPath, index.Take(length).ToArray());
+                    projection.BuildProjectionFromPath(new MockTracer(), fullPath);
+                    InvalidDataException error = Assert.Throws<InvalidDataException>(() => projection.BuildProjectionFromPath(new MockTracer(), truncatedPath));
+                    error.Message.ShouldContain("The file is truncated");
+                }
+            }
+            finally
+            {
+                projection.Dispose();
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void ValidateIndexRejectsAPathOf4095BytesOrMore()
+        {
+            // Git stores 0xFFF as the length of such a path and finds its end at the NUL.
+            byte[] index = GitIndexV4Writer.Create(new Entry("a.txt"), new Entry("b/" + new string('x', 4100)));
+            using (MemoryStream stream = new MemoryStream(index))
+            {
+                InvalidDataException error = Assert.Throws<InvalidDataException>(() => GitIndexParser.ValidateIndex(new MockTracer(), stream));
+                error.Message.ShouldContain("4095 bytes or longer");
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void ValidateIndexRejectsAnEntryCountThatTheFileCannotHold()
+        {
+            byte[] index = GitIndexV4Writer.Create(new Entry("a.txt"));
+            index[8] = 0x7F;
+            using (MemoryStream stream = new MemoryStream(index))
+            {
+                InvalidDataException error = Assert.Throws<InvalidDataException>(() => GitIndexParser.ValidateIndex(new MockTracer(), stream));
+                error.Message.ShouldContain("The file is truncated");
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
         public void InitializeRejectsSparseProjectionBackupAndInvalidatesProjection()
         {
             // The persisted projection backup (GVFS_projection) can hold a sparse index even
