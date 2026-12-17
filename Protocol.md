@@ -152,9 +152,14 @@ Timestamps must fit the UTC range from 1970-01-01 through 9999-12-31.
 The client accepts both `-1` and the legacy value `0` for an absent index.
 An absent index consumes no payload bytes.
 Each download uses fresh staging files.
-The client retains incomplete markers until response parsing establishes a safe timestamp order.
-A disordered response cannot advance an accepted checkpoint.
-Normal interruption preserves only complete accepted predecessor pairs.
+The client defers publication until it establishes the response disposition.
+A disordered response publishes no pair and cannot advance an accepted checkpoint.
+Other framing or transfer failures can release only complete accepted predecessor pairs.
+The client publishes accepted pairs in timestamp order.
+Completed pairs remain staged until publication, so they become visible later during prefetch.
+After all completions settle, the client deletes only this attempt's owned unpublished staging files.
+Cleanup errors stop retries.
+Failed partial publications retain their existing incomplete markers and recovery state.
 An incomplete supplied-index transfer requires a new download of the current pair in both trust modes.
 An abrupt process stop during response parsing can require a new download of complete predecessor pairs.
 
