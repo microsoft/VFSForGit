@@ -170,6 +170,13 @@ namespace GVFS.Common.Maintenance
         /// </summary>
         protected abstract void PerformMaintenance();
 
+        protected virtual bool IsPackIndexDetectionEnabled()
+        {
+            return this.Context.Repository?.LibGit2RepoInvoker?.GetConfigBoolOrDefault(
+                GVFSConstants.GitConfig.DetectInvalidPackIndexes, GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault)
+                ?? GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault;
+        }
+
         protected GitProcess.Result RunGitCommand(Func<GitProcess, GitProcess.Result> work, string gitCommand)
         {
             EventMetadata metadata = this.CreateEventMetadata();

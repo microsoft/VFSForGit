@@ -15,6 +15,7 @@ namespace GVFS.Common
             this.FileSystem = fileSystem;
             this.Enlistment = enlistment;
             this.Repository = repository;
+            this.PackIndexDiagnostics = new PackIndexDiagnostics(fileSystem);
 
             this.Unattended = GVFSEnlistment.IsUnattended(this.Tracer);
         }
@@ -24,6 +25,7 @@ namespace GVFS.Common
         public GitRepo Repository { get; private set; }
         public GVFSEnlistment Enlistment { get; private set; }
         public bool Unattended { get; private set; }
+        public PackIndexDiagnostics PackIndexDiagnostics { get; }
 
         public void Dispose()
         {

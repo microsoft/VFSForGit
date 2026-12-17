@@ -34,7 +34,10 @@ namespace GVFS.UnitTests.Maintenance
         [TestCase(false, false)]
         [TestCase(true, true)]
         [TestCase(true, false)]
-        public void PrefetchForwardsTheConfiguredContentGate(bool? enabled, bool trustIndexes)
+        [TestCase(false, true, true)]
+        [TestCase(false, false, true)]
+        [TestCase(false, true, null)]
+        public void PrefetchForwardsTheConfiguredContentGate(bool? enabled, bool trustIndexes, bool? detectIndexes = false)
         {
             using MockTracer tracer = new MockTracer();
             MockGitProcess process = new MockGitProcess();
@@ -42,9 +45,12 @@ namespace GVFS.UnitTests.Maintenance
                 () => new GitProcess.Result(enabled?.ToString().ToLowerInvariant() ?? "", "", enabled.HasValue ? 0 : 1));
             process.SetExpectedCommandResult(LibGit2Repo.GetConfigBoolArguments("gvfs.trust-pack-indexes"),
                 () => new GitProcess.Result(trustIndexes.ToString().ToLowerInvariant(), "", 0));
+            process.SetExpectedCommandResult(LibGit2Repo.GetConfigBoolArguments("gvfs.detect-invalid-pack-indexes"),
+                () => new GitProcess.Result(detectIndexes?.ToString().ToLowerInvariant() ?? "", "", detectIndexes.HasValue ? 0 : 1));
             MockGVFSEnlistment enlistment = new MockGVFSEnlistment(process);
             Mock<PhysicalFileSystem> fileSystem = new Mock<PhysicalFileSystem>();
-            using GitRepo repository = new GitRepo(tracer, enlistment, fileSystem.Object, () => new PrefetchConfigRepo(tracer, enabled, trustIndexes));
+            fileSystem.Setup(value => value.EnumerateFiles(enlistment.GitPackRoot)).Returns(Array.Empty<string>());
+            using GitRepo repository = new GitRepo(tracer, enlistment, fileSystem.Object, () => new PrefetchConfigRepo(tracer, enabled, trustIndexes, detectIndexes));
             Mock<GitObjects> objects = new Mock<GitObjects>(tracer, enlistment, null, fileSystem.Object);
             objects.Setup(value => value.ReadPackFileNames(It.IsAny<string>(), It.IsAny<string>())).Returns(Array.Empty<string>());
             List<string> indexes = new List<string>();
@@ -56,6 +62,7 @@ namespace GVFS.UnitTests.Maintenance
             Assert.That(step.TryPrefetchCommitsAndTrees(out string _, process), Is.False);
             objects.Verify(value => value.TryDownloadPrefetchPacks(
                 process, -1, trustIndexes, out indexes, enabled ?? false), Times.Once);
+            fileSystem.Verify(value => value.EnumerateFiles(enlistment.GitPackRoot), detectIndexes == true ? Times.Once() : Times.Never());
         }
 
         [Test]
@@ -82,17 +89,20 @@ namespace GVFS.UnitTests.Maintenance
         {
             private readonly bool? enabled;
             private readonly bool trustIndexes;
+            private readonly bool? detectIndexes;
 
-            public PrefetchConfigRepo(ITracer tracer, bool? enabled, bool trustIndexes) : base(tracer)
+            public PrefetchConfigRepo(ITracer tracer, bool? enabled, bool trustIndexes, bool? detectIndexes) : base(tracer)
             {
                 this.enabled = enabled;
                 this.trustIndexes = trustIndexes;
+                this.detectIndexes = detectIndexes;
             }
 
             public override bool? GetConfigBool(string key)
             {
                 return key == "gvfs.validate-prefetch-packs" ? this.enabled
-                    : key == "gvfs.trust-pack-indexes" ? this.trustIndexes : null;
+                    : key == "gvfs.trust-pack-indexes" ? this.trustIndexes
+                    : key == "gvfs.detect-invalid-pack-indexes" ? this.detectIndexes : null;
             }
         }
 

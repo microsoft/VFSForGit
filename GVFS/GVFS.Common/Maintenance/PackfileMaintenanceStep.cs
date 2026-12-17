@@ -119,9 +119,15 @@ namespace GVFS.Common.Maintenance
                 }
 
                 this.GetPackFilesInfo(out int beforeCount, out long beforeSize, out bool hasKeep);
+                bool detectionEnabled = this.IsPackIndexDetectionEnabled();
 
                 if (!hasKeep)
                 {
+                    if (detectionEnabled)
+                    {
+                        this.DetectExistingIndexFailure(activity, null, includeLegacyScan: true);
+                    }
+
                     activity.RelatedWarning(10246, this.CreateEventMetadata(), "Skipping pack maintenance due to no .keep file.");
                     return;
                 }
@@ -138,6 +144,11 @@ namespace GVFS.Common.Maintenance
                 // The existing self-heal only ran after a later verify failed - but the write is first,
                 // so recover on the write path too rather than pressing on with a broken cache.
                 GitProcess.Result writeResult = this.RunGitCommand((process) => process.WriteMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.WriteMultiPackIndex));
+
+                if (detectionEnabled && this.DetectExistingIndexFailure(activity, writeResult, includeLegacyScan: true))
+                {
+                    return;
+                }
 
                 if (!this.Stopping && writeResult.ExitCodeIsFailure)
                 {
@@ -156,10 +167,20 @@ namespace GVFS.Common.Maintenance
 
                 this.Context.Repository.OpenRepo();
 
+                if (detectionEnabled && this.DetectExistingIndexFailure(activity, expireResult))
+                {
+                    return;
+                }
+
                 List<string> staleIdxFiles = this.CleanStaleIdxFiles(out int numDeletionBlocked);
                 this.GetPackFilesInfo(out int expireCount, out long expireSize, out hasKeep);
 
                 GitProcess.Result verifyAfterExpire = this.RunGitCommand((process) => process.VerifyMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.VerifyMultiPackIndex));
+
+                if (detectionEnabled && this.DetectExistingIndexFailure(activity, verifyAfterExpire))
+                {
+                    return;
+                }
 
                 if (!this.Stopping && verifyAfterExpire.ExitCodeIsFailure)
                 {
@@ -167,9 +188,18 @@ namespace GVFS.Common.Maintenance
                 }
 
                 GitProcess.Result repackResult = this.RunGitCommand((process) => process.MultiPackIndexRepack(this.Context.Enlistment.GitObjectsRoot, this.batchSize), nameof(GitProcess.MultiPackIndexRepack));
+                if (detectionEnabled && this.DetectExistingIndexFailure(activity, repackResult))
+                {
+                    return;
+                }
                 this.GetPackFilesInfo(out int afterCount, out long afterSize, out hasKeep);
 
                 GitProcess.Result verifyAfterRepack = this.RunGitCommand((process) => process.VerifyMultiPackIndex(this.Context.Enlistment.GitObjectsRoot), nameof(GitProcess.VerifyMultiPackIndex));
+
+                if (detectionEnabled && this.DetectExistingIndexFailure(activity, verifyAfterRepack))
+                {
+                    return;
+                }
 
                 if (!this.Stopping && verifyAfterRepack.ExitCodeIsFailure)
                 {
@@ -189,6 +219,9 @@ namespace GVFS.Common.Maintenance
                 metadata.Add("VerifyAfterRepackExitCode", verifyAfterRepack.ExitCode);
                 metadata.Add("NumStaleIdxFiles", staleIdxFiles.Count);
                 metadata.Add("NumIdxDeletionsBlocked", numDeletionBlocked);
+                metadata.Add("PackIndexDetectionEnabled", detectionEnabled);
+                metadata.Add("PackfileRecoveryEnabled", recoveryEnabled);
+                metadata.Add("AutomaticIndexRepairEnabled", false);
                 activity.RelatedEvent(10247, EventLevel.Informational, $"{this.Area}_{nameof(this.PerformMaintenance)}", metadata, Keywords.Telemetry);
 
                 this.SaveLastRunTimeToFile();
@@ -210,6 +243,24 @@ namespace GVFS.Common.Maintenance
             return repoInvoker.GetConfigBoolOrDefault(
                 GVFSConstants.GitConfig.EnablePackfileRecovery,
                 GVFSConstants.GitConfig.EnablePackfileRecoveryDefault);
+        }
+
+        private bool DetectExistingIndexFailure(ITracer activity, GitProcess.Result result, bool includeLegacyScan = false)
+        {
+            IEnumerable<string> candidates = string.IsNullOrEmpty(result?.Errors)
+                ? Enumerable.Empty<string>()
+                : CorruptPackFileNamePattern.Matches(result.Errors).Cast<Match>()
+                    .Take(PackIndexDiagnostics.MaximumChecks + 1)
+                    .Select(match => Path.Combine(this.Context.Enlistment.GitPackRoot, Path.ChangeExtension(match.Value, ".idx")));
+            ExistingPackIndexDiagnosis diagnosis = this.Context.PackIndexDiagnostics.Scan(
+                this.Context.Enlistment.GitPackRoot, candidates, includeLegacyScan || result?.ErrorsTruncated == true);
+            if (diagnosis == null)
+            {
+                return false;
+            }
+
+            diagnosis.Report(activity, result == null ? "LegacyScan" : "MultiPackIndex", result?.ExitCode);
+            return true;
         }
 
         private static bool ResultIndicatesCorruptPack(GitProcess.Result result)        {
