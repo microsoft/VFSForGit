@@ -37,7 +37,9 @@ namespace GVFS.Mount
 
         public string EnlistmentRootPathParameter { get; set; }
 
-        public static RootCommand BuildRootCommand()
+        internal bool RemovedGitConfigParameters { get; set; }
+
+        public static RootCommand BuildRootCommand(bool removedGitConfigParameters = false)
         {
             RootCommand rootCommand = new RootCommand("Starts the background mount process");
 
@@ -83,6 +85,7 @@ namespace GVFS.Mount
                 verb.ShowDebugWindow = result.GetValue(debugWindowOption);
                 verb.StartedByService = result.GetValue(startedByServiceOption) ?? "false";
                 verb.StartedByVerb = result.GetValue(startedByVerbOption);
+                verb.RemovedGitConfigParameters = removedGitConfigParameters;
 
                 // Invoke() converts an unhandled action exception to exit code 1.
                 // Preserve the GenericError code set by ReportErrorAndExit.
@@ -144,6 +147,16 @@ namespace GVFS.Mount
                 tracer.RelatedWarning(10417,
                     new EventMetadata { { "Error", primaryEnlistmentIdError } },
                     "Could not read the primary enlistment ID",
+                    Keywords.Telemetry);
+            }
+
+            if (this.RemovedGitConfigParameters)
+            {
+                // The value can contain credentials, so the event records only the removal.
+                tracer.RelatedEvent(11431,
+                    EventLevel.Informational,
+                    "RemovedInheritedGitConfigParameters",
+                    null,
                     Keywords.Telemetry);
             }
 
