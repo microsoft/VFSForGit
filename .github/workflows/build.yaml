@@ -38,6 +38,18 @@ on:
         required: false
         type: boolean
         default: false
+      test_filter:
+        description: 'NUnit --test filter for the functional tests. When set, each functional-test job runs only these tests, and upgrade tests are skipped'
+        required: false
+        type: string
+      test_architectures:
+        description: 'JSON list of the functional-test architectures (empty: ["x64","arm64"])'
+        required: false
+        type: string
+      test_jobs:
+        description: 'JSON list of functional-test job numbers (empty: the 12 slices). With test_filter, each job repeats the filtered tests'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -58,7 +70,7 @@ jobs:
     steps:
     - name: Look for prior successful runs
       id: check
-      if: github.event.inputs.git_version == '' && github.event.inputs.source_ref == '' && github.event.inputs.git_overlay_url == ''
+      if: github.event.inputs.git_version == '' && github.event.inputs.source_ref == '' && github.event.inputs.git_overlay_url == '' && github.event.inputs.test_filter == ''
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       with:
         github-token: ${{secrets.GITHUB_TOKEN}}
@@ -405,6 +417,9 @@ jobs:
       git_overlay_url: ${{ inputs.git_overlay_url }}
       git_overlay_sha256_x64: ${{ inputs.git_overlay_sha256_x64 }}
       git_overlay_sha256_arm64: ${{ inputs.git_overlay_sha256_arm64 }}
+      test_filter: ${{ inputs.test_filter }}
+      test_architectures: ${{ inputs.test_architectures || '["x64","arm64"]' }}
+      test_jobs: ${{ inputs.test_jobs || '[0,1,2,3,4,5,6,7,8,9,10,11]' }}
 
   sparse_index_summary:
     runs-on: ubuntu-latest
@@ -511,7 +526,7 @@ jobs:
     needs: [validate, build]
     uses: ./.github/workflows/upgrade-tests.yaml
     with:
-      skip: ${{ needs.validate.outputs.skip }}
+      skip: ${{ needs.validate.outputs.skip || (inputs.test_filter && format('Skipped because the functional tests run only {0}', inputs.test_filter)) || '' }}
 
   result:
     runs-on: ubuntu-latest
