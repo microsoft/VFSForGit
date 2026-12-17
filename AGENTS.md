@@ -225,8 +225,9 @@ separate config system). To add one, mirror `gvfs.show-hydration-status`:
 - Declare the key name and default in `GVFS.Common/GVFSConstants.cs` under
   `GitConfig` (e.g. `ShowHydrationStatus = GVFSPrefix + "show-hydration-status"`
   and `ShowHydrationStatusDefault = false`).
-- Read it via `repo.GetConfigBoolOrDefault(name, default)` (or
-  `LibGit2RepoInvoker.GetConfigBoolOrDefault`) at the point of use.
+- Read it at the point of use with `new GitConfigReader(tracer, enlistment).GetBoolOrDefault(name, default)`.
+  In the mount, use `GitRepo.GetConfigBoolOrDefault(name, default)`, which throws when the read fails.
+  `GitConfigReader` uses git.exe when libgit2 cannot read the value as git.exe does.
 
 Default new gates to `false` and gate the **runtime entry point** into a
 feature, not its build, so the code still compiles and ships (and keeps

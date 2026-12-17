@@ -511,7 +511,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     options.CurrentValue.MaxRetries.ShouldEqual(5);
                     options.CurrentValue.Timeout.ShouldEqual(TimeSpan.FromSeconds(6));
                     options.CurrentValue.ReadTimeout.ShouldEqual(Timeout.InfiniteTimeSpan);
-                    tracer.RelatedEventNames.Contains("RetryConfig_ReadWithGit").ShouldBeFalse();
+                    tracer.RelatedEventNames.Contains("GitConfigReader_ReadWithGit").ShouldBeFalse();
                     int loaded = tracer.RelatedEventNames.FindLastIndex(name => name == "RetryConfig_LoadedRetryConfig");
                     tracer.RelatedEventMetadata[loaded]["MaxRetries"].ShouldEqual(5);
                     tracer.RelatedEventMetadata[loaded]["Timeout"].ShouldEqual(TimeSpan.FromSeconds(6));
@@ -556,7 +556,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         provider.LastFailure.ShouldContain("Read:");
                         GitConfigReadRetry.IsTransientFileAccessError(provider.LastFailure).ShouldBeTrue();
                         enlistment.GitProcessCreations.ShouldEqual(0);
-                        tracer.RelatedEventNames.Contains("RetryConfig_ReadWithGit").ShouldBeFalse();
+                        tracer.RelatedEventNames.Contains("GitConfigReader_ReadWithGit").ShouldBeFalse();
                         changes.ShouldEqual(0);
                         tracer.RelatedWarningEvents.Count.ShouldEqual(1);
                         MockTracer.RecordedEvent[] failures = Array.FindAll(
@@ -632,18 +632,16 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
 
                         string missingWorkingDirectory = Path.Combine(machineConfig.Directory, "missing");
                         using MockTracer tracer = new MockTracer();
-                        RetryConfig.ConfigStringReader readWithLibGit2 = RetryConfig.CreateLibGit2Reader(tracer, missingWorkingDirectory);
-                        GitProcess git = new GitProcess(Settings.Default.PathToGit, workingDirectoryRoot: null);
-                        RetryConfig.ConfigStringReader readWithGit = (string name, out string value, out string error) =>
-                            git.GetFromConfig(name).TryParseAsString(out value, out error);
-
-                        readWithLibGit2("gvfs.timeout-seconds", out string _, out string libGit2Error).ShouldBeFalse();
+                        GitConfigReader.CreateLibGit2Backend(tracer, missingWorkingDirectory)(
+                            new[] { "gvfs.timeout-seconds" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                         libGit2Error.ShouldContain("libgit2 reads the global config file", Path.Combine(profile, ".gitconfig"));
-                        readWithGit("gvfs.timeout-seconds", out string gitValue, out string gitError).ShouldBeTrue(gitError);
-                        gitValue.ShouldBeNull();
 
-                        RetryConfig config = RetryConfig.LoadFromGitConfig(tracer, RetryConfig.WithGitFallback(tracer, readWithLibGit2, readWithGit));
+                        // Before the working directory exists, git.exe reads only the global and system config.
+                        RetryConfig config = RetryConfig.LoadFromGitConfig(
+                            tracer, new GitConfigReader(tracer, new ConfigEnlistment(missingWorkingDirectory)));
                         config.Timeout.ShouldEqual(TimeSpan.FromSeconds(RetryConfig.DefaultTimeoutSeconds));
+                        tracer.RelatedEventNames.Contains("GitConfigReader_ReadWithGit").ShouldBeTrue();
+                        tracer.RelatedWarningEvents.Count.ShouldEqual(0);
                     }
                     finally
                     {
@@ -664,7 +662,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 using (RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 7\n\tmax-retries = 8\n\ttimeout-seconds = 31\n\tread-timeout-seconds = 32\n"))
                 {
                     using MockTracer tracer = new MockTracer();
-                    RetryConfig libGit2Config = RetryConfig.LoadFromGitConfig(tracer, RetryConfig.CreateLibGit2Reader(tracer, repo.WorkingDirectory));
+                    RetryConfig libGit2Config = RetryConfig.LoadFromGitConfig(tracer, TestGitConfigReader.LibGit2Only(tracer, repo.WorkingDirectory));
                     RetryConfig gitConfig = RetryConfig.LoadFromGitConfig(tracer, new GitProcess(Settings.Default.PathToGit, repo.WorkingDirectory));
 
                     libGit2Config.MaxRetries.ShouldEqual(8);
@@ -692,15 +690,12 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         "[includeIf \"hasconfig:remote.*.url:https://example.com/**\"]\n\tpath = " + includedPath.Replace('\\', '/') + "\n");
 
                     using MockTracer tracer = new MockTracer();
-                    RetryConfig.ConfigStringReader readWithLibGit2 = RetryConfig.CreateLibGit2Reader(tracer, repo.WorkingDirectory);
-                    GitProcess git = new GitProcess(Settings.Default.PathToGit, repo.WorkingDirectory);
-                    RetryConfig.ConfigStringReader readWithGit = (string name, out string value, out string error) =>
-                        git.GetFromConfig(name).TryParseAsString(out value, out error);
-
-                    readWithLibGit2("gvfs.max-retries", out string _, out string libGit2Error).ShouldBeFalse();
+                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory)(
+                        new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                     libGit2Error.ShouldContain("libgit2 does not evaluate like git: includeif.hasconfig:remote.*.url:https://example.com/**.path");
 
-                    RetryConfig config = RetryConfig.LoadFromGitConfig(tracer, RetryConfig.WithGitFallback(tracer, readWithLibGit2, readWithGit));
+                    RetryConfig config = RetryConfig.LoadFromGitConfig(
+                        tracer, new GitConfigReader(tracer, new ConfigEnlistment(repo.WorkingDirectory)));
                     config.MaxRetries.ShouldEqual(12);
                     tracer.RelatedWarningEvents.Count.ShouldEqual(0);
                 }
@@ -732,16 +727,14 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         includedPath.Replace('\\', '/') + "\n");
 
                     using MockTracer tracer = new MockTracer();
-                    RetryConfig.ConfigStringReader readWithLibGit2 = RetryConfig.CreateLibGit2Reader(tracer, repo.WorkingDirectory);
-                    GitProcess git = new GitProcess(Settings.Default.PathToGit, repo.WorkingDirectory);
-                    RetryConfig.ConfigStringReader readWithGit = (string name, out string value, out string error) =>
-                        git.GetFromConfig(name).TryParseAsString(out value, out error);
-
-                    readWithLibGit2("gvfs.max-retries", out string _, out string libGit2Error).ShouldBeFalse();
+                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory)(
+                        new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                     libGit2Error.ShouldContain("libgit2 does not evaluate like git");
 
-                    readWithGit("gvfs.max-retries", out string gitValue, out string gitError).ShouldBeTrue(gitError);
-                    RetryConfig config = RetryConfig.LoadFromGitConfig(tracer, RetryConfig.WithGitFallback(tracer, readWithLibGit2, readWithGit));
+                    GitProcess git = new GitProcess(Settings.Default.PathToGit, repo.WorkingDirectory);
+                    git.GetFromConfig("gvfs.max-retries").TryParseAsString(out string gitValue, out string gitError).ShouldBeTrue(gitError);
+                    RetryConfig config = RetryConfig.LoadFromGitConfig(
+                        tracer, new GitConfigReader(tracer, new ConfigEnlistment(repo.WorkingDirectory)));
                     config.MaxRetries.ShouldEqual(gitValue == null ? RetryConfig.DefaultMaxRetries : int.Parse(gitValue));
                     config.MaxRetries.ShouldEqual(headOnBranch && condition.StartsWith("onbranch:") ? 13 : RetryConfig.DefaultMaxRetries);
                     tracer.RelatedWarningEvents.Count.ShouldEqual(0);
@@ -753,7 +746,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         {
             public override void RelatedEvent([TracepointId] int tracepointId, EventLevel level, string name, EventMetadata metadata)
             {
-                if (name == "RetryConfig_ReadWithGit")
+                if (name == "GitConfigReader_ReadWithGit")
                 {
                     throw new InvalidOperationException("The fallback diagnostic sink failed.");
                 }

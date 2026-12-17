@@ -1,9 +1,10 @@
 ﻿using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using System;
-using System.Collections;
 using System.ComponentModel;
 using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Threading;
 
 namespace GVFS.Common
 {
@@ -55,7 +56,7 @@ namespace GVFS.Common
         public static RetryConfig LoadFromGitConfig(ITracer tracer, Enlistment enlistment)
         {
             ArgumentNullException.ThrowIfNull(enlistment);
-            return LoadFromGitConfig(tracer, CreateConfigReader(tracer, enlistment, Environment.GetEnvironmentVariables()));
+            return LoadFromGitConfig(tracer, new GitConfigReader(tracer, enlistment));
         }
 
         /// <summary>
@@ -71,55 +72,39 @@ namespace GVFS.Common
         }
 
         /// <summary>
-        /// Reads the settings in process with libgit2, and with git.exe when libgit2 cannot give
-        /// the value that git.exe would give.
+        /// Reads all settings in one <see cref="GitConfigReader.TryRead"/>. Invalid or unreadable
+        /// retry settings use defaults and emit warnings.
         /// </summary>
-        internal static ConfigStringReader CreateConfigReader(ITracer tracer, Enlistment enlistment, IDictionary environment)
+        internal static RetryConfig LoadFromGitConfig(ITracer tracer, GitConfigReader configReader)
         {
-            GitProcess git = null;
-            ConfigStringReader readWithGit = (string name, out string value, out string error) =>
+            ArgumentNullException.ThrowIfNull(configReader);
+            GitConfigSnapshot snapshot = null;
+            string readError = null;
+            ExceptionDispatchInfo readException = null;
+            try
             {
-                git = git ?? enlistment.CreateGitProcess(tracer);
-                return git.GetFromConfig(name).TryParseAsString(out value, out error);
-            };
-
-            return LibGit2Repo.EnvironmentChangesGitConfig(environment)
-                ? readWithGit
-                : WithGitFallback(tracer, CreateLibGit2Reader(tracer, enlistment.WorkingDirectoryBackingRoot), readWithGit);
-        }
-
-        internal static ConfigStringReader CreateLibGit2Reader(ITracer tracer, string workingDirectoryRoot)
-        {
-            // When the working directory does not exist, for example before clone creates it,
-            // read only the global and system config. See LibGit2Repo for why GIT_DIR is ignored.
-            string repoPath = Directory.Exists(workingDirectoryRoot) ? workingDirectoryRoot : null;
-            return (string name, out string value, out string error) =>
-                LibGit2Repo.TryGetConfigString(tracer, repoPath, name, out value, out error);
-        }
-
-        /// <summary>
-        /// Reads with git.exe when libgit2 fails, for example because it rejects the repository's
-        /// ownership or evaluates an include differently from git.exe. A transient file access
-        /// failure is not read again, because libgit2 already used the GitConfigReadRetry budget for it.
-        /// </summary>
-        internal static ConfigStringReader WithGitFallback(ITracer tracer, ConfigStringReader readWithLibGit2, ConfigStringReader readWithGit)
-        {
-            return (string name, out string value, out string error) =>
-            {
-                if (readWithLibGit2(name, out value, out error))
+                if (!configReader.TryRead(ConfigNames, CancellationToken.None, out snapshot, out readError))
                 {
-                    return true;
+                    snapshot = null;
                 }
+            }
+            catch (Exception e) when (e is IOException || e is Win32Exception || e is GitConfigProcessException)
+            {
+                readException = ExceptionDispatchInfo.Capture(e);
+            }
 
-                if (GitConfigReadRetry.IsTransientFileAccessError(error))
+            return LoadFromGitConfig(tracer, (string name, out string value, out string error) =>
+            {
+                readException?.Throw();
+                if (snapshot == null)
                 {
+                    value = null;
+                    error = readError;
                     return false;
                 }
 
-                TraceGitFallback(tracer, name, error);
-
-                return readWithGit(name, out value, out error);
-            };
+                return snapshot.ReadString(name, out value, out error);
+            });
         }
 
         internal static RetryConfig LoadFromGitConfig(ITracer tracer, ConfigStringReader readConfig, bool safeDiagnostics = false)
@@ -271,19 +256,6 @@ namespace GVFS.Common
             }
 
             return false;
-        }
-
-        internal static void TraceGitFallback(ITracer tracer, string name, string error)
-        {
-            tracer?.RelatedEvent(10322,
-                EventLevel.Informational,
-                "RetryConfig_ReadWithGit",
-                new EventMetadata
-                {
-                    { "Area", EtwArea },
-                    { "ConfigName", name },
-                    { "LibGit2Error", error },
-                });
         }
 
         private readonly record struct IntSetting(string Name, int DefaultValue, int MinValue, int MaxValue);

@@ -38,7 +38,7 @@ namespace GVFS.UnitTests.Common
 
             RetryConfig.LoadFromGitConfig(
                 tracer,
-                RetryConfig.CreateConfigReader(tracer, enlistment, new Hashtable { { "GIT_CONFIG_COUNT", "1" } }));
+                new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "GIT_CONFIG_COUNT", "1" } }));
 
             // One git.exe process reads all settings.
             enlistment.CapturedTracers.Count.ShouldEqual(1);
@@ -53,9 +53,10 @@ namespace GVFS.UnitTests.Common
             // The mock working directory does not exist, so libgit2 reads the empty isolated global config.
             using (new IsolatedLibGit2Config())
             {
+                MockTracer tracer = new MockTracer();
                 RetryConfig.LoadFromGitConfig(
-                    new MockTracer(),
-                    RetryConfig.CreateConfigReader(new MockTracer(), enlistment, new Hashtable { { "PATH", "C:\\bin" } }));
+                    tracer,
+                    new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "PATH", "C:\\bin" } }));
             }
 
             enlistment.CapturedTracers.Count.ShouldEqual(0);

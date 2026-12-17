@@ -31,10 +31,10 @@ namespace GVFS.Common.Git
 
             this.GVFSLock = new GVFSLock(tracer);
 
+            this.ConfigReader = new GitConfigReader(tracer, enlistment);
             this.libgit2RepoInvoker = new LibGit2RepoInvoker(
                 tracer,
-                repoFactory ?? (() => new LibGit2Repo(this.tracer, this.enlistment.WorkingDirectoryBackingRoot)),
-                this.TryReadConfigBoolWithGit);
+                repoFactory ?? (() => new LibGit2Repo(this.tracer, this.enlistment.WorkingDirectoryBackingRoot)));
         }
 
         // For Unit Testing
@@ -56,6 +56,25 @@ namespace GVFS.Common.Git
         {
             get;
             private set;
+        }
+
+        /// <summary>
+        /// Reads the enlistment's Git configuration. Null in unit tests that use the protected constructor.
+        /// </summary>
+        public GitConfigReader ConfigReader { get; }
+
+        /// <summary>
+        /// Returns <paramref name="defaultValue"/> when the key is unset. Throws when the read fails
+        /// or the value is not a boolean, so that a malformed kill switch does not silently select the default.
+        /// </summary>
+        public bool GetConfigBoolOrDefault(string key, bool defaultValue)
+        {
+            if (!this.ConfigReader.TryGetBool(key, out bool? value, out string error))
+            {
+                throw new InvalidDataException(error);
+            }
+
+            return value ?? defaultValue;
         }
 
         internal LibGit2RepoInvoker LibGit2RepoInvoker
@@ -201,11 +220,6 @@ namespace GVFS.Common.Git
                 this.libgit2RepoInvoker.Dispose();
                 this.libgit2RepoInvoker = null;
             }
-        }
-
-        private bool TryReadConfigBoolWithGit(string key, out bool? value, out string error)
-        {
-            return this.enlistment.CreateGitProcess(this.tracer).TryGetBoolFromConfig(key, out value, out error);
         }
 
         private static bool ReadLooseObjectHeader(Stream input, out long size)

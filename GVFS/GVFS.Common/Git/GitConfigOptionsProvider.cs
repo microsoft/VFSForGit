@@ -38,7 +38,7 @@ namespace GVFS.Common.Git
             : this(
                   tracer,
                   CreateRegistrations(tracer),
-                  reportFailure => CreateGitReader(tracer, enlistment, reportFailure),
+                  reportFailure => CreateSnapshotReader(tracer, enlistment, reportFailure),
                   refreshInterval,
                   TimeSpan.FromSeconds(5),
                   TimeSpan.FromSeconds(2),
@@ -316,62 +316,28 @@ namespace GVFS.Common.Git
             }
         }
 
-        private static TryReadSnapshot CreateGitReader(
+        private static TryReadSnapshot CreateSnapshotReader(
             ITracer tracer, Enlistment enlistment, Action<Type, string, string> reportFailure)
         {
             ArgumentNullException.ThrowIfNull(enlistment);
-            string? lastFallbackError = null;
-            string? pattern = null;
+
+            // The backends trace nothing: a repository that libgit2 cannot open would otherwise
+            // warn on every refresh. The reader traces each distinct fallback once.
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                enlistment,
+                NullTracer.Instance,
+                reportDiagnosticFailure: e => reportFailure(typeof(GitConfigOptionsProvider), "FallbackDiagnostics", DescribeException(e)));
             return (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
             {
-                snapshot = null!;
-                error = null;
-                string root = enlistment.WorkingDirectoryBackingRoot;
-                if (!Directory.Exists(root))
+                if (!Directory.Exists(enlistment.WorkingDirectoryBackingRoot))
                 {
+                    snapshot = null!;
                     error = "The Git configuration backing directory is unavailable.";
                     return false;
                 }
 
-                if (!LibGit2Repo.EnvironmentChangesGitConfig())
-                {
-                    if (LibGit2Repo.TryGetConfigEntries(NullTracer.Instance, root,
-                        names, out Dictionary<string, List<string>> values, out error))
-                    {
-                        lastFallbackError = null;
-                        snapshot = GitConfigSnapshot.FromEntries(values);
-                        return true;
-                    }
-
-                    if (GitConfigReadRetry.IsTransientFileAccessError(error))
-                    {
-                        return false;
-                    }
-
-                    string? boundedError = error != null && error.Length > 2048 ? error.Substring(0, 2048) : error;
-                    if (!string.Equals(lastFallbackError, boundedError, StringComparison.Ordinal))
-                    {
-                        lastFallbackError = boundedError;
-                        try
-                        {
-                            RetryConfig.TraceGitFallback(tracer, string.Join(", ", names), boundedError);
-                        }
-                        catch (Exception e)
-                        {
-                            reportFailure(typeof(GitConfigOptionsProvider), "FallbackDiagnostics", DescribeException(e));
-                        }
-                    }
-                }
-
-                pattern ??= GitConfigSnapshot.CreateGitPattern(names);
-                if (!enlistment.CreateGitProcess(NullTracer.Instance).TryGetConfigEntries(pattern, cancellation,
-                    out Dictionary<string, List<string>> entries, out error))
-                {
-                    return false;
-                }
-
-                snapshot = GitConfigSnapshot.FromEntries(entries);
-                return true;
+                return reader.TryRead(names, cancellation, out snapshot, out error);
             };
         }
 

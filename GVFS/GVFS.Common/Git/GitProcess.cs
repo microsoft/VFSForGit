@@ -1,4 +1,4 @@
-using GVFS.Common.FileSystem;
+﻿using GVFS.Common.FileSystem;
 using GVFS.Common.Tracing;
 using System;
 using System.Collections.Generic;
@@ -617,6 +617,7 @@ namespace GVFS.Common.Git
             // See GetFromConfig for why pre-command hook is disabled.
             return TryParseConfigEntries(
                 this.InvokeConfigRead("--list --local", () => this.InvokeGitAgainstDotGitFolder("config --list --local -z", usePreCommandHook: false)),
+                StringComparer.OrdinalIgnoreCase,
                 out configEntries);
         }
 
@@ -628,6 +629,7 @@ namespace GVFS.Common.Git
         {
             return TryParseConfigEntries(
                 this.InvokeConfigRead(configFile, () => this.InvokeGitOutsideEnlistment($"config --file \"{configFile}\" --list -z")),
+                StringComparer.OrdinalIgnoreCase,
                 out configEntries);
         }
 
@@ -646,13 +648,19 @@ namespace GVFS.Common.Git
             return new ConfigResult(result, settingName);
         }
 
+        /// <summary>
+        /// Reads every value of the keys that match <paramref name="pattern"/>, with includes. When
+        /// the working directory does not exist, reads the global and system configuration.
+        /// The keys of <paramref name="entries"/> are Git's normalized names, compared ordinally.
+        /// </summary>
         internal bool TryGetConfigEntries(
             string pattern,
             CancellationToken cancellation,
             out Dictionary<string, List<string>> entries,
             out string error)
         {
-            if (!Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
+            bool useRepository = this.workingDirectoryRoot != null && Directory.Exists(this.workingDirectoryRoot);
+            if (useRepository && !Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
             {
                 entries = null;
                 error = "The Git configuration metadata path is unavailable.";
@@ -663,8 +671,8 @@ namespace GVFS.Common.Git
                 pattern,
                 () => this.GetGitProcess(
                     "config --includes --null --get-regexp -- " + QuoteGitPath(pattern),
-                    this.workingDirectoryRoot,
-                    this.gitDirPath,
+                    useRepository ? this.workingDirectoryRoot : Environment.SystemDirectory,
+                    useRepository ? this.gitDirPath : null,
                     useReadObjectHook: false,
                     gitObjectsDirectory: null,
                     usePreCommandHook: false),
@@ -686,7 +694,7 @@ namespace GVFS.Common.Git
 
             if (result.ExitCode == 1 && string.IsNullOrEmpty(result.Output) && string.IsNullOrWhiteSpace(result.Errors))
             {
-                entries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                entries = new Dictionary<string, List<string>>(StringComparer.Ordinal);
                 return true;
             }
 
@@ -702,17 +710,7 @@ namespace GVFS.Common.Git
                 return false;
             }
 
-            return TryParseConfigEntries(result, out entries);
-        }
-
-        /// <summary>
-        /// Reads a boolean config value. <paramref name="value"/> is null when the key is unset.
-        /// Matches <see cref="LibGit2Repo.TryReadConfigBoolWithGit"/>.
-        /// </summary>
-        public bool TryGetBoolFromConfig(string settingName, out bool? value, out string error)
-        {
-            Result result = this.ReadConfig(settingName, LibGit2Repo.GetConfigBoolArguments(settingName), forceOutsideEnlistment: false, fileSystem: null);
-            return LibGit2Repo.TryParseConfigBoolOutput(settingName, result.ExitCode, result.Output, result.Errors, out value, out error);
+            return TryParseConfigEntries(result, StringComparer.Ordinal, out entries);
         }
 
         /// <summary>
@@ -1642,7 +1640,7 @@ namespace GVFS.Common.Git
         /// "key", for a key without a value, or "key\nvalue". GitProcess reads output by
         /// line, so the separator arrives as "\r\n" and a final line break follows.
         /// </summary>
-        private static bool TryParseConfigEntries(Result result, out Dictionary<string, List<string>> configEntries)
+        private static bool TryParseConfigEntries(Result result, StringComparer keyComparer, out Dictionary<string, List<string>> configEntries)
         {
             configEntries = null;
             if (result.ExitCodeIsFailure)
@@ -1650,7 +1648,7 @@ namespace GVFS.Common.Git
                 return false;
             }
 
-            configEntries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            configEntries = new Dictionary<string, List<string>>(keyComparer);
             foreach (string entry in (result.Output ?? string.Empty).Split('\0'))
             {
                 int separator = entry.IndexOf('\n');

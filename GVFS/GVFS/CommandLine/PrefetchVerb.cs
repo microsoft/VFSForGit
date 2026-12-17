@@ -747,12 +747,9 @@ namespace GVFS.CommandLine
 
         private bool IsPrefetchOffloadEnabled(ITracer tracer, GVFSEnlistment enlistment)
         {
-            return LibGit2Repo.GetConfigBoolOrDefault(
-                tracer,
-                enlistment.WorkingDirectoryBackingRoot,
+            return new GitConfigReader(tracer, enlistment).GetBoolOrDefault(
                 GVFSConstants.GitConfig.PrefetchOffload,
-                GVFSConstants.GitConfig.PrefetchOffloadDefault,
-                enlistment.CreateGitProcess(tracer).TryGetBoolFromConfig);
+                GVFSConstants.GitConfig.PrefetchOffloadDefault);
         }
 
         /// <summary>

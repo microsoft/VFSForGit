@@ -171,14 +171,28 @@ namespace GVFS.Hooks
 
         private static bool ConfigurationAllowsHydrationStatus(string[] args)
         {
-            // See ConfigReadMaxAttempts for why the retry budget is small here.
-            return LibGit2Repo.GetConfigBoolOrDefault(
-                NullTracer.Instance,
-                normalizedCurrentDirectory,
-                GVFSConstants.GitConfig.ShowHydrationStatus,
-                GVFSConstants.GitConfig.ShowHydrationStatusDefault,
-                (string key, out bool? value, out string error) => TryReadBoolConfigWithGit(args, key, out value, out error),
-                ConfigReadMaxAttempts);
+            // GVFS.Hooks does not link GitConfigReader yet. This keeps the decision that hooks
+            // used before GitConfigReader: git.exe when the environment changes Git config,
+            // libgit2 otherwise, and the default when either read fails.
+            const string Key = GVFSConstants.GitConfig.ShowHydrationStatus;
+            const bool DefaultValue = GVFSConstants.GitConfig.ShowHydrationStatusDefault;
+            try
+            {
+                if (LibGit2Repo.EnvironmentChangesGitConfig())
+                {
+                    return TryReadBoolConfigWithGit(args, Key, out bool? value, out _) ? value ?? DefaultValue : DefaultValue;
+                }
+
+                // See ConfigReadMaxAttempts for why the retry budget is small here.
+                using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, normalizedCurrentDirectory, GitConfigReadRetry.Delay, ConfigReadMaxAttempts))
+                {
+                    return repo.GetConfigBoolOrDefault(Key, DefaultValue);
+                }
+            }
+            catch (Exception)
+            {
+                return DefaultValue;
+            }
         }
 
         private static bool TryReadBoolConfigWithGit(string[] args, string key, out bool? value, out string error)

@@ -543,12 +543,9 @@ namespace GVFS.Mount
 
         private bool IsBackgroundCacheAuthEnabled()
         {
-            return LibGit2Repo.GetConfigBoolOrDefault(
-                this.tracer,
-                this.enlistment.WorkingDirectoryBackingRoot,
+            return new GitConfigReader(this.tracer, this.enlistment).GetBoolOrDefault(
                 GVFSConstants.GitConfig.BackgroundCacheAuth,
-                GVFSConstants.GitConfig.BackgroundCacheAuthDefault,
-                this.enlistment.CreateGitProcess(this.tracer).TryGetBoolFromConfig);
+                GVFSConstants.GitConfig.BackgroundCacheAuthDefault);
         }
 
         private void ValidateMountPoints()
@@ -686,17 +683,13 @@ namespace GVFS.Mount
 
         private bool ShouldReportMountProgress()
         {
-            // Do not use the context's shared LibGit2RepoInvoker: the invoker isn't created
-            // until CreateContext (after the pipe starts), and its constructor force-loads the
-            // object store, which we must not do on the pre-pipe critical path. The static
-            // helper opens only the repo handle + config (no object store), or runs git config
-            // when the environment changes git config.
-            return LibGit2Repo.GetConfigBoolOrDefault(
-                this.tracer,
-                this.enlistment.WorkingDirectoryBackingRoot,
+            // Do not use the context's GitRepo: it isn't created until CreateContext (after the
+            // pipe starts), and its LibGit2RepoInvoker force-loads the object store, which we must
+            // not do on the pre-pipe critical path. The reader opens only the repo config (no
+            // object store), or runs git config when libgit2 cannot read the value as git does.
+            return new GitConfigReader(this.tracer, this.enlistment).GetBoolOrDefault(
                 GVFSConstants.GitConfig.MountProgress,
-                GVFSConstants.GitConfig.MountProgressDefault,
-                this.enlistment.CreateGitProcess(this.tracer).TryGetBoolFromConfig);
+                GVFSConstants.GitConfig.MountProgressDefault);
         }
 
         private void FailMountAndExit(string error, params object[] args)
