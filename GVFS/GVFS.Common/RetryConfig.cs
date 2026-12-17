@@ -1,10 +1,7 @@
 ﻿using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using System;
-using System.ComponentModel;
-using System.IO;
 using System.Runtime.ExceptionServices;
-using System.Threading;
 
 namespace GVFS.Common
 {
@@ -56,7 +53,9 @@ namespace GVFS.Common
         public static RetryConfig LoadFromGitConfig(ITracer tracer, Enlistment enlistment)
         {
             ArgumentNullException.ThrowIfNull(enlistment);
-            return LoadFromGitConfig(tracer, new GitConfigReader(tracer, enlistment));
+
+            // Clone reads these settings before it creates the repository.
+            return LoadFromGitConfig(tracer, new GitConfigReader(tracer, enlistment, tracer, readWithoutRepository: true));
         }
 
         /// <summary>
@@ -72,7 +71,7 @@ namespace GVFS.Common
         }
 
         /// <summary>
-        /// Reads all settings in one <see cref="GitConfigReader.TryRead"/>. Invalid or unreadable
+        /// Reads all settings in one <see cref="GitConfigReader.TryReadWithDeadline"/>. Invalid or unreadable
         /// retry settings use defaults and emit warnings.
         /// </summary>
         internal static RetryConfig LoadFromGitConfig(ITracer tracer, GitConfigReader configReader)
@@ -83,12 +82,12 @@ namespace GVFS.Common
             ExceptionDispatchInfo readException = null;
             try
             {
-                if (!configReader.TryRead(ConfigNames, CancellationToken.None, out snapshot, out readError))
+                if (!configReader.TryReadWithDeadline(ConfigNames, out snapshot, out readError))
                 {
                     snapshot = null;
                 }
             }
-            catch (Exception e) when (e is IOException || e is Win32Exception || e is GitConfigProcessException)
+            catch (Exception e) when (GitConfigReader.IsReadFailure(e))
             {
                 readException = ExceptionDispatchInfo.Capture(e);
             }
@@ -249,7 +248,7 @@ namespace GVFS.Common
                     error = $"Invalid value {value} for setting {setting.Name}, value must be between {setting.MinValue} and {setting.MaxValue}";
                 }
             }
-            catch (Exception e) when (e is IOException || e is Win32Exception || e is GitConfigProcessException)
+            catch (Exception e) when (GitConfigReader.IsReadFailure(e))
             {
                 readException = e;
                 error = e.Message;

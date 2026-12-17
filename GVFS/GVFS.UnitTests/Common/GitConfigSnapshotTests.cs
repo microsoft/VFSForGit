@@ -83,9 +83,26 @@ namespace GVFS.UnitTests.Common
         [TestCase("gvfs.a.b.c.key", "gvfs.a.b.c.key")]
         [TestCase("GVFS.Sub.KEY", "gvfs.Sub.key")]
         [TestCase("url.https://example.com/.insteadOf", "url.https://example.com/.insteadof")]
+        [TestCase("Probe..Key", "probe..key")]
+        [TestCase("probe.a\rb.k", "probe.a\rb.k")]
         public void NamesNormalizeTheSectionAndKeyOnly(string name, string expected)
         {
             GitConfigSnapshot.NormalizeName(name).ShouldEqual(expected);
+        }
+
+        [TestCase(".key")]
+        [TestCase("section.")]
+        [TestCase("section")]
+        [TestCase("sec_tion.key")]
+        [TestCase("section.1key")]
+        [TestCase("section.ke_y")]
+        [TestCase("section.sub\nline.key")]
+        [TestCase("section.sub\0nul.key")]
+        public void InvalidNamesAreRejectedAndReadAsUnset(string name)
+        {
+            Assert.Throws<ArgumentException>(() => GitConfigSnapshot.NormalizeName(name));
+            GitConfigSnapshot.Empty.TryGetValue(name, out _).ShouldBeFalse();
+            GitConfigSnapshot.Empty.GetValues(name).Count.ShouldEqual(0);
         }
 
         [TestCase]

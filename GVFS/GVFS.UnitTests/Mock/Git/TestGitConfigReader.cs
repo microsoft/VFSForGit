@@ -20,7 +20,7 @@ namespace GVFS.UnitTests.Mock.Git
         {
             return new GitConfigReader(
                 tracer,
-                GitConfigReader.CreateLibGit2Backend(tracer, workingDirectoryRoot),
+                GitConfigReader.CreateLibGit2Backend(tracer, workingDirectoryRoot, readWithoutRepository: true),
                 (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
                 {
                     Assert.Fail("The reader must not read with git.exe: " + string.Join(", ", names));
@@ -36,7 +36,7 @@ namespace GVFS.UnitTests.Mock.Git
         {
             return new GitConfigReader(
                 tracer,
-                GitConfigReader.CreateLibGit2Backend(tracer, workingDirectoryRoot),
+                GitConfigReader.CreateLibGit2Backend(tracer, workingDirectoryRoot, readWithoutRepository: true),
                 (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
                 {
                     entries = null;

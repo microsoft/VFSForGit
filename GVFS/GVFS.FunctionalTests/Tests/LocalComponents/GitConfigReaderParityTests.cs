@@ -31,6 +31,8 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             "probe.multi", "probe.shadow", "probe.globalOnly", "probe.fromInclude", "probe.CamelKey", "probe.camelkey",
             "probe.MiXed Sub.key", "probe.mixed sub.key", "probe.oldsub.key", "probe.OldSub.key", "probe.\u00fc.k",
             "probe.a.b*c(d)[e].k", "probe.mv", "probe.gflag", "probe.vl", "probe.gitdirMatch", "probe.missing", "probe.intK",
+            "PROBE.flag", "Probe.MiXed Sub.KEY", "probe..k", "probe.p+q?r|s{1}t^u$v\\w.k", "probe.nl", "probe.incWin",
+            "core.virtualizeobjects",
         };
 
         private static readonly string[] BoolKeys =
@@ -123,6 +125,37 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             });
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ReadsWithoutARepositoryUseOnlyUserConfigAndIgnoreAnInheritedGitDir(bool readWithGit)
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                File.WriteAllText(configuration.GlobalConfigPath, "[probe]\n\tglobalOnly = global\n");
+                GVFSEnlistment other = CreateEnlistment(Path.Combine(configuration.Directory, "other"));
+                File.AppendAllText(Path.Combine(other.WorkingDirectoryBackingRoot, ".git", "config"), "[probe]\n\tother = other\n");
+                System.Environment.SetEnvironmentVariable("GIT_DIR", Path.Combine(other.WorkingDirectoryBackingRoot, ".git"));
+                GVFSEnlistment missing = new GVFSEnlistment(
+                    Path.Combine(configuration.Directory, "missing"), "https://example.com/repo",
+                    GVFS.FunctionalTests.Properties.Settings.Default.PathToGit, authentication: null);
+                Directory.Exists(missing.WorkingDirectoryBackingRoot).ShouldBeFalse();
+                Hashtable environment = readWithGit ? new Hashtable { { "GIT_CONFIG_COUNT", "0" } } : new Hashtable();
+                using MockTracer tracer = new MockTracer();
+
+                GitConfigReader preClone = new GitConfigReader(tracer, missing, tracer, environment, readWithoutRepository: true);
+                preClone.TryGetString("probe.globalOnly", out string value, out string error).ShouldBeTrue(error);
+                value.ShouldEqual("global");
+                preClone.TryGetString("probe.other", out value, out error).ShouldBeTrue(error);
+                value.ShouldBeNull();
+                AssertBackend(tracer, readWithGit);
+
+                new GitConfigReader(tracer, missing, tracer, environment).TryGetString("probe.globalOnly", out value, out error).ShouldBeFalse();
+                value.ShouldBeNull();
+                error.ShouldContain("does not exist");
+            });
+        }
+
         private static GitConfigReader CreateReader(ITracer tracer, Enlistment enlistment, bool readWithGit)
         {
             // GIT_CONFIG_COUNT=0 adds no settings for git.exe, but the reader then uses only git.exe.
@@ -175,15 +208,19 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 "\tshadow = local\n" +
                 "\tmv = l1\n" +
                 "\tvl\n" +
+                "\tnl = \"a\\nb\"\n" +
+                "\tincWin = local\n" +
                 "[include]\n\tpath = inc.cfg\n" +
                 "[probe]\n\tmv = l2\n" +
                 "[probe \"MiXed Sub\"]\n\tKey = sub\n" +
                 "[probe.OldSub]\n\tkey = old\n" +
                 "[probe \"\u00fc\"]\n\tk = nonascii-sub\n" +
                 "[probe \"a.b*c(d)[e]\"]\n\tk = regex-sub\n" +
+                "[probe \"p+q?r|s{1}t^u$v\\\\w\"]\n\tk = ere-sub\n" +
+                "[probe \"\"]\n\tk = empty-sub\n" +
                 "[includeIf \"gitdir:**/" + NonAsciiDirectory + "/enlistment/src/.git/\"]\n\tpath = gitdir.cfg\n",
                 Utf8NoBom);
-            File.WriteAllText(Path.Combine(dotGit, "inc.cfg"), "[probe]\n\tfromInclude = yes\n\tmv = linc\n", Utf8NoBom);
+            File.WriteAllText(Path.Combine(dotGit, "inc.cfg"), "[probe]\n\tfromInclude = yes\n\tmv = linc\n\tincWin = include\n", Utf8NoBom);
             File.WriteAllText(Path.Combine(dotGit, "gitdir.cfg"), "[probe]\n\tgitdirMatch = main-gitdir\n", Utf8NoBom);
             return enlistment;
         }

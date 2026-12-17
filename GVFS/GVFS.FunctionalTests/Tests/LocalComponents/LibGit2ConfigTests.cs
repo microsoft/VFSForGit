@@ -327,7 +327,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         private static GitConfigSnapshot ReadGitSnapshot(GVFSEnlistment enlistment, params string[] names)
         {
             enlistment.CreateGitProcess(NullTracer.Instance).TryGetConfigEntries(
-                GitConfigSnapshot.CreateGitPattern(names), CancellationToken.None,
+                GitConfigSnapshot.CreateGitPattern(names), readWithoutRepository: false, CancellationToken.None,
                 out Dictionary<string, List<string>> entries, out string error).ShouldBeTrue(error);
             return GitConfigSnapshot.FromEntries(entries);
         }

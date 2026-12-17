@@ -112,15 +112,6 @@ namespace GVFS.Common.Git
             return false;
         }
 
-        internal static string[] GetNames(IEnumerable<GitConfigOptionsRegistration> registrations)
-        {
-            return registrations.SelectMany(registration => registration.Names)
-                .Select(NormalizeName)
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(name => name, StringComparer.Ordinal)
-                .ToArray();
-        }
-
         /// <summary>
         /// Returns the normalized, distinct names. Throws <see cref="ArgumentException"/> for a
         /// name that is not a valid Git configuration key.
@@ -143,8 +134,8 @@ namespace GVFS.Common.Git
 
         /// <summary>
         /// Normalizes a key as Git does: "section.key" or "section.subsection.key". The section and
-        /// the key are lowercase. The subsection keeps its case and can contain any character except
-        /// a line break or NUL.
+        /// the key are lowercase. The subsection keeps its case, can be empty, and can contain any
+        /// character except a line feed or NUL.
         /// </summary>
         internal static string NormalizeName(string name)
         {
@@ -166,7 +157,7 @@ namespace GVFS.Common.Git
 
             int firstDot = name.IndexOf('.');
             int lastDot = name.LastIndexOf('.');
-            if (firstDot <= 0 || lastDot == name.Length - 1 || lastDot - firstDot == 1)
+            if (firstDot <= 0 || lastDot == name.Length - 1)
             {
                 return false;
             }
@@ -185,7 +176,7 @@ namespace GVFS.Common.Git
             }
 
             string subsection = name.Substring(firstDot + 1, lastDot - firstDot - 1);
-            if (subsection.IndexOfAny(new[] { '\n', '\r', '\0' }) >= 0)
+            if (subsection.IndexOfAny(new[] { '\n', '\0' }) >= 0)
             {
                 return false;
             }

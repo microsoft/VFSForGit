@@ -389,7 +389,7 @@ namespace GVFS.UnitTests.Common
                     "[includeIf \"hasconfig:remote.*.url:https://example.com/**\"]\n\tpath = C:/does-not-matter.gitconfig\n");
                 string missingWorkingDirectory = Path.Combine(Path.GetTempPath(), "RetryConfigTests_" + Guid.NewGuid().ToString("N"));
 
-                GitConfigReader.CreateLibGit2Backend(new MockTracer(), missingWorkingDirectory)(
+                GitConfigReader.CreateLibGit2Backend(new MockTracer(), missingWorkingDirectory, readWithoutRepository: true)(
                     new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string error).ShouldBeFalse();
 
                 error.ShouldContain("libgit2 does not evaluate like git: includeif.hasconfig:");
@@ -403,7 +403,7 @@ namespace GVFS.UnitTests.Common
         {
             using (RetryConfigTestRepository repo = new RetryConfigTestRepository(includeConfig))
             {
-                GitConfigReader.CreateLibGit2Backend(new MockTracer(), repo.WorkingDirectory)(
+                GitConfigReader.CreateLibGit2Backend(new MockTracer(), repo.WorkingDirectory, readWithoutRepository: false)(
                     new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string error).ShouldBeFalse();
                 error.ShouldContain("libgit2 does not evaluate like git", "%(prefix)/etc/gvfs.gitconfig");
             }

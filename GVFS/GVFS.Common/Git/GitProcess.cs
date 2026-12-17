@@ -1,4 +1,4 @@
-﻿using GVFS.Common.FileSystem;
+using GVFS.Common.FileSystem;
 using GVFS.Common.Tracing;
 using System;
 using System.Collections.Generic;
@@ -649,17 +649,26 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Reads every value of the keys that match <paramref name="pattern"/>, with includes. When
-        /// the working directory does not exist, reads the global and system configuration.
+        /// Reads every value of the keys that match <paramref name="pattern"/>, with includes.
+        /// When the working directory does not exist, the read fails, or reads only the global and
+        /// system configuration if <paramref name="readWithoutRepository"/> is true.
         /// The keys of <paramref name="entries"/> are Git's normalized names, compared ordinally.
         /// </summary>
         internal bool TryGetConfigEntries(
             string pattern,
+            bool readWithoutRepository,
             CancellationToken cancellation,
             out Dictionary<string, List<string>> entries,
             out string error)
         {
             bool useRepository = this.workingDirectoryRoot != null && Directory.Exists(this.workingDirectoryRoot);
+            if (!useRepository && !readWithoutRepository)
+            {
+                entries = null;
+                error = MissingWorkingDirectoryError(this.workingDirectoryRoot);
+                return false;
+            }
+
             if (useRepository && !Directory.Exists(this.gitDirPath) && !File.Exists(this.gitDirPath))
             {
                 entries = null;
@@ -669,17 +678,38 @@ namespace GVFS.Common.Git
 
             Result result = GitProcessConfigReader.ReadRaw(
                 pattern,
-                () => this.GetGitProcess(
-                    "config --includes --null --get-regexp -- " + QuoteGitPath(pattern),
-                    useRepository ? this.workingDirectoryRoot : Environment.SystemDirectory,
-                    useRepository ? this.gitDirPath : null,
-                    useReadObjectHook: false,
-                    gitObjectsDirectory: null,
-                    usePreCommandHook: false),
+                () =>
+                {
+                    // git config reads no objects, so the read-object hook cannot run. The override
+                    // that disables it would appear in the results as a core.virtualizeobjects value.
+                    Process process = this.GetGitProcess(
+                        "config --includes --null --get-regexp -- " + QuoteGitPath(pattern),
+                        useRepository ? this.workingDirectoryRoot : Environment.SystemDirectory,
+                        useRepository ? this.gitDirPath : null,
+                        useReadObjectHook: true,
+                        gitObjectsDirectory: null,
+                        usePreCommandHook: false);
+
+                    // libgit2 ignores these variables. Without a repository, an inherited GIT_DIR
+                    // would make git.exe read that repository's local configuration.
+                    process.StartInfo.Environment.Remove("GIT_COMMON_DIR");
+                    if (!useRepository)
+                    {
+                        process.StartInfo.Environment.Remove("GIT_DIR");
+                        process.StartInfo.Environment.Remove("GIT_WORK_TREE");
+                    }
+
+                    return process;
+                },
                 string.Empty,
                 cancellation,
                 this.tracer);
             return TryParseConfigQuery(result, out entries, out error);
+        }
+
+        internal static string MissingWorkingDirectoryError(string workingDirectoryRoot)
+        {
+            return $"The Git working directory '{workingDirectoryRoot}' does not exist.";
         }
 
         internal static bool TryParseConfigQuery(Result result, out Dictionary<string, List<string>> entries, out string error)

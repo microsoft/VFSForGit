@@ -95,7 +95,7 @@ namespace GVFS.Common.Git
 
             this._tracer = tracer;
             this._registrations = (GitConfigOptionsRegistration[])registrations.Clone();
-            this._names = GitConfigSnapshot.GetNames(this._registrations);
+            this._names = GetNames(this._registrations);
             if (this._names.Length == 0)
             {
                 throw new ArgumentException("Register at least one Git configuration key.", nameof(registrations));
@@ -302,6 +302,15 @@ namespace GVFS.Common.Git
             {
                 Volatile.Write(ref this._refreshing, 0);
             }
+        }
+
+        private static string[] GetNames(IEnumerable<GitConfigOptionsRegistration> registrations)
+        {
+            return registrations.SelectMany(registration => registration.Names)
+                .Select(GitConfigSnapshot.NormalizeName)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .ToArray();
         }
 
         internal static string DescribeException(Exception error)

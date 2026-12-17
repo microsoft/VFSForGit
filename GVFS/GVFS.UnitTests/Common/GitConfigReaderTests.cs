@@ -9,6 +9,7 @@ using NUnit.Framework;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 
 namespace GVFS.UnitTests.Common
@@ -202,9 +203,112 @@ namespace GVFS.UnitTests.Common
             failures[0].Message.ShouldContain("fallback diagnostic sink");
         }
 
+        [TestCase]
+        public void EachDistinctFallbackIsTracedOnceUntilALibGit2ReadSucceeds()
+        {
+            using MockTracer tracer = new MockTracer();
+            bool libGit2Fails = true;
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
+                {
+                    entries = libGit2Fails ? null : new Dictionary<string, List<string>>();
+                    error = libGit2Fails ? OpenFailureError : null;
+                    return !libGit2Fails;
+                },
+                FakeBackend.Returning("gvfs.test", "git").Read,
+                new Hashtable());
+
+            foreach (string name in new[] { "gvfs.a", "gvfs.b", "gvfs.a", "gvfs.b" })
+            {
+                reader.TryGetString(name, out _, out string? error).ShouldBeTrue(error);
+            }
+
+            CountFallbacks(tracer).ShouldEqual(2);
+
+            libGit2Fails = false;
+            reader.TryGetString("gvfs.a", out _, out _).ShouldBeTrue();
+            libGit2Fails = true;
+            reader.TryGetString("gvfs.a", out _, out _).ShouldBeTrue();
+
+            CountFallbacks(tracer).ShouldEqual(3);
+        }
+
+        [TestCase]
+        public void AGitReadThatDoesNotFinishWithinTheReadTimeoutIsAnError()
+        {
+            using MockTracer tracer = new MockTracer();
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                FakeBackend.Failing(OpenFailureError).Read,
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
+                {
+                    cancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(30)).ShouldBeTrue("The read timeout did not cancel the git.exe read.");
+                    cancellation.ThrowIfCancellationRequested();
+                    entries = null;
+                    error = null;
+                    return false;
+                },
+                new Hashtable())
+            {
+                ReadTimeout = TimeSpan.FromMilliseconds(50),
+            };
+
+            reader.TryGetBool("gvfs.test", out bool? value, out string? error).ShouldBeFalse();
+
+            value.HasValue.ShouldBeFalse();
+            error.ShouldContain("gvfs.test", "did not finish within");
+            reader.GetBoolOrDefault("gvfs.test", true).ShouldBeTrue();
+            tracer.RelatedWarningEvents[tracer.RelatedWarningEvents.Count - 1].ShouldContain("did not finish within");
+        }
+
+        [TestCase]
+        public void AReadFailsWhenTheWorkingDirectoryDoesNotExist()
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment();
+            Directory.Exists(enlistment.WorkingDirectoryBackingRoot).ShouldBeFalse();
+            GitConfigReader reader = new GitConfigReader(tracer, enlistment, tracer, new Hashtable());
+
+            reader.TryGetBool("gvfs.test", out bool? value, out string? error).ShouldBeFalse();
+
+            value.HasValue.ShouldBeFalse();
+            error.ShouldContain("does not exist");
+            ((string)SingleFallback(tracer)["LibGit2Error"]).ShouldContain("does not exist");
+        }
+
+        [TestCase(null, false, false)]
+        [TestCase("true", false, true)]
+        [TestCase("maybe", true, false)]
+        [TestCase("<fail>", true, false)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void GitRepoBoolReadsThrowWhenTheReadFailsOrTheValueIsNotABoolean(string? raw, bool throws, bool expected)
+        {
+            FakeBackend git = raw == "<fail>"
+                ? FakeBackend.Failing("git error")
+                : raw == null ? FakeBackend.Returning("gvfs.other", "true") : FakeBackend.Returning("gvfs.test", raw);
+            GitRepo repo = new GitRepo(
+                NullTracer.Instance,
+                new GitConfigReader(NullTracer.Instance, FakeBackend.Failing(OpenFailureError).Read, git.Read, new Hashtable()));
+
+            if (throws)
+            {
+                Assert.Throws<InvalidDataException>(() => repo.GetConfigBoolOrDefault("gvfs.test", false));
+            }
+            else
+            {
+                repo.GetConfigBoolOrDefault("gvfs.test", false).ShouldEqual(expected);
+            }
+        }
+
         private static GitConfigReader CreateLibGit2Reader(FakeBackend libGit2)
         {
             return new GitConfigReader(NullTracer.Instance, libGit2.Read, FakeBackend.Failing("git must not run").Read, new Hashtable());
+        }
+
+        private static int CountFallbacks(MockTracer tracer)
+        {
+            return tracer.RelatedEventNames.FindAll(name => name == "GitConfigReader_ReadWithGit").Count;
         }
 
         private static EventMetadata SingleFallback(MockTracer tracer)

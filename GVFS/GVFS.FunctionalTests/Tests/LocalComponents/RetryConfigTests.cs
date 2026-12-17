@@ -336,7 +336,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 GitProcess git = new ConfigEnlistment(repo.WorkingDirectory).CreateGitProcess(NullTracer.Instance);
                 string pattern = GitConfigSnapshot.CreateGitPattern(
                     new[] { "GVFS.TEST-LABEL", "gvfs.test-bare", "gvfs.test-empty", "gvfs.test-absent" });
-                git.TryGetConfigEntries(pattern, CancellationToken.None,
+                git.TryGetConfigEntries(pattern, readWithoutRepository: false, CancellationToken.None,
                     out Dictionary<string, List<string>> entries, out string error).ShouldBeTrue(error);
                 entries["gvfs.test-label"].Count.ShouldEqual(2);
                 entries["gvfs.test-label"][1].ShouldEqual(Value);
@@ -632,13 +632,12 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
 
                         string missingWorkingDirectory = Path.Combine(machineConfig.Directory, "missing");
                         using MockTracer tracer = new MockTracer();
-                        GitConfigReader.CreateLibGit2Backend(tracer, missingWorkingDirectory)(
+                        GitConfigReader.CreateLibGit2Backend(tracer, missingWorkingDirectory, readWithoutRepository: true)(
                             new[] { "gvfs.timeout-seconds" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                         libGit2Error.ShouldContain("libgit2 reads the global config file", Path.Combine(profile, ".gitconfig"));
 
                         // Before the working directory exists, git.exe reads only the global and system config.
-                        RetryConfig config = RetryConfig.LoadFromGitConfig(
-                            tracer, new GitConfigReader(tracer, new ConfigEnlistment(missingWorkingDirectory)));
+                        RetryConfig config = RetryConfig.LoadFromGitConfig(tracer, new ConfigEnlistment(missingWorkingDirectory));
                         config.Timeout.ShouldEqual(TimeSpan.FromSeconds(RetryConfig.DefaultTimeoutSeconds));
                         tracer.RelatedEventNames.Contains("GitConfigReader_ReadWithGit").ShouldBeTrue();
                         tracer.RelatedWarningEvents.Count.ShouldEqual(0);
@@ -690,7 +689,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         "[includeIf \"hasconfig:remote.*.url:https://example.com/**\"]\n\tpath = " + includedPath.Replace('\\', '/') + "\n");
 
                     using MockTracer tracer = new MockTracer();
-                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory)(
+                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory, readWithoutRepository: false)(
                         new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                     libGit2Error.ShouldContain("libgit2 does not evaluate like git: includeif.hasconfig:remote.*.url:https://example.com/**.path");
 
@@ -727,7 +726,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                         includedPath.Replace('\\', '/') + "\n");
 
                     using MockTracer tracer = new MockTracer();
-                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory)(
+                    GitConfigReader.CreateLibGit2Backend(tracer, repo.WorkingDirectory, readWithoutRepository: false)(
                         new[] { "gvfs.max-retries" }, CancellationToken.None, out _, out string libGit2Error).ShouldBeFalse();
                     libGit2Error.ShouldContain("libgit2 does not evaluate like git");
 

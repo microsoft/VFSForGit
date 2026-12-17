@@ -31,14 +31,14 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
-        public void RetryConfigCreatesItsGitProcessWithTheTracerWhenTheEnvironmentChangesGitConfig()
+        public void GitConfigReaderCreatesItsGitProcessWithTheTracerWhenTheEnvironmentChangesGitConfig()
         {
             MockTracer tracer = new MockTracer();
             TracerCapturingEnlistment enlistment = this.CreateEnlistment();
 
             RetryConfig.LoadFromGitConfig(
                 tracer,
-                new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "GIT_CONFIG_COUNT", "1" } }));
+                new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "GIT_CONFIG_COUNT", "1" } }, readWithoutRepository: true));
 
             // One git.exe process reads all settings.
             enlistment.CapturedTracers.Count.ShouldEqual(1);
@@ -46,7 +46,7 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
-        public void RetryConfigDoesNotStartGitWhenLibGit2ReadsTheSettings()
+        public void GitConfigReaderDoesNotStartGitWhenLibGit2ReadsTheSettings()
         {
             TracerCapturingEnlistment enlistment = this.CreateEnlistment();
 
@@ -56,7 +56,7 @@ namespace GVFS.UnitTests.Common
                 MockTracer tracer = new MockTracer();
                 RetryConfig.LoadFromGitConfig(
                     tracer,
-                    new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "PATH", "C:\\bin" } }));
+                    new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "PATH", "C:\\bin" } }, readWithoutRepository: true));
             }
 
             enlistment.CapturedTracers.Count.ShouldEqual(0);

@@ -31,7 +31,14 @@ namespace GVFS.Common.Git
     public sealed partial class GitConfigReader
     {
         private const int MaxTracedErrorLength = 2048;
+        private const int MaxTracedFallbacks = 64;
         private const string EtwArea = nameof(GitConfigReader);
+
+        /// <summary>
+        /// Bounds each read, including every git.exe attempt and retry delay. A config read normally
+        /// takes less than 100 ms. libgit2 reads cannot be cancelled.
+        /// </summary>
+        private static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(10);
 
         private readonly ITracer tracer;
         private readonly TryReadConfigEntries readWithLibGit2;
@@ -39,7 +46,7 @@ namespace GVFS.Common.Git
         private readonly IDictionary? environment;
         private readonly Action<Exception>? reportDiagnosticFailure;
         private readonly Lock fallbackTraceLock = new Lock();
-        private string? lastTracedFallback;
+        private readonly HashSet<string> tracedFallbacks = new HashSet<string>(StringComparer.Ordinal);
 
         /// <param name="readWithLibGit2">Reads the names in process. Applies the include and user-file checks.</param>
         /// <param name="readWithGit">Reads the names with git.exe.</param>
@@ -60,6 +67,11 @@ namespace GVFS.Common.Git
             this.environment = environment;
             this.reportDiagnosticFailure = reportDiagnosticFailure;
         }
+
+        /// <summary>
+        /// Bounds <see cref="TryReadWithDeadline"/> and the typed reads.
+        /// </summary>
+        internal TimeSpan ReadTimeout { get; set; } = DefaultReadTimeout;
 
         /// <summary>
         /// Reads every value of each name. On success, <paramref name="entries"/> contains each name
@@ -88,6 +100,12 @@ namespace GVFS.Common.Git
             {
                 if (this.readWithLibGit2(normalized, cancellation, out entries, out error))
                 {
+                    // A fallback that recurs after a successful read is traced again.
+                    lock (this.fallbackTraceLock)
+                    {
+                        this.tracedFallbacks.Clear();
+                    }
+
                     snapshot = GitConfigSnapshot.FromEntries(entries!);
                     return true;
                 }
@@ -109,6 +127,36 @@ namespace GVFS.Common.Git
             snapshot = GitConfigSnapshot.FromEntries(entries!);
             error = null;
             return true;
+        }
+
+        /// <summary>
+        /// Calls <see cref="TryRead"/> within <see cref="ReadTimeout"/>. A timeout is an error.
+        /// Other exceptions propagate.
+        /// </summary>
+        internal bool TryReadWithDeadline(string[] names, out GitConfigSnapshot snapshot, out string? error)
+        {
+            using (CancellationTokenSource deadline = new CancellationTokenSource(this.ReadTimeout))
+            {
+                try
+                {
+                    return this.TryRead(names, deadline.Token, out snapshot, out error);
+                }
+                catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+                {
+                    snapshot = null!;
+                    error = $"The Git configuration read for '{string.Join(", ", Array.ConvertAll(names, GitConfigReadRetry.GetTraceableConfigName))}' did not finish within {this.ReadTimeout.TotalSeconds} seconds.";
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
+        /// True for an exception that a backend throws when it cannot start or read git.exe, or
+        /// cannot access a file. Callers report these as read failures.
+        /// </summary>
+        internal static bool IsReadFailure(Exception exception)
+        {
+            return exception is IOException || exception is Win32Exception || exception is GitConfigProcessException;
         }
 
         /// <summary>
@@ -197,23 +245,26 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Reads one name. A failure to start or read git.exe, or a file access failure, is an error.
+        /// Reads one name within <see cref="ReadTimeout"/>. A timeout or an exception that
+        /// <see cref="IsReadFailure"/> accepts is an error that contains the full exception.
         /// </summary>
         private bool TryReadOne(string name, out GitConfigSnapshot? snapshot, out string? error)
         {
             try
             {
-                return this.TryRead(new[] { name }, CancellationToken.None, out snapshot, out error);
+                return this.TryReadWithDeadline(new[] { name }, out snapshot, out error);
             }
-            catch (Exception e) when (e is IOException || e is Win32Exception || e is GitConfigProcessException)
+            catch (Exception e) when (IsReadFailure(e))
             {
                 snapshot = null;
-                string detail = e.InnerException == null ? e.Message : e.Message + " " + e.InnerException.Message;
-                error = $"Error while reading '{name}' from config: {detail}";
+                error = $"Error while reading '{name}' from config: {e}";
                 return false;
             }
         }
 
+        /// <summary>
+        /// Traces each distinct fallback (reason, names, and error) once, until a libgit2 read succeeds.
+        /// </summary>
         private void TraceFallback(string[] names, string reason, string? libGit2Error)
         {
             string? boundedError = libGit2Error != null && libGit2Error.Length > MaxTracedErrorLength
@@ -223,12 +274,15 @@ namespace GVFS.Common.Git
             string identity = reason + "\n" + configNames + "\n" + boundedError;
             lock (this.fallbackTraceLock)
             {
-                if (string.Equals(this.lastTracedFallback, identity, StringComparison.Ordinal))
+                if (this.tracedFallbacks.Count >= MaxTracedFallbacks)
+                {
+                    this.tracedFallbacks.Clear();
+                }
+
+                if (!this.tracedFallbacks.Add(identity))
                 {
                     return;
                 }
-
-                this.lastTracedFallback = identity;
             }
 
             EventMetadata metadata = new EventMetadata

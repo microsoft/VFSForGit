@@ -43,6 +43,13 @@ namespace GVFS.Common.Git
             this.GVFSLock = new GVFSLock(tracer);
         }
 
+        // For Unit Testing
+        internal GitRepo(ITracer tracer, GitConfigReader configReader)
+            : this(tracer)
+        {
+            this.ConfigReader = configReader;
+        }
+
         private enum LooseBlobState
         {
             Invalid,
