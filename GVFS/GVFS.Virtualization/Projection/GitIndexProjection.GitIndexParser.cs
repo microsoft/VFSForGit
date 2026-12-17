@@ -25,7 +25,14 @@ namespace GVFS.Virtualization.Projection
             private byte[] page;
             private int nextByteIndex;
 
+            // The number of bytes of the stream in the page. Only the last page of the stream is
+            // shorter than PageSize. The bytes after it are left from an earlier page.
+            private int pageLength;
+
             private GitIndexProjection projection;
+
+            // Set only while RebuildProjection parses a projection seed.
+            private SeedModifiedPathsFilter seedFilter;
 
             /// <summary>
             /// A single GitIndexEntry instance used for parsing all entries in the index when building the projection
@@ -131,6 +138,19 @@ namespace GVFS.Virtualization.Projection
 
             public void RebuildProjection(ITracer tracer, Stream indexStream)
             {
+                this.RebuildProjection(tracer, indexStream, seedFilter: null);
+            }
+
+            /// <summary>
+            /// Rebuild the projection from <paramref name="indexStream"/>.
+            /// </summary>
+            /// <param name="seedFilter">
+            /// Not null when the stream is a projection seed (see <see cref="ProjectionSeed"/>). The
+            /// filter skips the modified paths in the files of the sparse directories of the seed
+            /// source, as the expansion of those directories does.
+            /// </param>
+            public void RebuildProjection(ITracer tracer, Stream indexStream, SeedModifiedPathsFilter seedFilter)
+            {
                 if (this.projection == null)
                 {
                     throw new InvalidOperationException($"{nameof(this.projection)} cannot be null when calling {nameof(this.RebuildProjection)}");
@@ -139,12 +159,21 @@ namespace GVFS.Virtualization.Projection
                 this.projection.ClearProjectionCaches();
                 this.projection.projectionHasExpandedSparseDirectories = false;
                 this.projection.sparseDirectoryExpander?.StartBuild(this.projection.GetModifiedPathsForExpansion);
-                FileSystemTaskResult result = this.ParseIndex(
-                    tracer,
-                    indexStream,
-                    this.resuableProjectionBuildingIndexEntry,
-                    this.projection.ProjectionSparseDirectoryHandling,
-                    this.AddIndexEntryToProjection);
+                FileSystemTaskResult result;
+                this.seedFilter = seedFilter;
+                try
+                {
+                    result = this.ParseIndex(
+                        tracer,
+                        indexStream,
+                        this.resuableProjectionBuildingIndexEntry,
+                        this.projection.ProjectionSparseDirectoryHandling,
+                        this.AddIndexEntryToProjection);
+                }
+                finally
+                {
+                    this.seedFilter = null;
+                }
 
                 if (result != FileSystemTaskResult.Success)
                 {
@@ -152,7 +181,39 @@ namespace GVFS.Virtualization.Projection
                     throw new InvalidOperationException($"{nameof(this.RebuildProjection)}: {nameof(GitIndexParser.ParseIndex)} failed to {nameof(this.AddIndexEntryToProjection)}");
                 }
 
-                this.projection.projectionHasExpandedSparseDirectories = this.projection.sparseDirectoryExpander?.SparseDirectoryCount > 0;
+                // A seed is made only from a source with sparse-directory entries.
+                this.projection.projectionHasExpandedSparseDirectories = seedFilter != null || this.projection.sparseDirectoryExpander?.SparseDirectoryCount > 0;
+            }
+
+            /// <summary>
+            /// Return the paths of the sparse-directory entries of an index, in git format without
+            /// the trailing '/'.
+            /// </summary>
+            public static List<string> GetSparseDirectoryPaths(ITracer tracer, Stream indexStream)
+            {
+                List<string> paths = new List<string>();
+                GitIndexParser indexParser = new GitIndexParser(null);
+                FileSystemTaskResult result = indexParser.ParseIndex(
+                    tracer,
+                    indexStream,
+                    indexParser.resuableProjectionBuildingIndexEntry,
+                    SparseDirectoryHandling.Accept,
+                    entry =>
+                    {
+                        if (entry.IsSparseDirectory)
+                        {
+                            paths.Add(Encoding.UTF8.GetString(entry.PathBuffer, 0, entry.PathLength - 1));
+                        }
+
+                        return FileSystemTaskResult.Success;
+                    });
+
+                if (result != FileSystemTaskResult.Success)
+                {
+                    throw new InvalidOperationException($"{nameof(GetSparseDirectoryPaths)} failed: {result}");
+                }
+
+                return paths;
             }
 
             public FileSystemTaskResult AddMissingModifiedFilesAndRemoveThemFromPlaceholderList(
@@ -326,7 +387,8 @@ namespace GVFS.Virtualization.Projection
             private FileSystemTaskResult AddIndexEntryToProjection(GitIndexEntry data)
             {
                 // Never want to project the common ancestor even if the skip worktree bit is on
-                if ((data.MergeState != MergeStage.CommonAncestor && data.SkipWorktree) || data.MergeState == MergeStage.Yours)
+                if (((data.MergeState != MergeStage.CommonAncestor && data.SkipWorktree) || data.MergeState == MergeStage.Yours) &&
+                    !(this.seedFilter != null && this.seedFilter.Skips(data)))
                 {
                     if (data.IsSparseDirectory)
                     {
@@ -494,6 +556,7 @@ namespace GVFS.Virtualization.Projection
                 }
 
                 uint entryCount = this.ReadFromIndexHeader();
+                this.ThrowIfPastEndOfStream(entryIndex: 0, entryCount);
 
                 // Don't want to flood the logs on large indexes so only log every 500ms
                 const int LoggingTicksThreshold = 500;
@@ -591,6 +654,7 @@ namespace GVFS.Virtualization.Projection
                     int bytesToRead = resuableParsedIndexEntry.PathLength - resuableParsedIndexEntry.ReplaceIndex + 1;
                     this.ReadPath(resuableParsedIndexEntry, resuableParsedIndexEntry.ReplaceIndex, bytesToRead);
                     previousPathLength = resuableParsedIndexEntry.PathLength;
+                    this.ThrowIfPastEndOfStream(i, entryCount);
 
                     this.HandleSparseDirectoryEntry(resuableParsedIndexEntry, sparseDirectoryHandling, parseMode);
 
@@ -614,12 +678,28 @@ namespace GVFS.Virtualization.Projection
 
             private void ReadNextPage()
             {
-                // Last page may be smaller than PageSize; partial fill is safe because
-                // the parser stops after entryCount entries and never reads stale bytes.
-#pragma warning disable CA2022 // Avoid inexact read
-                this.indexStream.Read(this.page, 0, PageSize);
-#pragma warning restore CA2022
+                // The parser reads a page only when it needs more bytes. So a stream without more
+                // bytes is a truncated index, and a short page is the end of the stream.
+                this.pageLength = this.indexStream.ReadAtLeast(this.page, PageSize, throwOnEndOfStream: false);
+                if (this.pageLength == 0)
+                {
+                    throw new EndOfStreamException("The git index ends before its last entry. The file is truncated.");
+                }
+
                 this.nextByteIndex = 0;
+            }
+
+            /// <summary>
+            /// Throw if the parser read past the end of the stream. The header declares the number
+            /// of entries, so without this check the parser reads the bytes that an earlier page
+            /// left in the buffer as entries when the file is truncated.
+            /// </summary>
+            private void ThrowIfPastEndOfStream(int entryIndex, uint entryCount)
+            {
+                if (this.nextByteIndex > this.pageLength)
+                {
+                    throw new EndOfStreamException($"The git index ends in entry {entryIndex} of {entryCount}. The file is truncated.");
+                }
             }
 
             private int ReadReplaceLength()

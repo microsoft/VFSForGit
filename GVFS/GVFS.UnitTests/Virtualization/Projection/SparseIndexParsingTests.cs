@@ -204,6 +204,36 @@ namespace GVFS.UnitTests.Virtualization.Projection
 
         [TestCase]
         [Category(CategoryConstants.ExceptionExpected)]
+        public void BuildProjectionRejectsATruncatedIndex()
+        {
+            // The parser reads pages, and an earlier parse leaves its bytes in the page. So without
+            // a check, a truncated copy of the same index parses without an error.
+            SetSupportsFileMode(false);
+            byte[] index = GitIndexV4Writer.Create(Enumerable.Range(0, 200).Select(i => new Entry($"folder/file{i:D3}.txt")).ToArray());
+            string fullPath = Path.Combine(this.testRoot, "full");
+            string truncatedPath = Path.Combine(this.testRoot, "truncated");
+            File.WriteAllBytes(fullPath, index);
+
+            GitIndexProjection projection = this.CreateProjection(new Mock<IPlaceholderCollection>(MockBehavior.Strict).Object);
+            try
+            {
+                projection.BuildProjectionFromPath(new MockTracer(), fullPath);
+
+                foreach (int length in new[] { index.Length / 2, index.Length - 1, 8 })
+                {
+                    File.WriteAllBytes(truncatedPath, index.Take(length).ToArray());
+                    EndOfStreamException error = Assert.Throws<EndOfStreamException>(() => projection.BuildProjectionFromPath(new MockTracer(), truncatedPath));
+                    error.Message.ShouldContain("The file is truncated");
+                }
+            }
+            finally
+            {
+                projection.Dispose();
+            }
+        }
+
+        [TestCase]
+        [Category(CategoryConstants.ExceptionExpected)]
         public void InitializeRejectsSparseProjectionBackupAndInvalidatesProjection()
         {
             // The persisted projection backup (GVFS_projection) can hold a sparse index even
