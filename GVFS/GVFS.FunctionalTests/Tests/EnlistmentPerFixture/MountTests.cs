@@ -565,6 +565,42 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
+        public void MountIgnoresInheritedGitConfigParameters()
+        {
+            const string BackoffKey = "gvfs.status-cache-backoff-seconds";
+            string configPath = this.Enlistment.GetDotGitPath("config");
+            byte[] originalConfig = File.ReadAllBytes(configPath);
+            string marker = Guid.NewGuid().ToString("N");
+            this.Enlistment.UnmountGVFS();
+            try
+            {
+                GitProcess.InvokeProcess(this.Enlistment.RepoBackingRoot, $"config --local {BackoffKey} 7")
+                    .ExitCode.ShouldEqual(0);
+
+                // `git -c` gives its settings to child processes in GIT_CONFIG_PARAMETERS. The verb passes
+                // its environment to the mount process, as when a Git hook runs `gvfs mount`.
+                this.Enlistment.MountGVFS(new Dictionary<string, string>
+                {
+                    { "GIT_CONFIG_PARAMETERS", $"'{BackoffKey}=13' 'gvfs.mount-environment-marker={marker}'" },
+                });
+
+                string mountLog = Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "gvfs_mount_process_*.log")
+                    .OrderByDescending(File.GetCreationTimeUtc).First();
+                string log = GVFSHelpers.ReadAllTextFromWriteLockedFile(mountLog);
+
+                // The mount and its git.exe children do not get the override, so the file value applies.
+                log.ShouldContain("Git status cache enabled. Backoff time: 7000ms", "RemovedInheritedGitConfigParameters");
+                log.ShouldNotContain(ignoreCase: false, unexpectedSubstrings: marker);
+            }
+            finally
+            {
+                this.Enlistment.UnmountGVFS();
+                File.WriteAllBytes(configPath, originalConfig);
+                this.Enlistment.MountGVFS();
+            }
+        }
+
+        [TestCase]
         public async Task RetryConfigurationChangesAffectTheMountedRequestorWithoutRemount()
         {
             string objectId = Guid.NewGuid().ToString("N") + "01234567";
