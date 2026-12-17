@@ -28,25 +28,6 @@ namespace GVFS.Common.Git
     /// </remarks>
     public partial class LibGit2Repo : IDisposable
     {
-        // git.exe reads config from these variables, or uses them to select config files.
-        // libgit2 does not.
-        //
-        // libgit2 also ignores GIT_DIR, but this list intentionally excludes it. Git exports
-        // GIT_DIR to hooks in linked worktrees, so GVFS processes that hooks start often inherit
-        // it. GVFS reads a repository through an explicit path, which GIT_DIR does not change.
-        // Without a repository path, git.exe can read the local config of the repository that
-        // GIT_DIR names. That repository is not related to the read, so libgit2 reads only the
-        // global and system config.
-        private static readonly string[] ConfigEnvironmentVariablesLibGit2Ignores =
-        {
-            "GIT_CONFIG",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_NOSYSTEM",
-            "GIT_CONFIG_PARAMETERS",
-            "GIT_CONFIG_SYSTEM",
-        };
-
         // Of the includeIf conditions, libgit2 evaluates only these the way git.exe does. It skips
         // others, such as hasconfig:remote.*.url, and it can apply onbranch: on a detached HEAD.
         private static readonly string[] IncludeConditionsLibGit2EvaluatesLikeGit =
@@ -60,6 +41,7 @@ namespace GVFS.Common.Git
         private IntPtr odbHandle = IntPtr.Zero;
         private readonly Action<TimeSpan> configReadDelay;
         private readonly int configReadMaxAttempts;
+        private readonly bool openFromEnvironment;
 
         public delegate void MultiVarConfigCallback(string value);
 
@@ -75,10 +57,21 @@ namespace GVFS.Common.Git
         }
 
         internal LibGit2Repo(ITracer tracer, string repoPath, Action<TimeSpan> configReadDelay, int configReadMaxAttempts)
+            : this(tracer, repoPath, configReadDelay, configReadMaxAttempts, openFromEnvironment: false)
+        {
+        }
+
+        /// <param name="openFromEnvironment">
+        /// Opens the repository with GIT_REPOSITORY_OPEN_FROM_ENV, so that its config honors
+        /// GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, and GIT_CONFIG_NOSYSTEM as git.exe does. The
+        /// environment also selects the index and object directories, so use this only to read config.
+        /// </param>
+        internal LibGit2Repo(ITracer tracer, string repoPath, Action<TimeSpan> configReadDelay, int configReadMaxAttempts, bool openFromEnvironment)
         {
             this.Tracer = tracer;
             this.configReadDelay = configReadDelay ?? GitConfigReadRetry.Delay;
             this.configReadMaxAttempts = configReadMaxAttempts;
+            this.openFromEnvironment = openFromEnvironment;
 
             InitNative();
             this.initializedNative = true;
@@ -376,7 +369,8 @@ namespace GVFS.Common.Git
             IntPtr configHandle,
             string description,
             bool rejectIncludesLibGit2Ignores,
-            Func<IntPtr, TResult> read)
+            Func<IntPtr, TResult> read,
+            int ignoredLevels = 0)
         {
             // git_config_get_string returns a borrowed pointer whose lifetime is tied to the
             // config, so libgit2 only allows it on a snapshot (read-only) config. Calling it on
@@ -394,7 +388,7 @@ namespace GVFS.Common.Git
                 {
                     ThrowIfUserConfigFilesDifferFromGit();
 
-                    string include = FindIncludeLibGit2EvaluatesDifferently(snapshotHandle);
+                    string include = FindIncludeLibGit2EvaluatesDifferently(snapshotHandle, ignoredLevels);
                     if (include != null)
                     {
                         throw new LibGit2Exception($"Config has an include that libgit2 does not evaluate like git: {include}");
@@ -434,9 +428,16 @@ namespace GVFS.Common.Git
         /// XDG_CONFIG_HOME is not set, but it never reads LOCALAPPDATA. This check expects only
         /// the XDG_CONFIG_HOME or home-directory file, so a file under APPDATA or LOCALAPPDATA
         /// makes it throw, and the read then uses git.exe.
+        /// When GIT_CONFIG_GLOBAL is set, the check does not run: both read that file as global
+        /// config, and <see cref="GitConfigEnvironment.GetLevelsGitDoesNotRead"/> removes the XDG file.
         /// </summary>
         private static void ThrowIfUserConfigFilesDifferFromGit()
         {
+            if (Environment.GetEnvironmentVariable(GitConfigEnvironment.GlobalVariable) != null)
+            {
+                return;
+            }
+
             string home = GetGitForWindowsHomeDirectory();
             string xdgConfigHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
             string gitGlobal = home == null ? null : Path.Combine(home, ".gitconfig");
@@ -444,8 +445,8 @@ namespace GVFS.Common.Git
                 ? Path.Combine(xdgConfigHome, "git", "config")
                 : home == null ? null : Path.Combine(home, ".config", "git", "config");
 
-            ThrowIfFileDiffersFromGit("global", FindUserConfigFile(isGlobal: true), gitGlobal);
-            ThrowIfFileDiffersFromGit("XDG", FindUserConfigFile(isGlobal: false), gitXdg);
+            ThrowIfFileDiffersFromGit("global", FindConfigFile(Native.Config.FindGlobal, "global"), gitGlobal);
+            ThrowIfFileDiffersFromGit("XDG", FindConfigFile(Native.Config.FindXdg, "XDG"), gitXdg);
         }
 
         private static string GetGitForWindowsHomeDirectory()
@@ -467,12 +468,18 @@ namespace GVFS.Common.Git
             return string.IsNullOrEmpty(userProfile) ? null : userProfile;
         }
 
-        private static string FindUserConfigFile(bool isGlobal)
+        private delegate Native.ResultCode FindConfigFileFunction(ref Native.Config.GitBuf path);
+
+        /// <summary>
+        /// Returns the path of the config file that libgit2 finds for a level, or null when the file
+        /// does not exist.
+        /// </summary>
+        private static string FindConfigFile(FindConfigFileFunction find, string level)
         {
             Native.Config.GitBuf buffer = default(Native.Config.GitBuf);
             try
             {
-                Native.ResultCode resultCode = isGlobal ? Native.Config.FindGlobal(ref buffer) : Native.Config.FindXdg(ref buffer);
+                Native.ResultCode resultCode = find(ref buffer);
                 if (resultCode == Native.ResultCode.NotFound)
                 {
                     return null;
@@ -480,7 +487,7 @@ namespace GVFS.Common.Git
 
                 if (resultCode != Native.ResultCode.Success)
                 {
-                    throw new LibGit2Exception($"Failed to find the {(isGlobal ? "global" : "XDG")} config file: {Native.GetLastError()}");
+                    throw new LibGit2Exception($"Failed to find the {level} config file: {Native.GetLastError()}");
                 }
 
                 return Marshal.PtrToStringUTF8(buffer.Ptr, checked((int)buffer.Size.ToUInt64()));
@@ -509,9 +516,9 @@ namespace GVFS.Common.Git
 
         /// <summary>
         /// Returns the first include ("name = path") that libgit2 can evaluate differently from
-        /// git.exe, or null.
+        /// git.exe, or null. Skips the levels in <paramref name="ignoredLevels"/>, which git.exe does not read.
         /// </summary>
-        private static string FindIncludeLibGit2EvaluatesDifferently(IntPtr configHandle)
+        private static string FindIncludeLibGit2EvaluatesDifferently(IntPtr configHandle, int ignoredLevels)
         {
             const string ConditionalPrefix = "includeif.";
             const string Suffix = ".path";
@@ -522,14 +529,21 @@ namespace GVFS.Common.Git
                 try
                 {
                     Native.Config.GitConfigEntry entry = Marshal.PtrToStructure<Native.Config.GitConfigEntry>(entryPtr);
-                    string entryName = entry.GetName();
-                    string path = entry.GetValue() ?? string.Empty;
-                    if (IsIncludeLibGit2EvaluatesLikeGit(entryName, path, ConditionalPrefix, Suffix))
+                    if (IsIgnoredLevel(entry.Level, ignoredLevels))
                     {
                         return Native.ResultCode.Success;
                     }
 
-                    differentInclude = entryName + " = " + path;
+                    string entryName = entry.GetName();
+
+                    // git.exe fails for an include without a value. libgit2 ignores it.
+                    string path = entry.GetValue();
+                    if (path != null && IsIncludeLibGit2EvaluatesLikeGit(entryName, path, ConditionalPrefix, Suffix))
+                    {
+                        return Native.ResultCode.Success;
+                    }
+
+                    differentInclude = entryName + " = " + (path ?? "<no value>");
                 }
                 catch (Exception e)
                 {
@@ -670,10 +684,13 @@ namespace GVFS.Common.Git
 
         /// <summary>
         /// Reads every value of each name from one config snapshot of the repo at
-        /// <paramref name="repoPath"/>, or of the global, XDG, system, and ProgramData config when
-        /// <paramref name="repoPath"/> is null. Fails when the config has an include that libgit2
-        /// can evaluate differently from git.exe, or when libgit2 finds a different global or XDG
-        /// file than git.exe. Does not check the environment: use <c>GitConfigReader</c>.
+        /// <paramref name="repoPath"/>, or of the global, XDG, and system config when
+        /// <paramref name="repoPath"/> is null. The files are those that git.exe reads under the
+        /// process environment: GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, and GIT_CONFIG_NOSYSTEM select
+        /// them (<see cref="GitConfigEnvironment.GetLevelsGitDoesNotRead"/>). Fails when the config has
+        /// an include that libgit2 can evaluate differently from git.exe, or when libgit2 finds a
+        /// different global or XDG file than git.exe. Does not read GIT_CONFIG_COUNT or
+        /// GIT_CONFIG_PARAMETERS, and does not check GIT_CONFIG: use <c>GitConfigReader</c>.
         /// The keys of <paramref name="values"/> are the given names, compared ordinally.
         /// </summary>
         internal static bool TryGetConfigEntries(
@@ -686,23 +703,21 @@ namespace GVFS.Common.Git
             values = null;
             error = null;
             Native.Init();
+            IDictionary environment = Environment.GetEnvironmentVariables();
+            int ignoredLevels = GitConfigEnvironment.GetLevelsGitDoesNotRead(environment);
             try
             {
-                using (LibGit2Repo repo = repoPath == null ? null : new LibGit2Repo(tracer, repoPath))
+                using (LibGit2Repo repo = repoPath == null
+                    ? null
+                    : new LibGit2Repo(tracer, repoPath, GitConfigReadRetry.Delay, GitConfigReadRetry.MaxAttempts, openFromEnvironment: true))
                 {
                     values = GitConfigReadRetry.InvokeCatching(
                         string.Join(", ", names),
                         () =>
                         {
-                            IntPtr configHandle;
-                            Native.ResultCode result = repo == null
-                                ? Native.Config.GetGlobalAndSystemConfig(out configHandle)
-                                : Native.Config.GetConfig(out configHandle, repo.RepoHandle);
-                            if (result != Native.ResultCode.Success)
-                            {
-                                throw new LibGit2Exception($"Failed to get config handle: {Native.GetLastError()}");
-                            }
-
+                            IntPtr configHandle = repo == null
+                                ? OpenUserAndSystemConfig(environment)
+                                : OpenRepoConfig(repo.RepoHandle);
                             try
                             {
                                 return ReadConfigSnapshot(configHandle, "configuration group", true, snapshot =>
@@ -711,7 +726,7 @@ namespace GVFS.Common.Git
                                         new Dictionary<string, List<string>>(StringComparer.Ordinal);
                                     foreach (string name in names)
                                     {
-                                        List<string> configuredValues = GetMultiVarConfigValues(snapshot, name);
+                                        List<string> configuredValues = GetMultiVarConfigValues(snapshot, name, ignoredLevels);
                                         if (configuredValues.Count > 0)
                                         {
                                             entries.Add(name, configuredValues);
@@ -719,7 +734,8 @@ namespace GVFS.Common.Git
                                     }
 
                                     return entries;
-                                });
+                                },
+                                ignoredLevels);
                             }
                             finally
                             {
@@ -735,7 +751,7 @@ namespace GVFS.Common.Git
             }
             catch (Exception e) when (e is InvalidDataException || e is LibGit2Exception)
             {
-                error = "Error while reading Git configuration: " + e.Message;
+                error = "Error while reading Git configuration: " + DescribeConfigReadFailure(e.Message, ignoredLevels, environment);
                 return false;
             }
             finally
@@ -745,28 +761,132 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// True when the process environment selects or supplies Git config that libgit2 does not read.
+        /// libgit2 opens the files of levels that git.exe does not read. A failure to read one of
+        /// them, such as a sharing violation, does not affect git.exe. The returned text names the
+        /// file and keeps the reason, but not in the "'path': reason" form that
+        /// <see cref="GitConfigReadRetry.IsTransientFileAccessError"/> matches, so that the reader
+        /// reads with git.exe. A path that a GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM variable selects
+        /// is a file that git.exe reads, even when it is also the path of an ignored level.
         /// </summary>
-        internal static bool EnvironmentChangesGitConfig()
+        internal static string DescribeConfigReadFailure(string message, int ignoredLevels, IDictionary environment)
         {
-            return EnvironmentChangesGitConfig(Environment.GetEnvironmentVariables());
-        }
-
-        internal static bool EnvironmentChangesGitConfig(IDictionary environment)
-        {
-            foreach (object key in environment.Keys)
+            try
             {
-                string name = key as string;
-                foreach (string variable in ConfigEnvironmentVariablesLibGit2Ignores)
+                GitConfigEnvironment.GetFileSelection(environment, out string global, out string system, out bool noSystem);
+                List<string> ignoredFiles = new List<string> { FindConfigFile(Native.Config.FindProgramData, "ProgramData") };
+                if (IsIgnoredLevel(GitConfigEnvironment.XdgLevel, ignoredLevels))
                 {
-                    if (string.Equals(name, variable, StringComparison.OrdinalIgnoreCase))
+                    ignoredFiles.Add(FindConfigFile(Native.Config.FindXdg, "XDG"));
+                }
+
+                if (global == GitConfigEnvironment.NullDevice || (!noSystem && system == GitConfigEnvironment.NullDevice))
+                {
+                    ignoredFiles.Add(GitConfigEnvironment.NullDevice);
+                }
+
+                string normalizedMessage = message.Replace('\\', '/');
+                foreach (string path in ignoredFiles)
+                {
+                    // git.exe reads /dev/null as the empty NUL device, so it is ignored even when selected.
+                    if (path == null ||
+                        (path != GitConfigEnvironment.NullDevice && (IsSameConfigPath(path, global) || (!noSystem && IsSameConfigPath(path, system)))))
                     {
-                        return true;
+                        continue;
+                    }
+
+                    // libgit2 quotes the path in its error text: "... 'C:/path/config': reason".
+                    string quotedPath = path.Replace('\\', '/') + "': ";
+                    int pathEnd = normalizedMessage.IndexOf(quotedPath, StringComparison.OrdinalIgnoreCase);
+                    if (pathEnd >= 0 && (path == GitConfigEnvironment.NullDevice || (pathEnd > 0 && normalizedMessage[pathEnd - 1] == '\'')))
+                    {
+                        string reason = normalizedMessage.Substring(pathEnd + quotedPath.Length);
+                        return $"libgit2 could not read the config file '{path}', which git does not read. Reason: {reason}";
                     }
                 }
             }
+            catch (LibGit2Exception)
+            {
+                // Keep the original failure.
+            }
 
-            return false;
+            return message;
+        }
+
+        private static bool IsSameConfigPath(string path, string selected)
+        {
+            return selected != null &&
+                string.Equals(path.Replace('\\', '/').TrimEnd('/'), selected.Replace('\\', '/').TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when the environment selects Git config that libgit2 cannot select, such as
+        /// GIT_CONFIG (<see cref="GitConfigEnvironment.RequiresGit"/>).
+        /// </summary>
+        internal static bool EnvironmentChangesGitConfig(IDictionary environment)
+        {
+            return GitConfigEnvironment.RequiresGit(environment);
+        }
+
+        private static IntPtr OpenRepoConfig(IntPtr repoHandle)
+        {
+            if (Native.Config.GetConfig(out IntPtr configHandle, repoHandle) != Native.ResultCode.Success)
+            {
+                throw new LibGit2Exception($"Failed to get config handle: {Native.GetLastError()}");
+            }
+
+            return configHandle;
+        }
+
+        /// <summary>
+        /// Opens the global, XDG, and system config files that git.exe reads outside a repository.
+        /// git_config_open_default ignores GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, and GIT_CONFIG_NOSYSTEM,
+        /// so this adds each file as libgit2 does for a repository opened with GIT_REPOSITORY_OPEN_FROM_ENV.
+        /// It does not add the ProgramData file, which git.exe does not read.
+        /// </summary>
+        private static IntPtr OpenUserAndSystemConfig(IDictionary environment)
+        {
+            GitConfigEnvironment.GetFileSelection(environment, out string global, out string system, out bool noSystem);
+            if (Native.Config.New(out IntPtr configHandle) != Native.ResultCode.Success)
+            {
+                throw new LibGit2Exception($"Failed to create a config handle: {Native.GetLastError()}");
+            }
+
+            try
+            {
+                AddConfigFile(configHandle, global ?? FindConfigFile(Native.Config.FindGlobal, "global"), GitConfigEnvironment.GlobalLevel);
+                if (global == null)
+                {
+                    AddConfigFile(configHandle, FindConfigFile(Native.Config.FindXdg, "XDG"), GitConfigEnvironment.XdgLevel);
+                }
+
+                if (!noSystem)
+                {
+                    AddConfigFile(configHandle, system ?? FindConfigFile(Native.Config.FindSystem, "system"), GitConfigEnvironment.SystemLevel);
+                }
+
+                return configHandle;
+            }
+            catch
+            {
+                Native.Config.Free(configHandle);
+                throw;
+            }
+        }
+
+        private static void AddConfigFile(IntPtr configHandle, string path, int level)
+        {
+            // A missing file adds no entries. git.exe opens /dev/null as the NUL device, and
+            // libgit2 as a path on the current drive.
+            if (path == null || path == GitConfigEnvironment.NullDevice)
+            {
+                return;
+            }
+
+            Native.ResultCode result = Native.Config.AddFileOnDisk(configHandle, path, level, IntPtr.Zero, force: 0);
+            if (result != Native.ResultCode.Success && result != Native.ResultCode.NotFound)
+            {
+                throw new LibGit2Exception($"Failed to add the config file '{path}': {Native.GetLastError()}");
+            }
         }
 
         public void ForEachMultiVarConfig(string key, MultiVarConfigCallback callback)
@@ -834,7 +954,12 @@ namespace GVFS.Common.Git
             }
         }
 
-        private static List<string> GetMultiVarConfigValues(IntPtr configHandle, string key)
+        private static bool IsIgnoredLevel(int level, int ignoredLevels)
+        {
+            return level >= 0 && level < 32 && (ignoredLevels & (1 << level)) != 0;
+        }
+
+        private static List<string> GetMultiVarConfigValues(IntPtr configHandle, string key, int ignoredLevels = 0)
         {
             List<string> values = new List<string>();
             Native.Config.GitConfigMultivarCallback nativeCallback = (entryPtr, payload) =>
@@ -842,7 +967,10 @@ namespace GVFS.Common.Git
                 try
                 {
                     Native.Config.GitConfigEntry entry = Marshal.PtrToStructure<Native.Config.GitConfigEntry>(entryPtr);
-                    values.Add(entry.GetValue());
+                    if (!IsIgnoredLevel(entry.Level, ignoredLevels))
+                    {
+                        values.Add(entry.GetValue());
+                    }
                 }
                 catch (Exception)
                 {
@@ -960,6 +1088,17 @@ namespace GVFS.Common.Git
         /// </summary>
         protected virtual Native.ResultCode TryOpenRepo(string path, out IntPtr repoHandle)
         {
+            if (this.openFromEnvironment)
+            {
+                // With a path, GIT_REPOSITORY_OPEN_FROM_ENV ignores GIT_DIR. It honors GIT_COMMON_DIR,
+                // as git.exe does.
+                return Native.Repo.OpenExt(
+                    out repoHandle,
+                    path,
+                    Native.Repo.OpenNoSearch | Native.Repo.OpenFromEnvironment,
+                    ceilingDirectories: null);
+            }
+
             return Native.Repo.Open(out repoHandle, path);
         }
 
@@ -1069,8 +1208,19 @@ namespace GVFS.Common.Git
 
             public static class Repo
             {
+                // git_repository_open_flag_t
+                public const uint OpenNoSearch = 1 << 0;
+                public const uint OpenFromEnvironment = 1 << 4;
+
                 [DllImport(Git2NativeLibName, EntryPoint = "git_repository_open")]
                 public static extern ResultCode Open(out IntPtr repoHandle, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
+
+                [DllImport(Git2NativeLibName, EntryPoint = "git_repository_open_ext")]
+                public static extern ResultCode OpenExt(
+                    out IntPtr repoHandle,
+                    [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+                    uint flags,
+                    [MarshalAs(UnmanagedType.LPUTF8Str)] string ceilingDirectories);
 
                 [DllImport(Git2NativeLibName, EntryPoint = "git_repository_free")]
                 public static extern void Free(IntPtr repoHandle);
@@ -1099,6 +1249,23 @@ namespace GVFS.Common.Git
 
                 [DllImport(Git2NativeLibName, EntryPoint = "git_config_find_xdg")]
                 public static extern ResultCode FindXdg(ref GitBuf path);
+
+                [DllImport(Git2NativeLibName, EntryPoint = "git_config_find_system")]
+                public static extern ResultCode FindSystem(ref GitBuf path);
+
+                [DllImport(Git2NativeLibName, EntryPoint = "git_config_find_programdata")]
+                public static extern ResultCode FindProgramData(ref GitBuf path);
+
+                [DllImport(Git2NativeLibName, EntryPoint = "git_config_new")]
+                public static extern ResultCode New(out IntPtr configHandle);
+
+                [DllImport(Git2NativeLibName, EntryPoint = "git_config_add_file_ondisk")]
+                public static extern ResultCode AddFileOnDisk(
+                    IntPtr configHandle,
+                    [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+                    int level,
+                    IntPtr repoHandle,
+                    int force);
 
                 [DllImport(Git2NativeLibName, EntryPoint = "git_buf_dispose")]
                 public static extern void DisposeBuf(ref GitBuf buffer);

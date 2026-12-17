@@ -201,9 +201,9 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     CreateNoWindow = true,
                 };
 
-                // libgit2 finds the global config through HOME, and git.exe uses GIT_CONFIG_GLOBAL.
-                // The temporary global config includes the original global config files, so
-                // credential settings stay available to the child process.
+                // libgit2 and git.exe both read the global config from GIT_CONFIG_GLOBAL. HOME
+                // isolates the other user files. The temporary global config includes the original
+                // global config files, so credential settings stay available to the child process.
                 startInfo.Environment["HOME"] = homeDirectory;
                 startInfo.Environment["GIT_CONFIG_GLOBAL"] = globalConfigPath;
 

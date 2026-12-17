@@ -12,7 +12,9 @@ namespace GVFS.UnitTests.Mock.Git
 {
     /// <summary>
     /// Creates <see cref="GitConfigReader"/> instances that read with the real libgit2 and an empty
-    /// environment, so that the result does not depend on the GIT_CONFIG* variables of the test process.
+    /// environment, so that the backend choice and the GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS
+    /// entries do not depend on the test process. libgit2 still selects config files from the process
+    /// environment; use <see cref="IsolatedLibGit2Config"/> to control it.
     /// </summary>
     public static class TestGitConfigReader
     {

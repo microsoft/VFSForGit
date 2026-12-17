@@ -38,7 +38,7 @@ namespace GVFS.UnitTests.Common
 
             RetryConfig.LoadFromGitConfig(
                 tracer,
-                new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "GIT_CONFIG_COUNT", "1" } }, requiresRepository: false));
+                new GitConfigReader(tracer, enlistment, tracer, new Hashtable { { "GIT_CONFIG", "C:\\config" } }, requiresRepository: false));
 
             // One git.exe process reads all settings.
             enlistment.CapturedTracers.Count.ShouldEqual(1);

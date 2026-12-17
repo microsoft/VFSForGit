@@ -26,24 +26,107 @@ namespace GVFS.UnitTests.Common
             "Error while reading Git configuration: could not open 'C:/repo/.git/config': " +
             "The process cannot access the file because it is being used by another process.";
 
-        [TestCase("GIT_CONFIG_COUNT")]
-        [TestCase("GIT_CONFIG_PARAMETERS")]
-        [TestCase("GIT_CONFIG_GLOBAL")]
-        public void AnEnvironmentThatChangesGitConfigIsReadOnlyWithGit(string variable)
+        [TestCase("GIT_CONFIG", "C:\\config")]
+        [TestCase("GIT_CONFIG_GLOBAL", "relative.gitconfig")]
+        [TestCase("GIT_CONFIG_PARAMETERS", "'include.path=C:/team.gitconfig'")]
+        [TestCase("GIT_CONFIG_PARAMETERS", "'includeIf.gitdir:C:/repo/.Path'='C:/team.gitconfig'")]
+        public void AnEnvironmentThatLibGit2CannotSelectIsReadOnlyWithGit(string variable, string value)
         {
             using MockTracer tracer = new MockTracer();
             FakeBackend libGit2 = FakeBackend.Returning("gvfs.test", "libgit2");
             FakeBackend git = FakeBackend.Returning("gvfs.test", "git");
-            GitConfigReader reader = new GitConfigReader(tracer, libGit2.Read, git.Read, new Hashtable { { variable, "1" } });
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                libGit2.Read,
+                git.Read,
+                new Hashtable { { variable, value }, { "GIT_CONFIG_COUNT", "1" }, { "GIT_CONFIG_KEY_0", "gvfs.test" }, { "GIT_CONFIG_VALUE_0", "environment" } });
 
-            reader.TryGetString("gvfs.test", out string? value, out string? error).ShouldBeTrue(error);
+            reader.TryGetString("gvfs.test", out string? result, out string? error).ShouldBeTrue(error);
 
-            value.ShouldEqual("git");
+            result.ShouldEqual("git");
             libGit2.Reads.ShouldEqual(0);
             git.Reads.ShouldEqual(1);
             EventMetadata metadata = SingleFallback(tracer);
             metadata["Reason"].ShouldEqual("Environment");
             metadata.ContainsKey("LibGit2Error").ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void EnvironmentConfigFollowsTheLibGit2ValuesInGitOrder()
+        {
+            using MockTracer tracer = new MockTracer();
+            FakeBackend libGit2 = FakeBackend.Returning("gvfs.test", "file");
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                libGit2.Read,
+                FakeBackend.Failing("git must not run").Read,
+                new Hashtable
+                {
+                    { "GIT_CONFIG_PARAMETERS", "'GVFS.Test'='parameter' 'gvfs.other'='ignored' 'gvfs.test'" },
+                    { "GIT_CONFIG_COUNT", "2" },
+                    { "GIT_CONFIG_KEY_0", "gvfs.test" },
+                    { "GIT_CONFIG_VALUE_0", "count" },
+                    { "GIT_CONFIG_KEY_1", "gvfs.test" },
+                    { "GIT_CONFIG_VALUE_1", string.Empty },
+                    { "GIT_CONFIG_GLOBAL", "/dev/null" },
+                    { "GIT_CONFIG_NOSYSTEM", "1" },
+                });
+
+            reader.TryRead(new[] { "gvfs.test" }, CancellationToken.None, out GitConfigSnapshot snapshot, out string? error).ShouldBeTrue(error);
+
+            Assert.That(snapshot.GetValues("gvfs.test"), Is.EqualTo(new[] { "file", "count", string.Empty, "parameter", null }));
+            Assert.That(snapshot.GetValues("gvfs.other"), Is.Empty);
+            reader.TryGetBool("gvfs.test", out bool? flag, out error).ShouldBeTrue(error);
+            flag.ShouldEqual(true);
+            libGit2.Reads.ShouldEqual(2);
+            tracer.RelatedEventNames.Contains("GitConfigReader_ReadWithGit").ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void EnvironmentConfigAddsAKeyThatNoFileSets()
+        {
+            GitConfigReader reader = new GitConfigReader(
+                NullTracer.Instance,
+                FakeBackend.Returning("gvfs.other", "file").Read,
+                FakeBackend.Failing("git must not run").Read,
+                new Hashtable { { "GIT_CONFIG_PARAMETERS", "'gvfs.test=old-style'" } });
+
+            reader.TryGetString("gvfs.test", out string? value, out string? error).ShouldBeTrue(error);
+
+            value.ShouldEqual("old-style");
+        }
+
+        [TestCase]
+        public void EnvironmentConfigThatGitCannotParseFailsTheReadWithoutABackend()
+        {
+            using MockTracer tracer = new MockTracer();
+            FakeBackend libGit2 = FakeBackend.Returning("gvfs.test", "libgit2");
+            FakeBackend git = FakeBackend.Returning("gvfs.test", "git");
+            GitConfigReader reader = new GitConfigReader(
+                tracer, libGit2.Read, git.Read, new Hashtable { { "GIT_CONFIG_COUNT", "1" } });
+
+            reader.TryGetString("gvfs.test", out string? value, out string? error).ShouldBeFalse();
+            reader.GetBoolOrDefault("gvfs.test", true).ShouldBeTrue();
+
+            value.ShouldBeNull();
+            error.ShouldContain("missing config key GIT_CONFIG_KEY_0");
+            libGit2.Reads.ShouldEqual(0);
+            git.Reads.ShouldEqual(0);
+            tracer.RelatedWarningEvents.Count.ShouldEqual(1);
+        }
+
+        [TestCase]
+        public void EnvironmentConfigIsNotAddedToTheGitValues()
+        {
+            GitConfigReader reader = new GitConfigReader(
+                NullTracer.Instance,
+                FakeBackend.Failing(OpenFailureError).Read,
+                FakeBackend.Returning("gvfs.test", "git").Read,
+                new Hashtable { { "GIT_CONFIG_PARAMETERS", "'gvfs.test'='parameter'" } });
+
+            reader.TryRead(new[] { "gvfs.test" }, CancellationToken.None, out GitConfigSnapshot snapshot, out string? error).ShouldBeTrue(error);
+
+            Assert.That(snapshot.GetValues("gvfs.test"), Is.EqualTo(new[] { "git" }));
         }
 
         [TestCase(UnsupportedIncludeError)]

@@ -17,12 +17,14 @@ namespace GVFS.Common.Git
     /// Reads merged Git configuration values as git.exe would. It reads in process with libgit2,
     /// and it uses git.exe only when libgit2 cannot give the value that git.exe gives:
     /// <list type="bullet">
-    /// <item>The environment supplies or selects configuration that libgit2 ignores
-    /// (<see cref="LibGit2Repo.EnvironmentChangesGitConfig(IDictionary)"/>).</item>
+    /// <item>The environment selects configuration that libgit2 cannot select
+    /// (<see cref="LibGit2Repo.EnvironmentChangesGitConfig(IDictionary)"/>), such as GIT_CONFIG.</item>
     /// <item>libgit2 fails, for example because it cannot open the repository, because an include
     /// is one that libgit2 evaluates differently from git.exe, or because libgit2 finds a different
     /// global or XDG file.</item>
     /// </list>
+    /// With libgit2, the reader adds the configuration of GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS
+    /// after the file values (<see cref="GitConfigEnvironment"/>).
     /// After a transient file access failure, the reader does not read again with git.exe, because
     /// libgit2 already used the <see cref="GitConfigReadRetry"/> budget for that failure.
     /// </summary>
@@ -54,7 +56,11 @@ namespace GVFS.Common.Git
 
         /// <param name="readWithLibGit2">Reads the names in process. Applies the include and user-file checks.</param>
         /// <param name="readWithGit">Reads the names with git.exe.</param>
-        /// <param name="environment">The environment to test. Null selects the process environment at each read.</param>
+        /// <param name="environment">
+        /// The environment that selects the backend and supplies GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS
+        /// configuration. Null selects the process environment at each read. libgit2 selects config files
+        /// from the process environment in all cases.
+        /// </param>
         /// <param name="reportDiagnosticFailure">
         /// Receives an exception from the fallback trace. Null lets the exception propagate.
         /// </param>
@@ -96,7 +102,21 @@ namespace GVFS.Common.Git
             string[] normalized = GitConfigSnapshot.NormalizeNames(names);
             snapshot = null!;
             Dictionary<string, List<string>>? entries;
-            if (LibGit2Repo.EnvironmentChangesGitConfig(this.environment ?? Environment.GetEnvironmentVariables()))
+            IDictionary environment = this.environment ?? Environment.GetEnvironmentVariables();
+            List<KeyValuePair<string, string?>> overlay = new List<KeyValuePair<string, string?>>();
+            bool readWithGit = LibGit2Repo.EnvironmentChangesGitConfig(environment);
+            if (!readWithGit)
+            {
+                // git.exe fails the whole read when it cannot parse this configuration.
+                if (!GitConfigEnvironment.TryGetEntries(environment, out overlay, out error))
+                {
+                    return false;
+                }
+
+                readWithGit = GitConfigEnvironment.HasInclude(overlay);
+            }
+
+            if (readWithGit)
             {
                 this.TraceFallback(normalized, "Environment", libGit2Error: null);
             }
@@ -110,7 +130,7 @@ namespace GVFS.Common.Git
                         this.tracedFallbacks.Clear();
                     }
 
-                    snapshot = GitConfigSnapshot.FromEntries(entries!);
+                    snapshot = GitConfigSnapshot.FromEntries(GitConfigEnvironment.Append(entries!, overlay, normalized));
                     return true;
                 }
 

@@ -175,7 +175,7 @@ namespace GVFS.Hooks
             // otherwise. Either read failure selects the default.
             const string Key = GVFSConstants.GitConfig.ShowHydrationStatus;
             const bool DefaultValue = GVFSConstants.GitConfig.ShowHydrationStatusDefault;
-            if (LibGit2Repo.EnvironmentChangesGitConfig())
+            if (EnvironmentChangesGitConfig())
             {
                 try
                 {
@@ -199,6 +199,33 @@ namespace GVFS.Hooks
             {
                 return DefaultValue;
             }
+        }
+
+        /// <summary>
+        /// True when the environment supplies or selects Git config. The libgit2 read below ignores
+        /// all of these variables.
+        /// </summary>
+        private static bool EnvironmentChangesGitConfig()
+        {
+            string[] variables =
+            {
+                "GIT_CONFIG",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_GLOBAL",
+                "GIT_CONFIG_NOSYSTEM",
+                "GIT_CONFIG_PARAMETERS",
+                "GIT_CONFIG_SYSTEM",
+            };
+
+            foreach (string name in Environment.GetEnvironmentVariables().Keys)
+            {
+                if (Array.Exists(variables, variable => string.Equals(name, variable, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool TryReadBoolConfigWithGit(string[] args, string key, out bool? value, out string error)
