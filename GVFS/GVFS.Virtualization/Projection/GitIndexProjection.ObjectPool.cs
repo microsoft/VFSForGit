@@ -69,6 +69,18 @@ namespace GVFS.Virtualization.Projection
                 this.freeIndex = 0;
             }
 
+            /// <summary>
+            /// Calls <paramref name="action"/> for each object that the pool did not give out since
+            /// the last <see cref="FreeAll"/>.
+            /// </summary>
+            public void ForEachUnused(Action<T> action)
+            {
+                for (int i = this.freeIndex; i < this.pool.Length; i++)
+                {
+                    action(this.pool[i]);
+                }
+            }
+
             public void Shrink()
             {
                 using (ITracer tracer = this.tracer.StartActivity("ShrinkPool", EventLevel.Informational))

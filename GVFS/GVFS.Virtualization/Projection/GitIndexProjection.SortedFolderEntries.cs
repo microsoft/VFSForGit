@@ -75,6 +75,16 @@ namespace GVFS.Virtualization.Projection
                 filePool.Shrink();
             }
 
+            /// <summary>
+            /// Clears the child entries of the folders that the last build did not use. A folder
+            /// of an earlier build can refer to expanded folders that are no longer in the
+            /// projection (see <see cref="ExpandedFolderData"/>), and the pool keeps it.
+            /// </summary>
+            public static void ClearUnusedFolders()
+            {
+                folderPool?.ForEachUnused(folder => folder?.ChildEntries?.Clear());
+            }
+
             public static int FolderPoolSize()
             {
                 return folderPool.Size;
@@ -108,6 +118,20 @@ namespace GVFS.Virtualization.Projection
                     return (FolderData)this.sortedEntries[index];
                 }
 
+                bool isIncluded = IsNewFolderIncluded(pathParts, partIndex, parentIsIncluded, rootSparseFolderData);
+                return this.InsertFolder(pathParts[partIndex], ~index, isIncluded: isIncluded);
+            }
+
+            /// <summary>
+            /// Returns whether the gvfs sparse folders include a new folder at the path
+            /// <paramref name="pathParts"/>[0..<paramref name="partIndex"/>].
+            /// </summary>
+            public static bool IsNewFolderIncluded(
+                LazyUTF8String[] pathParts,
+                int partIndex,
+                bool parentIsIncluded,
+                SparseFolderData rootSparseFolderData)
+            {
                 bool isIncluded = true;
                 if (rootSparseFolderData.Children.Count > 0)
                 {
@@ -140,7 +164,7 @@ namespace GVFS.Virtualization.Projection
                     }
                 }
 
-                return this.InsertFolder(pathParts[partIndex], ~index, isIncluded: isIncluded);
+                return isIncluded;
             }
 
             /// <summary>
@@ -179,6 +203,78 @@ namespace GVFS.Virtualization.Projection
 
                 value = null;
                 return false;
+            }
+
+            /// <summary>
+            /// Adds a file that is not from the pools (see <see cref="ExpandedFolderData"/>).
+            /// </summary>
+            public FileData AddExpandedFile(LazyUTF8String name, byte[] shaBytes)
+            {
+                int insertionIndex = this.GetInsertionIndex(name);
+                FileData data = new FileData();
+                data.ResetData(name, shaBytes);
+                this.sortedEntries.Insert(insertionIndex, data);
+                return data;
+            }
+
+            /// <summary>
+            /// Returns the child folder with the given name, as <see cref="GetOrAddFolder(LazyUTF8String, bool)"/>
+            /// does, but a new folder is an <see cref="ExpandedFolderData"/>, not a folder from the pools.
+            /// </summary>
+            /// <param name="added">False if a folder with the name (with a match that ignores case on a case-insensitive file system) was there</param>
+            /// <exception cref="InvalidDataException">A file has the name</exception>
+            public FolderData GetOrAddExpandedFolder(LazyUTF8String name, bool isIncluded, byte[] treeId, int pathLength, out bool added)
+            {
+                int index = this.GetSortedEntriesIndexOfName(name);
+                if (index >= 0)
+                {
+                    FolderData existingFolder = this.sortedEntries[index] as FolderData;
+                    if (existingFolder == null)
+                    {
+                        throw new InvalidDataException($"Found a file where a folder was expected: {GitIndexParser.EscapeForDisplay(name.GetString())}");
+                    }
+
+                    added = false;
+                    return existingFolder;
+                }
+
+                ExpandedFolderData folder = new ExpandedFolderData(name, isIncluded, treeId, pathLength);
+                this.sortedEntries.Insert(~index, folder);
+                added = true;
+                return folder;
+            }
+
+            /// <summary>
+            /// Inserts a folder from an earlier projection build. Returns false, and inserts
+            /// nothing, if an entry has the same name.
+            /// </summary>
+            public bool TryInsertExistingFolder(ExpandedFolderData folder)
+            {
+                int index = this.GetSortedEntriesIndexOfName(folder.Name);
+                if (index >= 0)
+                {
+                    return false;
+                }
+
+                this.sortedEntries.Insert(~index, folder);
+                return true;
+            }
+
+            /// <summary>
+            /// Returns the child folder whose name is <paramref name="name"/> with the same case,
+            /// if it is an <see cref="ExpandedFolderData"/>.
+            /// </summary>
+            public ExpandedFolderData GetExpandedFolder(LazyUTF8String name)
+            {
+                int index = this.GetSortedEntriesIndexOfName(name);
+                if (index >= 0 &&
+                    this.sortedEntries[index] is ExpandedFolderData folder &&
+                    string.Equals(folder.Name.GetString(), name.GetString(), StringComparison.Ordinal))
+                {
+                    return folder;
+                }
+
+                return null;
             }
 
             private int GetInsertionIndex(LazyUTF8String name)

@@ -256,6 +256,51 @@ namespace GVFS.UnitTests.Virtualization.Projection
             }
         }
 
+        [TestCase(null, false, 0)]
+        [TestCase(true, false, 0)]
+        [TestCase(false, false, 2)]
+        [TestCase(null, true, 2)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void TheGitConfigControlsSubtreeReuse(bool? reuseSetting, bool settingIsUnreadable, int treesReadByTheSecondBuild)
+        {
+            SetSupportsFileMode(false);
+            TestRepository repository = new TestRepository();
+            repository.AddFile("a/b/c.txt");
+            repository.AddFile("d.txt");
+            string indexPath = Path.Combine(this.testRoot, "index");
+            File.WriteAllBytes(indexPath, repository.CreateSparseIndex("a"));
+
+            MockTracer tracer = new MockTracer();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment(this.testRoot, "mock://repoUrl", Path.Combine("mock:", "git"), gitProcess: null);
+            ConfiguredGitRepo gitRepo = new ConfiguredGitRepo(tracer, enlistment, repository.Store);
+            if (reuseSetting.HasValue)
+            {
+                gitRepo.Config[GVFSConstants.GitConfig.SparseIndexSubtreeReuse] = reuseSetting.Value;
+            }
+
+            // A setting that cannot be read turns the reuse off, and does not stop the mount
+            gitRepo.UnreadableSetting = settingIsUnreadable ? GVFSConstants.GitConfig.SparseIndexSubtreeReuse : null;
+
+            GVFSContext context = new GVFSContext(tracer, new PhysicalFileSystem(), gitRepo, enlistment);
+            string recordPath = SparseIndexState.GetRecordPath(enlistment.PrimaryDotGVFSRoot);
+            Directory.CreateDirectory(Path.GetDirectoryName(recordPath));
+            File.WriteAllText(recordPath, SparseIndexState.OnContent);
+
+            using (GitIndexProjection projection = new GitIndexProjection(context, null, null, null, null, null, null, null))
+            {
+                projection.BuildProjectionFromPath(tracer, indexPath);
+                repository.Store.ReadCount.ShouldEqual(2);
+                projection.BuildProjectionFromPath(tracer, indexPath);
+                repository.Store.ReadCount.ShouldEqual(2 + treesReadByTheSecondBuild);
+
+                // Each build reads the setting, so turning it off applies to the next build
+                gitRepo.UnreadableSetting = null;
+                gitRepo.Config[GVFSConstants.GitConfig.SparseIndexSubtreeReuse] = false;
+                projection.BuildProjectionFromPath(tracer, indexPath);
+                repository.Store.ReadCount.ShouldEqual(4 + treesReadByTheSecondBuild);
+            }
+        }
+
         [TestCase]
         public void FullIndexWithExpansionEnabledReadsNoTrees()
         {
@@ -468,6 +513,319 @@ namespace GVFS.UnitTests.Virtualization.Projection
             finally
             {
                 projection.Dispose();
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void EveryRebuildProjectsTheSameAsAFreshBuild(bool supportsFileMode)
+        {
+            // One projection is rebuilt through a sequence of changes, as a mount rebuilds it.
+            // After each rebuild, its content must equal the content of a new projection that
+            // builds the same index from nothing.
+            SetSupportsFileMode(supportsFileMode);
+            TestRepository repository = new TestRepository();
+            foreach (string file in new[] { "in/a.txt", "in/b.txt", "big/4.txt", "big/x/1.txt", "big/x/deep/2.txt", "big/x/deep/er/3.txt", "big/y/5.txt", "other/6.txt", "other/z/7.txt", "top.txt" })
+            {
+                repository.AddFile(file);
+            }
+
+            repository.AddFile("big/x/run.sh", ExecutableMode);
+            string[] sparseDirectories = { "big", "other" };
+
+            HashSet<string> sparseFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool sparseAddFails = false;
+            Mock<ISparseCollection> sparseCollection = new Mock<ISparseCollection>(MockBehavior.Strict);
+            sparseCollection.Setup(x => x.GetAll()).Returns(() => new HashSet<string>(sparseFolders, StringComparer.OrdinalIgnoreCase));
+            sparseCollection.Setup(x => x.Add(It.IsAny<string>())).Callback<string>(path =>
+            {
+                if (sparseAddFails)
+                {
+                    throw new GVFSDatabaseException("The test cannot add " + path, null);
+                }
+
+                sparseFolders.Add(path);
+            });
+            ModifiedPathsDatabase modifiedPaths = this.CreateModifiedPaths();
+
+            // A platform that records file modes reads every tree in every build
+            int Reads(int withReuse, int withoutReuse) => supportsFileMode ? withoutReuse : withReuse;
+
+            using (RebuildSequence sequence = new RebuildSequence(this, repository, modifiedPaths, sparseCollection.Object))
+            {
+                sequence.Rebuild("first build", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+                sequence.Rebuild("same index", repository.CreateSparseIndex(sparseDirectories), Reads(0, 7));
+
+                // HEAD moves: one file under a sparse directory changes, and back
+                repository.SetContent("big/x/deep/2.txt", "second");
+                sequence.Rebuild("HEAD move", repository.CreateSparseIndex(sparseDirectories), Reads(3, 7));
+                repository.SetContent("big/x/deep/2.txt", "first");
+                sequence.Rebuild("HEAD move back", repository.CreateSparseIndex(sparseDirectories), Reads(3, 7));
+
+                // The cone changes: "big" expands into full entries and two sparse directories
+                sequence.Rebuild("cone widen", repository.CreateSparseIndex("big/x", "big/y", "other"), Reads(0, 6));
+                sequence.Rebuild("cone narrow", repository.CreateSparseIndex(sparseDirectories), Reads(1, 7));
+
+                // A staged change outside the cone: Git expands "other" and the index has the new SHA
+                repository.SetContent("other/6.txt", "staged");
+                sequence.Rebuild("staged change", repository.CreateSparseIndex(new[] { "big" }, "other/6.txt"), Reads(0, 5));
+                sequence.Rebuild("staged change committed", repository.CreateSparseIndex(sparseDirectories), Reads(2, 7));
+
+                // Modified paths under a sparse directory, added and removed
+                modifiedPaths.TryAdd("big/x/deep/2.txt", isFolder: false, out bool _).ShouldBeTrue();
+                sequence.Rebuild("modified file", repository.CreateSparseIndex(sparseDirectories), Reads(3, 7));
+                modifiedPaths.TryAdd("big/y", isFolder: true, out bool _).ShouldBeTrue();
+                sequence.Rebuild("modified folder", repository.CreateSparseIndex(sparseDirectories), Reads(3, 6));
+                modifiedPaths.TryRemove("big/x/deep/2.txt", isFolder: false, out bool _).ShouldBeTrue();
+                modifiedPaths.TryRemove("big/y", isFolder: true, out bool _).ShouldBeTrue();
+                sequence.Rebuild("no modified paths", repository.CreateSparseIndex(sparseDirectories), Reads(4, 7));
+
+                // The gvfs sparse folders change, and a folder is included in place
+                sparseFolders.Add("in");
+                sparseFolders.Add(Path.Combine("big", "x"));
+                sequence.Rebuild("sparse folders", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+                sequence.Projection.TryAddSparseFolder("other").ShouldBeTrue();
+                sequence.Rebuild("sparse folder included in place", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+                sparseFolders.Clear();
+                sparseFolders.Add("big");
+                sparseFolders.Add("other");
+                sequence.Rebuild("two sparse folders", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+
+                // The sparse folders do not change when the database cannot add the folder, but
+                // the folder is included in place
+                sparseFolders.Remove("other");
+                sequence.Rebuild("one sparse folder", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+                sparseAddFails = true;
+                sequence.Projection.TryAddSparseFolder("other").ShouldBeFalse();
+                sparseAddFails = false;
+                sequence.Rebuild("sparse folder included in place, not in the database", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+
+                sparseFolders.Clear();
+                sparseFolders.Add("big\nother");
+                sequence.Rebuild("one sparse folder whose name joins the two", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+                sparseFolders.Clear();
+                sequence.Rebuild("no sparse folders", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+
+                // Folder names that differ only in case merge into one folder
+                repository.AddFile("big/X/case.txt");
+                repository.AddFile("Other/first.txt");
+                // The build still reuses the unchanged trees under the merged folders, but the next build reuses nothing
+                sequence.Rebuild("case merge", repository.CreateSparseIndex(sparseDirectories), Reads(5, 8));
+                sequence.Rebuild("case merge again", repository.CreateSparseIndex(sparseDirectories), Reads(8, 8));
+                repository.RemoveFile("big/X/case.txt");
+                repository.RemoveFile("Other/first.txt");
+                sequence.Rebuild("no case merge", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+
+                // A build that fails, and the next build
+                repository.SetContent("other/z/7.txt", "unreadable");
+                string unreadableTree = repository.GetTreeSha("other/z");
+                repository.Store.FailingTrees[unreadableTree] = TreeEnumerationResult.CorruptTree;
+                sequence.RebuildShouldFail(repository.CreateSparseIndex(sparseDirectories));
+                repository.Store.FailingTrees.Remove(unreadableTree);
+                sequence.Rebuild("after a failed build", repository.CreateSparseIndex(sparseDirectories), Reads(7, 7));
+            }
+        }
+
+        [TestCase(1, false)]
+        [TestCase(2, false)]
+        [TestCase(3, false)]
+        [TestCase(4, true)]
+        [TestCase(5, true)]
+        [TestCase(6, true)]
+        public void RandomRebuildsProjectTheSameAsAFreshBuild(int seed, bool foldersDifferOnlyInCase)
+        {
+            // Random changes of files, sparse directories, staged entries, modified paths, and
+            // sparse folders. With foldersDifferOnlyInCase, some folder names differ only in case, so folders merge.
+            SetSupportsFileMode(false);
+            Random random = new Random(seed);
+            string[] folderNames = foldersDifferOnlyInCase ? new[] { "a", "A", "b", "c" } : new[] { "a", "b", "c", "d" };
+            List<string> folders = new List<string>();
+            foreach (string first in folderNames)
+            {
+                folders.Add(first);
+                foreach (string second in folderNames)
+                {
+                    folders.Add(first + "/" + second);
+                    folders.Add(first + "/" + second + "/" + folderNames[random.Next(folderNames.Length)]);
+                }
+            }
+
+            folders = folders.Distinct(StringComparer.Ordinal).ToList();
+            // File names are unique, also in folders that merge
+            List<string> candidateFiles = folders.SelectMany((folder, i) => new[] { $"{folder}/{i}-1.txt", $"{folder}/{i}-2.txt" }).ToList();
+
+            TestRepository repository = new TestRepository();
+            repository.AddFile("top.txt");
+            HashSet<string> files = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string file in candidateFiles.Where(_ => random.Next(2) == 0))
+            {
+                repository.AddFile(file);
+                files.Add(file);
+            }
+
+            HashSet<string> sparseFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Mock<ISparseCollection> sparseCollection = new Mock<ISparseCollection>(MockBehavior.Strict);
+            sparseCollection.Setup(x => x.GetAll()).Returns(() => new HashSet<string>(sparseFolders, StringComparer.OrdinalIgnoreCase));
+            ModifiedPathsDatabase modifiedPaths = this.CreateModifiedPaths();
+            HashSet<string> modified = new HashSet<string>(StringComparer.Ordinal);
+
+            string[] sparseDirectories = { "a", "b" };
+            string[] staged = new string[0];
+            int treesRead = 0;
+            int freshTreesRead = 0;
+            using (RebuildSequence sequence = new RebuildSequence(this, repository, modifiedPaths, sparseCollection.Object))
+            {
+                for (int step = 0; step < 200; step++)
+                {
+                    string label = $"seed {seed} step {step}";
+                    switch (random.Next(8))
+                    {
+                        case 0:
+                        case 1:
+                        case 2:
+                            if (files.Count > 0)
+                            {
+                                repository.SetContent(files.ElementAt(random.Next(files.Count)), label);
+                            }
+
+                            break;
+
+                        case 3:
+                            string file = candidateFiles[random.Next(candidateFiles.Count)];
+                            if (files.Remove(file))
+                            {
+                                repository.RemoveFile(file);
+                            }
+                            else
+                            {
+                                files.Add(file);
+                                repository.SetContent(file, label);
+                            }
+
+                            break;
+
+                        case 4:
+                            // Folders that do not nest, as git writes them
+                            List<string> chosen = new List<string>();
+                            foreach (string folder in folders.OrderBy(_ => random.Next()).Take(random.Next(1, 6)))
+                            {
+                                if (!chosen.Any(other => folder.StartsWith(other + "/", StringComparison.Ordinal) || other.StartsWith(folder + "/", StringComparison.Ordinal)))
+                                {
+                                    chosen.Add(folder);
+                                }
+                            }
+
+                            sparseDirectories = chosen.ToArray();
+                            staged = files.Where(path => random.Next(10) == 0).ToArray();
+                            break;
+
+                        case 5:
+                            string modifiedPath = random.Next(3) == 0 ? folders[random.Next(folders.Count)] + "/" : candidateFiles[random.Next(candidateFiles.Count)];
+                            bool isFolder = modifiedPath.EndsWith("/");
+                            string databasePath = modifiedPath.TrimEnd('/');
+                            if (modified.Remove(modifiedPath))
+                            {
+                                modifiedPaths.TryRemove(databasePath, isFolder, out bool _);
+                            }
+                            else if (modifiedPaths.TryAdd(databasePath, isFolder, out bool _))
+                            {
+                                modified.Add(modifiedPath);
+                            }
+
+                            break;
+
+                        case 6:
+                            sparseFolders.Clear();
+                            if (random.Next(2) == 0)
+                            {
+                                sparseFolders.Add(folders[random.Next(folders.Count)].Replace('/', Path.DirectorySeparatorChar));
+                            }
+
+                            break;
+
+                        default:
+                            // No change: the build reuses every folder
+                            break;
+                    }
+
+                    // A folder without files has no tree, so it cannot be a sparse directory
+                    string[] withFiles = sparseDirectories.Where(folder => files.Any(path => path.StartsWith(folder + "/", StringComparison.Ordinal))).ToArray();
+                    byte[] index = repository.CreateSparseIndex(withFiles, staged.Where(files.Contains).ToArray());
+                    int freshReadsBefore = repository.Store.ReadCount;
+                    sequence.Rebuild(label, index, expectedTreesRead: null);
+                    treesRead += sequence.TreesRead;
+                    freshTreesRead += repository.Store.ReadCount - freshReadsBefore - sequence.TreesRead;
+                }
+            }
+
+            if (!foldersDifferOnlyInCase)
+            {
+                // A third of the steps change a file, and an eighth change the sparse folders, so
+                // over these 200 steps reuse saves well over half of the reads
+                treesRead.ShouldBeAtMost(freshTreesRead / 2, "The rebuilds reused too few folders");
+            }
+        }
+
+        [TestCase]
+        public void AFileThatMergesIntoAReusedFolderClearsItsSizes()
+        {
+            // A folder of the last build can have the sizes of its files. A file whose path
+            // differs only in case adds a file without a size to it.
+            SetSupportsFileMode(false);
+            TestRepository repository = new TestRepository();
+            repository.AddFile("A/x.txt");
+            repository.AddFile("top.txt");
+            ModifiedPathsDatabase modifiedPaths = this.CreateModifiedPaths();
+            using (RebuildSequence sequence = new RebuildSequence(this, repository, modifiedPaths, sparseCollection: null))
+            {
+                sequence.Rebuild("first build", repository.CreateSparseIndex("A"), expectedTreesRead: 1);
+                FolderData folder = GetProjectedFolder(sequence.Projection, "A");
+                typeof(FolderData).GetProperty(nameof(FolderData.ChildrenHaveSizes)).SetValue(folder, true);
+
+                repository.AddFile("a/new.txt");
+                List<string> rebuilt = sequence.Rebuild("case merge", repository.CreateSparseIndex("A"), expectedTreesRead: 0);
+
+                rebuilt.ShouldContain(line => line.StartsWith("A/new.txt="));
+                GetProjectedFolder(sequence.Projection, "A").ShouldBeSameAs(folder);
+                folder.ChildrenHaveSizes.ShouldBeFalse();
+
+                // The merge changed the folder, so the next build must not reuse it
+                repository.RemoveFile("a/new.txt");
+                sequence.Rebuild("no case merge", repository.CreateSparseIndex("A"), expectedTreesRead: 1);
+                sequence.Rebuild("same index", repository.CreateSparseIndex("A"), expectedTreesRead: 0);
+
+                // A sparse directory whose parent differs only in case from an expanded folder
+                repository.AddFile("a/b/z.txt");
+                sequence.Rebuild("case merge of a parent", repository.CreateSparseIndex("A", "a/b"), expectedTreesRead: 1);
+                repository.RemoveFile("a/b/z.txt");
+                sequence.Rebuild("no case merge of a parent", repository.CreateSparseIndex("A"), expectedTreesRead: 1);
+            }
+        }
+
+        [TestCase]
+        public void NamesWithMoreThanOneByteAreReusedAsAFreshBuildProjectsThem()
+        {
+            // The names of reused folders and files are .NET strings, not bytes in the byte pool.
+            // Names that differ only in case also merge for letters outside ASCII.
+            SetSupportsFileMode(false);
+            TestRepository repository = new TestRepository();
+            repository.AddFile("s/\u00e9t\u00e9/\u00fcber.txt");
+            repository.AddFile("s/\u00c9T\u00c9/x.txt");
+            repository.AddFile("s/\u65e5\u672c/\U0001F600.txt");
+            repository.AddFile("s/plain/a.txt");
+            repository.AddFile("top.txt");
+            ModifiedPathsDatabase modifiedPaths = this.CreateModifiedPaths();
+            using (RebuildSequence sequence = new RebuildSequence(this, repository, modifiedPaths, sparseCollection: null))
+            {
+                sequence.Rebuild("first build", repository.CreateSparseIndex("s"), expectedTreesRead: 5);
+                repository.SetContent("s/plain/a.txt", "second");
+                sequence.Rebuild("HEAD move", repository.CreateSparseIndex("s"), expectedTreesRead: 5);
+                repository.RemoveFile("s/\u00c9T\u00c9/x.txt");
+                sequence.Rebuild("no case merge", repository.CreateSparseIndex("s"), expectedTreesRead: 4);
+                repository.SetContent("s/plain/a.txt", "third");
+                List<string> rebuilt = sequence.Rebuild("HEAD move without a case merge", repository.CreateSparseIndex("s"), expectedTreesRead: 2);
+                rebuilt.ShouldContain(line => line.StartsWith("s/\u65e5\u672c/\U0001F600.txt="));
             }
         }
 
@@ -817,6 +1175,14 @@ namespace GVFS.UnitTests.Virtualization.Projection
             LazyUTF8String.ResetPool(new MockTracer(), indexEntryCount);
         }
 
+        private static FolderData GetProjectedFolder(GitIndexProjection projection, string name)
+        {
+            FieldInfo rootField = typeof(GitIndexProjection).GetField("rootFolderData", BindingFlags.Instance | BindingFlags.NonPublic);
+            FolderData root = (FolderData)rootField.GetValue(projection);
+            root.ChildEntries.TryGetValue(new LazyUTF8String(name), out FolderEntryData entry).ShouldBeTrue(name);
+            return (FolderData)entry;
+        }
+
         /// <summary>
         /// Lists every folder and file of the projection, depth first in projection order. A
         /// folder line shows whether the folder is included. A file line shows the SHA, and the
@@ -872,7 +1238,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
             return sparse;
         }
 
-        private List<string> BuildProjection(byte[] index, TestRepository treeReader, ModifiedPathsDatabase modifiedPaths = null, ISparseCollection sparseCollection = null)
+        private List<string> BuildProjection(byte[] index, TestRepository treeReader, ModifiedPathsDatabase modifiedPaths = null, ISparseCollection sparseCollection = null, bool reuseSubtrees = true)
         {
             string indexPath = Path.Combine(this.testRoot, "index");
             File.WriteAllBytes(indexPath, index);
@@ -882,7 +1248,7 @@ namespace GVFS.UnitTests.Virtualization.Projection
             {
                 if (treeReader != null)
                 {
-                    projection.EnableSparseIndexExpansionForTests(treeReader.Store);
+                    projection.EnableSparseIndexExpansionForTests(treeReader.Store, reuseSubtrees);
                 }
 
                 projection.BuildProjectionFromPath(new MockTracer(), indexPath);
@@ -999,6 +1365,124 @@ namespace GVFS.UnitTests.Virtualization.Projection
             }
         }
 
+        /// <summary>
+        /// One projection that a test rebuilds again and again, as a mount does. Each rebuild
+        /// compares the projection with a new projection that builds the same index from nothing.
+        /// </summary>
+        /// <remarks>
+        /// The new projection reuses the static pools of the projection under test. So a passing
+        /// comparison also shows that the projection under test does not keep pooled data between
+        /// builds.
+        /// </remarks>
+        private class RebuildSequence : IDisposable
+        {
+            private readonly SparseIndexExpansionTests tests;
+            private readonly TestRepository repository;
+            private readonly ModifiedPathsDatabase modifiedPaths;
+            private readonly ISparseCollection sparseCollection;
+            private readonly string indexPath;
+
+            public RebuildSequence(SparseIndexExpansionTests tests, TestRepository repository, ModifiedPathsDatabase modifiedPaths, ISparseCollection sparseCollection)
+            {
+                this.tests = tests;
+                this.repository = repository;
+                this.modifiedPaths = modifiedPaths;
+                this.sparseCollection = sparseCollection;
+                this.indexPath = Path.Combine(tests.testRoot, "rebuilt-index");
+                this.Projection = tests.CreateProjection(new Mock<IPlaceholderCollection>(MockBehavior.Strict).Object, modifiedPaths, sparseCollection);
+                this.Projection.EnableSparseIndexExpansionForTests(repository.Store);
+            }
+
+            public GitIndexProjection Projection { get; }
+
+            // The trees that the last rebuild of the projection under test read
+            public int TreesRead { get; private set; }
+
+            public List<string> Rebuild(string label, byte[] index, int? expectedTreesRead)
+            {
+                // As if every folder was enumerated: a reused folder keeps the sizes of its files
+                SetAllSizes(this.Projection);
+
+                File.WriteAllBytes(this.indexPath, index);
+                int readsBefore = this.repository.Store.ReadCount;
+                this.Projection.BuildProjectionFromPath(new MockTracer(), this.indexPath);
+                this.TreesRead = this.repository.Store.ReadCount - readsBefore;
+                List<string> rebuilt = DumpProjection(this.Projection);
+                FoldersWithSizesShouldHaveTheSizeOfEachFile(this.Projection, label);
+
+                List<string> fresh = this.tests.BuildProjection(index, this.repository, this.modifiedPaths, this.sparseCollection, reuseSubtrees: false);
+                fresh.Count.ShouldBeAtLeast(1, label);
+                rebuilt.ShouldMatchInOrder(fresh, (actual, expected) => actual == expected, $"After the step '{label}', the rebuilt projection differs from a new build");
+                if (expectedTreesRead.HasValue)
+                {
+                    this.TreesRead.ShouldEqual(expectedTreesRead.Value, $"Trees read in the step '{label}'");
+                }
+
+                return rebuilt;
+            }
+
+            private static IEnumerable<FolderData> AllFolders(GitIndexProjection projection)
+            {
+                FieldInfo rootField = typeof(GitIndexProjection).GetField("rootFolderData", BindingFlags.Instance | BindingFlags.NonPublic);
+                Stack<FolderData> folders = new Stack<FolderData>();
+                folders.Push((FolderData)rootField.GetValue(projection));
+                while (folders.Count > 0)
+                {
+                    FolderData folder = folders.Pop();
+                    yield return folder;
+                    for (int i = 0; i < folder.ChildEntries.Count; i++)
+                    {
+                        if (folder.ChildEntries[i] is FolderData child)
+                        {
+                            folders.Push(child);
+                        }
+                    }
+                }
+            }
+
+            private static void SetAllSizes(GitIndexProjection projection)
+            {
+                PropertyInfo childrenHaveSizes = typeof(FolderData).GetProperty(nameof(FolderData.ChildrenHaveSizes));
+                foreach (FolderData folder in AllFolders(projection))
+                {
+                    for (int i = 0; i < folder.ChildEntries.Count; i++)
+                    {
+                        if (folder.ChildEntries[i] is FileData file)
+                        {
+                            file.Size = 1;
+                        }
+                    }
+
+                    childrenHaveSizes.SetValue(folder, true);
+                }
+            }
+
+            private static void FoldersWithSizesShouldHaveTheSizeOfEachFile(GitIndexProjection projection, string label)
+            {
+                foreach (FolderData folder in AllFolders(projection).Where(folder => folder.ChildrenHaveSizes))
+                {
+                    for (int i = 0; i < folder.ChildEntries.Count; i++)
+                    {
+                        if (folder.ChildEntries[i] is FileData file)
+                        {
+                            file.IsSizeSet().ShouldBeTrue($"After the step '{label}', the folder {folder.Name.GetString()} reports sizes, but {file.Name.GetString()} has none");
+                        }
+                    }
+                }
+            }
+
+            public void RebuildShouldFail(byte[] index)
+            {
+                File.WriteAllBytes(this.indexPath, index);
+                Assert.Throws<SparseIndexExpansionException>(() => this.Projection.BuildProjectionFromPath(new MockTracer(), this.indexPath));
+            }
+
+            public void Dispose()
+            {
+                this.Projection.Dispose();
+            }
+        }
+
         private class ConfiguredGitRepo : MockGitRepo
         {
             private readonly IProjectionTreeReader trees;
@@ -1011,8 +1495,16 @@ namespace GVFS.UnitTests.Virtualization.Projection
 
             public Dictionary<string, bool> Config { get; } = new Dictionary<string, bool>();
 
+            // A setting whose read throws, as for a value that is not a Boolean
+            public string UnreadableSetting { get; set; }
+
             public override bool GetConfigBoolOrDefault(string name, bool defaultValue)
             {
+                if (name == this.UnreadableSetting)
+                {
+                    throw new InvalidDataException("bad config value for " + name);
+                }
+
                 return this.Config.TryGetValue(name, out bool value) ? value : defaultValue;
             }
 
@@ -1130,6 +1622,19 @@ namespace GVFS.UnitTests.Virtualization.Projection
             public void AddFile(string path, uint mode = RegularMode)
             {
                 this.files.Add(path, new TreeEntry(path, mode, HashOf("blob " + path)));
+                this.treeShas = null;
+            }
+
+            /// <summary>Sets the content of a file, which changes its SHA and the trees above it.</summary>
+            public void SetContent(string path, string content, uint mode = RegularMode)
+            {
+                this.files[path] = new TreeEntry(path, mode, HashOf("blob " + path + " " + content));
+                this.treeShas = null;
+            }
+
+            public void RemoveFile(string path)
+            {
+                this.files.Remove(path).ShouldBeTrue(path);
                 this.treeShas = null;
             }
 

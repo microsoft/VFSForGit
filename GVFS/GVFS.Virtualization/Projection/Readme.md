@@ -108,7 +108,7 @@ Class used to keep track of the string from the index that is in the `BytePool` 
 
 ### `SortedFolderEntries`
 
-Class used to keep the list entries for a folder, either `FolderData` or `FileData` objects) in sorted order.  This class keeps the static pool of both `FolderData` and `FileData` objects for reuse.
+Class used to keep the list entries for a folder, either `FolderData` or `FileData` objects) in sorted order.  This class keeps the static pool of both `FolderData` and `FileData` objects for reuse. The folders and files that `SparseDirectoryExpander` adds are not from these pools (see "Subtree reuse").
 
 Couple of things to note:
 
@@ -148,7 +148,7 @@ Class that is responsible for parsing the git index based of version 4.  Please 
 
 ### `SparseDirectoryExpander`
 
-A sparse index (git `index.sparse`) stores a folder outside the sparse-checkout cone as one sparse-directory entry. The entry has mode `040000`, a path that ends in `/`, and the id of the tree of the folder. By default, `GitIndexParser` rejects a sparse index. `gvfs sparse-index --enable` sets `gvfs.auto-sparse-index` to true and writes the state file `.gvfs\SparseIndexState` last. `gvfs clone --sparse-index` writes the same settings and a root-only cone before its checkout, so that Git writes a sparse index at once, and it writes the state file after the checkout. `gvfs sparse-index --disable` makes the index full, deletes the persisted projection (`GVFS_projection`), removes the setting, and deletes the state file last. When the state file records that the sparse index is on, `SparseDirectoryExpander` reads the tree behind each sparse-directory entry through libgit2, and adds every file under it to the projection. The projection uses the state file, not the Git config, so that it agrees with the hooks (see `SparseIndexState`). The projection is then the same as the projection of the full index:
+A sparse index (git `index.sparse`) stores a folder outside the sparse-checkout cone as one sparse-directory entry. The entry has mode `040000`, a path that ends in `/`, and the id of the tree of the folder. By default, `GitIndexParser` rejects a sparse index. `gvfs sparse-index --enable` sets `gvfs.auto-sparse-index` to true and writes the state file `.gvfs\SparseIndexState` last. `gvfs clone --sparse-index` writes the same settings and a root-only cone before its checkout, so that Git writes a sparse index at once, and it writes the state file after the checkout. `gvfs sparse-index --disable` makes the index full, deletes the persisted projection (`GVFS_projection`), removes the setting, and deletes the state file last. When the state file records that the sparse index is on, `SparseDirectoryExpander` adds every file under each sparse-directory entry to the projection. It reads the trees through libgit2, or it reuses the folders of the last build (see "Subtree reuse"). The projection uses the state file, not the Git config, so that it agrees with the hooks (see `SparseIndexState`). The projection is then the same as the projection of the full index:
 
 - Folders and files are added in index order, so folder names that differ only in case merge as they do for a full index.
 - A folder is added only when a file is added under it. A full index has no entry for an empty tree.
@@ -157,7 +157,27 @@ A sparse index (git `index.sparse`) stores a folder outside the sparse-checkout 
 
 The background placeholder scan treats a placeholder under a sparse-directory entry as an index entry only if the file is in the tree of that entry.
 
-The expansion reads every tree under every sparse-directory entry on each projection build.
+#### Subtree reuse
+
+A projection build starts from nothing (`ClearProjectionCaches`), but it does not read a tree that it can reuse. The expander adds the folders and files under a sparse-directory entry as objects that are not from the pools. `ExpandedFolderData` records the tree id of each folder and the length of its git path in bytes.
+
+After a build that succeeded, the expander keeps some folders by their git path. It keeps each folder without a modified path under it whose parent is not expanded (a sparse-directory folder) or has a modified path under it. The folders under a kept folder are found through it. The expander keeps only the folders of the last build.
+
+When the next build reaches a tree, it looks for the folder of the last build at the same path. If that folder has the same tree id and the same path length, the build inserts that folder, with its files and folders, and does not read the tree. Otherwise the build reads the tree. A folder of the last build is also found under a kept folder. So a cone change that makes a sparse directory of a folder under a kept folder reads no tree.
+
+A reused folder must give the result of a walk of its tree. The expander walks when it cannot be sure:
+
+- A folder is kept only if no modified path is under it. It is reused only if no modified path is under it now.
+- The folders record their inclusion in the gvfs sparse folders. A build with other sparse folders reuses nothing. `TryAddSparseFolder` changes the inclusion in place, so the build after it reuses nothing.
+- Names that differ only in case merge in the order of a walk. A tree with such child names reuses none of its child folders. A build can add an entry to an expanded folder from outside its tree: a folder or an index entry whose name differs only in case. That build still gives the result of a full build, but the next build reuses none of its folders.
+- A build that fails keeps nothing.
+- A platform that records file modes keeps them in a dictionary by path, which every build clears. On such a platform the expander does not reuse folders.
+
+A file that a build adds to a folder clears the sizes that the folder recorded, so that the next enumeration gets the size of each file.
+
+The trees that a build reads depend on the last build. After a build that reused folders, a HEAD move reads the changed trees and the trees without a kept folder, for example a tree that has no files. After a build that kept nothing, the next build reads every tree.
+
+The Git config setting `gvfs.sparse-index-subtree-reuse` (default `true`) turns the reuse off. It is for diagnostics only. Each build reads it, so a change applies to the next build. A value that cannot be read turns the reuse off.
 
 ### `ProjectionSeed`
 

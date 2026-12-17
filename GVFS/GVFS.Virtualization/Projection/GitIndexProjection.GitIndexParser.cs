@@ -162,13 +162,13 @@ namespace GVFS.Virtualization.Projection
                     throw new InvalidOperationException($"{nameof(this.projection)} cannot be null when calling {nameof(this.RebuildProjection)}");
                 }
 
-                this.projection.ClearProjectionCaches();
-                this.projection.projectionHasExpandedSparseDirectories = false;
-                this.projection.sparseDirectoryExpander?.StartBuild(this.projection.GetModifiedPathsForExpansion);
-                FileSystemTaskResult result;
+                FileSystemTaskResult result = FileSystemTaskResult.FatalError;
                 this.seedFilter = seedFilter;
                 try
                 {
+                    this.projection.ClearProjectionCaches();
+                    this.projection.projectionHasExpandedSparseDirectories = false;
+                    this.projection.sparseDirectoryExpander?.StartBuild(this.projection.GetModifiedPathsForExpansion, this.projection.sparseFolderPaths);
                     result = this.ParseIndex(
                         tracer,
                         indexStream,
@@ -179,6 +179,11 @@ namespace GVFS.Virtualization.Projection
                 finally
                 {
                     this.seedFilter = null;
+                    this.projection.sparseDirectoryExpander?.FinishBuild(result == FileSystemTaskResult.Success);
+                    if (this.projection.sparseDirectoryExpander != null)
+                    {
+                        SortedFolderEntries.ClearUnusedFolders();
+                    }
                 }
 
                 if (result != FileSystemTaskResult.Success)

@@ -13,6 +13,28 @@ namespace GVFS.Virtualization.Projection
 {
     public partial class GitIndexProjection
     {
+        /// <summary>
+        /// A folder that <see cref="SparseDirectoryExpander"/> added for a tree under a
+        /// sparse-directory entry. It is not from the pools, so a later projection build can reuse
+        /// it, with all of its files and folders, while the tree has the same id.
+        /// </summary>
+        internal class ExpandedFolderData : FolderData
+        {
+            public ExpandedFolderData(LazyUTF8String name, bool isIncluded, byte[] treeId, int pathLength)
+            {
+                this.ResetData(name, isIncluded);
+                this.TreeId = treeId;
+                this.PathLength = pathLength;
+            }
+
+            // The id of the tree that the expander read for this folder
+            public byte[] TreeId { get; }
+
+            // The length of the git path of the folder in UTF-8 bytes. Two paths can decode to the
+            // same string and have different lengths, and the path length limit uses this length.
+            public int PathLength { get; }
+        }
+
         internal class FolderData : FolderEntryData
         {
             public override bool IsFolder => true;
@@ -84,7 +106,18 @@ namespace GVFS.Virtualization.Projection
 
             public FileData AddChildFile(LazyUTF8String name, byte[] shaBytes)
             {
+                // A folder of an earlier build can have sizes for its other files
+                this.ChildrenHaveSizes = false;
                 return this.ChildEntries.AddFile(name, shaBytes);
+            }
+
+            /// <summary>
+            /// Adds a file that is not from the pools (see <see cref="ExpandedFolderData"/>).
+            /// </summary>
+            public FileData AddExpandedChildFile(LazyUTF8String name, byte[] shaBytes)
+            {
+                this.ChildrenHaveSizes = false;
+                return this.ChildEntries.AddExpandedFile(name, shaBytes);
             }
 
             public void Include()
