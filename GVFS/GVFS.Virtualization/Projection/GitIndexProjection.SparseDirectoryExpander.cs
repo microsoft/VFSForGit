@@ -4,6 +4,7 @@ using GVFS.Common.Tracing;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using System.Threading;
 
@@ -133,6 +134,7 @@ namespace GVFS.Virtualization.Projection
             private readonly List<TreeFrame> childFrames = new List<TreeFrame>();
             private readonly List<TreeFrame> framesWithoutFolder = new List<TreeFrame>();
             private readonly Stack<TreeFrame> stack = new Stack<TreeFrame>();
+            private readonly HashSet<string> childNames = new HashSet<string>(GVFSPlatform.Instance.Constants.PathComparer);
             private readonly byte[] shaBuffer = new byte[ShaLength];
             private readonly Stopwatch expansionTime = new Stopwatch();
 
@@ -140,16 +142,34 @@ namespace GVFS.Virtualization.Projection
             private Func<IEnumerable<string>> getModifiedPaths;
             private ModifiedPathsFilter modifiedPathsFilter;
 
+            // Subtree reuse. The folders of the last successful build that a build can reuse, by
+            // the git path of the folder: each folder whose parent the expander could not reuse
+            // (a sparse-directory folder, or a folder next to a modified path). Their child
+            // folders are found through the folders themselves.
+            private readonly bool reuseConfigured;
+            private Dictionary<string, ExpandedFolderData> retainedFolders = new Dictionary<string, ExpandedFolderData>(StringComparer.Ordinal);
+            private Dictionary<string, ExpandedFolderData> nextRetainedFolders = new Dictionary<string, ExpandedFolderData>(StringComparer.Ordinal);
+            private string retainedSparseFolders;
+            private int discardRequested;
+
+            // Set during a build
+            private bool reuse;
+            private bool buildMerged;
+
             // Set during Expand
             private FolderData rootFolderData;
             private GitIndexEntry sparseDirectoryEntry;
             private TreeFrame currentFrame;
 
+            /// <param name="reuseSubtrees">
+            /// False turns subtree reuse off (<see cref="GVFSConstants.GitConfig.SparseIndexSubtreeReuse"/>).
+            /// </param>
             public SparseDirectoryExpander(
                 ITracer tracer,
                 IProjectionTreeReader treeReader,
                 SparseFolderData rootSparseFolder,
-                Dictionary<string, FileTypeAndMode> nonDefaultFileTypesAndModes)
+                Dictionary<string, FileTypeAndMode> nonDefaultFileTypesAndModes,
+                bool reuseSubtrees)
             {
                 this.tracer = tracer;
                 this.TreeReader = treeReader;
@@ -157,6 +177,7 @@ namespace GVFS.Virtualization.Projection
                 this.useWindowsNameRules = GVFSPlatform.GVFSPlatformConstants.PathSeparator == '\\';
                 this.rootSparseFolder = rootSparseFolder;
                 this.nonDefaultFileTypesAndModes = nonDefaultFileTypesAndModes;
+                this.reuseConfigured = reuseSubtrees;
                 this.visitor = this.AddChildEntry;
             }
 
@@ -168,6 +189,7 @@ namespace GVFS.Virtualization.Projection
             public int TreesDownloaded { get; private set; }
             public int FilesAdded { get; private set; }
             public int FilesSkippedAsModified { get; private set; }
+            public int SubtreesReused { get; private set; }
 
             public long ElapsedMilliseconds
             {
@@ -181,7 +203,11 @@ namespace GVFS.Virtualization.Projection
             /// Returns the modified paths, in git format. Called at most once, when the build
             /// expands its first sparse-directory entry. Null if there are no modified paths.
             /// </param>
-            public void StartBuild(Func<IEnumerable<string>> getModifiedPaths)
+            /// <param name="sparseFolders">
+            /// The gvfs sparse folders of the build, as one string. The build reuses no folder of
+            /// a build with other sparse folders, because the folders record their inclusion.
+            /// </param>
+            public void StartBuild(Func<IEnumerable<string>> getModifiedPaths, string sparseFolders)
             {
                 this.getModifiedPaths = getModifiedPaths;
                 this.modifiedPathsFilter = null;
@@ -191,7 +217,51 @@ namespace GVFS.Virtualization.Projection
                 this.TreesDownloaded = 0;
                 this.FilesAdded = 0;
                 this.FilesSkippedAsModified = 0;
+                this.SubtreesReused = 0;
                 this.expansionTime.Reset();
+
+                // A platform that records file modes keeps them in a dictionary by path, which
+                // every build clears. So it does not reuse folders.
+                this.reuse = this.reuseConfigured && !this.platformSupportsFileMode;
+                bool discard = Interlocked.Exchange(ref this.discardRequested, 0) != 0;
+                if (!this.reuse || discard || !string.Equals(sparseFolders, this.retainedSparseFolders, StringComparison.Ordinal))
+                {
+                    this.retainedFolders.Clear();
+                }
+
+                this.retainedSparseFolders = sparseFolders;
+                this.nextRetainedFolders = new Dictionary<string, ExpandedFolderData>(StringComparer.Ordinal);
+                this.buildMerged = false;
+            }
+
+            /// <summary>
+            /// Ends the build that <see cref="StartBuild"/> started. Only a build that succeeded,
+            /// and that merged nothing into an expanded folder, keeps its folders for the next build.
+            /// </summary>
+            public void FinishBuild(bool succeeded)
+            {
+                bool keep = succeeded && this.reuse && !this.buildMerged && Volatile.Read(ref this.discardRequested) == 0;
+                this.retainedFolders = keep ? this.nextRetainedFolders : new Dictionary<string, ExpandedFolderData>(StringComparer.Ordinal);
+                this.nextRetainedFolders = new Dictionary<string, ExpandedFolderData>(StringComparer.Ordinal);
+            }
+
+            /// <summary>
+            /// Records that the build added an entry to an expanded folder from outside its tree:
+            /// a folder or an index entry whose name differs only in case. The result of the build
+            /// is still the result of a full build, but the next build reuses none of its folders.
+            /// </summary>
+            public void MarkMerged()
+            {
+                this.buildMerged = true;
+            }
+
+            /// <summary>
+            /// Makes the next build read every tree. Call it after a change to an expanded folder,
+            /// for example a change of its inclusion. Thread safe.
+            /// </summary>
+            public void DiscardReusableFolders()
+            {
+                Interlocked.Exchange(ref this.discardRequested, 1);
             }
 
             public void AddMetadata(EventMetadata metadata)
@@ -202,6 +272,10 @@ namespace GVFS.Virtualization.Projection
                 metadata.Add("SparseTreesDownloaded", this.TreesDownloaded);
                 metadata.Add("SparseFilesAdded", this.FilesAdded);
                 metadata.Add("SparseFilesSkippedAsModified", this.FilesSkippedAsModified);
+                metadata.Add("SparseSubtreeReuse", this.reuse);
+                metadata.Add("SparseSubtreesReused", this.SubtreesReused);
+                metadata.Add("SparseReusableFolders", this.retainedFolders.Count);
+                metadata.Add("SparseBuildMerged", this.buildMerged);
                 metadata.Add("SparseExpansionMilliseconds", this.ElapsedMilliseconds);
             }
 
@@ -225,7 +299,7 @@ namespace GVFS.Virtualization.Projection
                         this.modifiedPathsFilter = ModifiedPathsFilter.Create(this.getModifiedPaths?.Invoke());
                     }
 
-                    bool trackPaths = this.platformSupportsFileMode || !this.modifiedPathsFilter.IsEmpty;
+                    bool trackPaths = this.platformSupportsFileMode || !this.modifiedPathsFilter.IsEmpty || this.reuse;
                     string rootGitPath = trackPaths ? entry.BuildingProjection_GetGitRelativePath() : null;
                     bool checkModifiedPaths = false;
                     if (!this.modifiedPathsFilter.IsEmpty)
@@ -244,16 +318,27 @@ namespace GVFS.Virtualization.Projection
 
                     this.rootFolderData = rootFolderData;
                     this.sparseDirectoryEntry = entry;
-                    this.stack.Clear();
-                    this.stack.Push(new TreeFrame(
+                    TreeFrame rootFrame = new TreeFrame(
                         parent: null,
                         name: entry.BuildingProjection_GetChildName(),
                         treeId: rootTreeId,
                         pathLength: entry.PathLength - 1,
                         inclusion: this.GetSparseDirectoryInclusion(entry),
                         gitPath: this.NeedsGitPath(checkModifiedPaths) ? rootGitPath : null,
-                        checkModifiedPaths: checkModifiedPaths));
+                        checkModifiedPaths: checkModifiedPaths);
 
+                    if (this.reuse)
+                    {
+                        rootFrame.Reusable = !checkModifiedPaths;
+                        rootFrame.Previous = this.FindRetainedFolder(rootGitPath);
+                        if (this.TryReuse(rootFrame))
+                        {
+                            return;
+                        }
+                    }
+
+                    this.stack.Clear();
+                    this.stack.Push(rootFrame);
                     while (this.stack.Count > 0)
                     {
                         this.ExpandTree(this.stack.Pop());
@@ -296,12 +381,112 @@ namespace GVFS.Virtualization.Projection
             }
 
             /// <summary>
-            /// True if a folder needs its git path: to match modified paths under it, or to
-            /// record the file modes of its files.
+            /// True if a folder needs its git path: to match modified paths under it, to record
+            /// the file modes of its files, or to find a folder of the last build by its path.
             /// </summary>
             private bool NeedsGitPath(bool checkModifiedPaths)
             {
-                return checkModifiedPaths || this.platformSupportsFileMode;
+                return checkModifiedPaths || this.platformSupportsFileMode || this.reuse;
+            }
+
+            private static bool HasTreeId(ExpandedFolderData folder, byte[] treeId)
+            {
+                return folder.TreeId.AsSpan().SequenceEqual(treeId);
+            }
+
+            /// <summary>
+            /// Adds the folder of the last build for <paramref name="frame"/> to the projection, if
+            /// the folder has the tree of the frame and the frame can reuse a folder. Returns false
+            /// if the expander must read the tree.
+            /// </summary>
+            /// <remarks>
+            /// A folder of the last build has the files and folders that a walk of its tree gives:
+            /// the tree id is the same, the path is the same (so the inclusion and the path checks
+            /// are the same, because the sparse folders did not change), and no modified path was
+            /// or is under it.
+            /// </remarks>
+            private bool TryReuse(TreeFrame frame)
+            {
+                ExpandedFolderData previous = frame.Previous;
+                if (!frame.Reusable || previous == null || !HasTreeId(previous, frame.TreeId))
+                {
+                    return false;
+                }
+
+                FolderData parent = frame.Parent == null ? this.GetOrAddSparseDirectoryParent() : this.GetOrAddFolder(frame.Parent);
+                if (!parent.ChildEntries.TryInsertExistingFolder(previous))
+                {
+                    // A folder with a name that differs only in case is there. Walk the tree, to
+                    // merge as a full build does.
+                    this.MarkMerged();
+                    return false;
+                }
+
+                frame.Folder = previous;
+                this.RecordReusableFolder(frame, previous);
+                this.SubtreesReused++;
+                return true;
+            }
+
+            /// <summary>
+            /// Lets the next build reuse <paramref name="folder"/>, if its parent cannot give it.
+            /// </summary>
+            private void RecordReusableFolder(TreeFrame frame, ExpandedFolderData folder)
+            {
+                if (frame.Reusable && (frame.Parent == null || !frame.Parent.Reusable))
+                {
+                    this.nextRetainedFolders[frame.GitPath] = folder;
+                }
+            }
+
+            /// <summary>
+            /// Returns the folder of the last build for a child tree of <paramref name="parent"/>,
+            /// or null.
+            /// </summary>
+            private ExpandedFolderData FindPreviousFolder(TreeFrame parent, LazyUTF8String childName, string childGitPath)
+            {
+                if (parent.Previous != null)
+                {
+                    return parent.Previous.ChildEntries.GetExpandedFolder(childName);
+                }
+
+                return this.FindRetainedFolder(childGitPath);
+            }
+
+            /// <summary>
+            /// Returns the folder of the last build at <paramref name="gitPath"/>, or null: a
+            /// retained folder, or a folder under one (for example after a cone change made a
+            /// sparse directory of a folder that was under one).
+            /// </summary>
+            private ExpandedFolderData FindRetainedFolder(string gitPath)
+            {
+                if (this.retainedFolders.Count == 0)
+                {
+                    return null;
+                }
+
+                if (this.retainedFolders.TryGetValue(gitPath, out ExpandedFolderData folder))
+                {
+                    return folder;
+                }
+
+                for (int separator = gitPath.IndexOf(GVFSConstants.GitPathSeparator);
+                    separator > 0;
+                    separator = gitPath.IndexOf(GVFSConstants.GitPathSeparator, separator + 1))
+                {
+                    if (this.retainedFolders.TryGetValue(gitPath.Substring(0, separator), out folder))
+                    {
+                        string[] names = gitPath.Substring(separator + 1).Split(GVFSConstants.GitPathSeparator);
+                        for (int i = 0; folder != null && i < names.Length; i++)
+                        {
+                            folder = folder.ChildEntries.GetExpandedFolder(new LazyUTF8String(names[i]));
+                        }
+
+                        return folder;
+                    }
+                }
+
+                return null;
             }
 
             private void ExpandTree(TreeFrame frame)
@@ -322,8 +507,12 @@ namespace GVFS.Virtualization.Projection
                             folder => $"The folder '{folder}' in the sparse index has a path that is longer than {MaxPathLength} bytes. Git cannot add this path to an index.");
                     }
 
-                    string childGitPath = frame.GitPath != null ? GetChildGitPath(frame.GitPath, child.Name) : null;
                     bool isTree = (child.FileMode & FileTypeMask) == TreeFileType;
+
+                    // A file needs its path only to match modified paths or to record its mode
+                    string childGitPath = frame.GitPath != null && (isTree || frame.CheckModifiedPaths || this.platformSupportsFileMode)
+                        ? GetChildGitPath(frame.GitPath, child.Name)
+                        : null;
 
                     if (isTree)
                     {
@@ -340,14 +529,21 @@ namespace GVFS.Virtualization.Projection
 
                         byte[] childTreeId = new byte[ShaLength];
                         Buffer.BlockCopy(this.childIds, i * ShaLength, childTreeId, 0, ShaLength);
-                        this.childFrames.Add(new TreeFrame(
+                        TreeFrame childFrame = new TreeFrame(
                             frame,
                             child.Name,
                             childTreeId,
                             childPathLength,
                             this.GetChildInclusion(frame.Inclusion, child.Name),
                             this.NeedsGitPath(checkModifiedPaths) ? childGitPath : null,
-                            checkModifiedPaths));
+                            checkModifiedPaths);
+                        if (this.reuse)
+                        {
+                            childFrame.Reusable = !checkModifiedPaths;
+                            childFrame.Previous = this.FindPreviousFolder(frame, child.Name, childGitPath);
+                        }
+
+                        this.childFrames.Add(childFrame);
                     }
                     else
                     {
@@ -365,7 +561,16 @@ namespace GVFS.Virtualization.Projection
                         }
 
                         Buffer.BlockCopy(this.childIds, i * ShaLength, this.shaBuffer, 0, ShaLength);
-                        this.GetOrAddFolder(frame).AddChildFile(child.Name, this.shaBuffer);
+                        FolderData folder = this.GetOrAddFolder(frame);
+                        if (this.reuse)
+                        {
+                            folder.ChildEntries.AddExpandedFile(child.Name, this.shaBuffer);
+                        }
+                        else
+                        {
+                            folder.AddChildFile(child.Name, this.shaBuffer);
+                        }
+
                         this.FilesAdded++;
 
                         if (this.platformSupportsFileMode &&
@@ -376,10 +581,37 @@ namespace GVFS.Virtualization.Projection
                     }
                 }
 
+                // Reuse the folders of unchanged child trees after the files, as a walk adds a
+                // child folder after the files of its parent. Names that differ only in case merge
+                // in the order of the walk, so a tree with such names reuses nothing.
+                if (this.reuse && this.childFrames.Any(child => child.Reusable && child.Previous != null) && !this.ChildNamesDifferOnlyInCase())
+                {
+                    this.childFrames.RemoveAll(this.TryReuse);
+                }
+
                 for (int i = this.childFrames.Count - 1; i >= 0; i--)
                 {
                     this.stack.Push(this.childFrames[i]);
                 }
+            }
+
+            /// <summary>
+            /// Returns true, and marks the build as merged, if two entries of the tree in
+            /// <see cref="children"/> have names that are equal for the path comparer.
+            /// </summary>
+            private bool ChildNamesDifferOnlyInCase()
+            {
+                this.childNames.Clear();
+                foreach (ChildEntry child in this.children)
+                {
+                    if (!this.childNames.Add(child.Name.GetString()))
+                    {
+                        this.MarkMerged();
+                        return true;
+                    }
+                }
+
+                return false;
             }
 
             /// <summary>
@@ -438,7 +670,7 @@ namespace GVFS.Virtualization.Projection
                     this.ThrowExpansionException(this.currentFrame, folder => $"The folder '{folder}' in the sparse index has a tree entry with a {idLength}-byte object id.");
                 }
 
-                this.ValidateName(name);
+                string nameString = this.ValidateName(name);
 
                 int idOffset = this.children.Count * ShaLength;
                 if (idOffset + ShaLength > this.childIds.Length)
@@ -448,10 +680,18 @@ namespace GVFS.Virtualization.Projection
 
                 objectId.CopyTo(new Span<byte>(this.childIds, idOffset, ShaLength));
 
+                // A name that a later build can reuse must not be in the pools, which every build overwrites
                 LazyUTF8String childName;
-                fixed (byte* namePtr = name)
+                if (this.reuse)
                 {
-                    childName = LazyUTF8String.FromByteArray(namePtr, name.Length);
+                    childName = new LazyUTF8String(nameString);
+                }
+                else
+                {
+                    fixed (byte* namePtr = name)
+                    {
+                        childName = LazyUTF8String.FromByteArray(namePtr, name.Length);
+                    }
                 }
 
                 this.children.Add(new ChildEntry(childName, name.Length, fileMode));
@@ -461,7 +701,8 @@ namespace GVFS.Virtualization.Projection
             /// Throws if a tree entry name cannot be a path component of a full index. Git does not
             /// add such a path to an index, so a full index cannot project it.
             /// </summary>
-            private void ValidateName(ReadOnlySpan<byte> name)
+            /// <returns>The name</returns>
+            private string ValidateName(ReadOnlySpan<byte> name)
             {
                 bool isValid = name.Length > 0;
                 for (int i = 0; isValid && i < name.Length; i++)
@@ -489,6 +730,8 @@ namespace GVFS.Virtualization.Projection
                         this.currentFrame,
                         folder => $"The folder '{folder}' in the sparse index has a tree entry with the name '{GitIndexParser.EscapeForDisplay(invalidName)}'. Git cannot add this name to an index.");
                 }
+
+                return nameString;
             }
 
             /// <summary>
@@ -562,9 +805,20 @@ namespace GVFS.Virtualization.Projection
                 for (int i = this.framesWithoutFolder.Count - 1; i >= 0; i--)
                 {
                     TreeFrame frameToAdd = this.framesWithoutFolder[i];
-                    folder = frameToAdd.Parent == null
-                        ? this.GetOrAddSparseDirectoryFolder()
-                        : folder.ChildEntries.GetOrAddFolder(frameToAdd.Name, frameToAdd.Inclusion.Included);
+                    if (frameToAdd.Parent == null)
+                    {
+                        folder = this.GetOrAddSparseDirectoryFolder(frameToAdd);
+                    }
+                    else if (this.reuse)
+                    {
+                        folder = folder.ChildEntries.GetOrAddExpandedFolder(frameToAdd.Name, frameToAdd.Inclusion.Included, frameToAdd.TreeId, out bool added);
+                        this.OnExpandedFolder(frameToAdd, folder, added);
+                    }
+                    else
+                    {
+                        folder = folder.ChildEntries.GetOrAddFolder(frameToAdd.Name, frameToAdd.Inclusion.Included);
+                    }
+
                     frameToAdd.Folder = folder;
                 }
 
@@ -573,16 +827,64 @@ namespace GVFS.Virtualization.Projection
             }
 
             /// <summary>
+            /// Records a folder that the walk added, or marks the build as merged if the folder
+            /// was there already.
+            /// </summary>
+            private void OnExpandedFolder(TreeFrame frame, FolderData folder, bool added)
+            {
+                if (added)
+                {
+                    this.RecordReusableFolder(frame, (ExpandedFolderData)folder);
+                }
+                else
+                {
+                    this.MarkMerged();
+                }
+            }
+
+            /// <summary>
             /// Adds the folders of the sparse-directory entry path to the projection, as
             /// AddFileToTree adds the folders of a file path.
             /// </summary>
-            private FolderData GetOrAddSparseDirectoryFolder()
+            private FolderData GetOrAddSparseDirectoryFolder(TreeFrame rootFrame)
+            {
+                if (!this.reuse)
+                {
+                    GitIndexEntry entry = this.sparseDirectoryEntry;
+                    FolderData folder = this.rootFolderData;
+                    for (int pathIndex = 0; pathIndex < entry.BuildingProjection_NumParts; ++pathIndex)
+                    {
+                        folder = folder.ChildEntries.GetOrAddFolder(entry.BuildingProjection_PathParts, pathIndex, folder.IsIncluded, this.rootSparseFolder);
+                    }
+
+                    return folder;
+                }
+
+                FolderData parent = this.GetOrAddSparseDirectoryParent();
+                int lastPart = this.sparseDirectoryEntry.BuildingProjection_NumParts - 1;
+                LazyUTF8String[] pathParts = this.sparseDirectoryEntry.BuildingProjection_PathParts;
+                bool isIncluded = SortedFolderEntries.IsNewFolderIncluded(pathParts, lastPart, parent.IsIncluded, this.rootSparseFolder);
+                FolderData sparseDirectoryFolder = parent.ChildEntries.GetOrAddExpandedFolder(new LazyUTF8String(pathParts[lastPart].GetString()), isIncluded, rootFrame.TreeId, out bool added);
+                this.OnExpandedFolder(rootFrame, sparseDirectoryFolder, added);
+                return sparseDirectoryFolder;
+            }
+
+            /// <summary>
+            /// Adds the folders above the sparse-directory folder to the projection, as
+            /// AddFileToTree adds the folders of a file path, and returns the parent folder.
+            /// </summary>
+            private FolderData GetOrAddSparseDirectoryParent()
             {
                 GitIndexEntry entry = this.sparseDirectoryEntry;
                 FolderData folder = this.rootFolderData;
-                for (int pathIndex = 0; pathIndex < entry.BuildingProjection_NumParts; ++pathIndex)
+                for (int pathIndex = 0; pathIndex < entry.BuildingProjection_NumParts - 1; ++pathIndex)
                 {
                     folder = folder.ChildEntries.GetOrAddFolder(entry.BuildingProjection_PathParts, pathIndex, folder.IsIncluded, this.rootSparseFolder);
+                    if (folder is ExpandedFolderData)
+                    {
+                        // An earlier sparse directory with a name that differs only in case
+                        this.MarkMerged();
+                    }
                 }
 
                 return folder;
@@ -704,6 +1006,13 @@ namespace GVFS.Virtualization.Projection
 
                 // Null until the expander adds a file under this folder
                 public FolderData Folder { get; set; }
+
+                // True if the folder of this frame can come from the last build, and the next
+                // build can reuse it: no modified path is under it
+                public bool Reusable { get; set; }
+
+                // The folder of the last build at the path of this frame, or null
+                public ExpandedFolderData Previous { get; set; }
             }
         }
 

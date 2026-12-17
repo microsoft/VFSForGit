@@ -164,8 +164,8 @@ namespace GVFS.Virtualization.Projection
 
                 this.projection.ClearProjectionCaches();
                 this.projection.projectionHasExpandedSparseDirectories = false;
-                this.projection.sparseDirectoryExpander?.StartBuild(this.projection.GetModifiedPathsForExpansion);
-                FileSystemTaskResult result;
+                this.projection.sparseDirectoryExpander?.StartBuild(this.projection.GetModifiedPathsForExpansion, this.projection.sparseFoldersFingerprint);
+                FileSystemTaskResult result = FileSystemTaskResult.FatalError;
                 this.seedFilter = seedFilter;
                 try
                 {
@@ -179,6 +179,7 @@ namespace GVFS.Virtualization.Projection
                 finally
                 {
                     this.seedFilter = null;
+                    this.projection.sparseDirectoryExpander?.FinishBuild(result == FileSystemTaskResult.Success);
                 }
 
                 if (result != FileSystemTaskResult.Success)

@@ -13,6 +13,23 @@ namespace GVFS.Virtualization.Projection
 {
     public partial class GitIndexProjection
     {
+        /// <summary>
+        /// A folder that <see cref="SparseDirectoryExpander"/> added for a tree under a
+        /// sparse-directory entry. It is not from the pools, so a later projection build can reuse
+        /// it, with all of its files and folders, while the tree has the same id.
+        /// </summary>
+        internal class ExpandedFolderData : FolderData
+        {
+            public ExpandedFolderData(LazyUTF8String name, bool isIncluded, byte[] treeId)
+            {
+                this.ResetData(name, isIncluded);
+                this.TreeId = treeId;
+            }
+
+            // The id of the tree that the expander read for this folder
+            public byte[] TreeId { get; }
+        }
+
         internal class FolderData : FolderEntryData
         {
             public override bool IsFolder => true;

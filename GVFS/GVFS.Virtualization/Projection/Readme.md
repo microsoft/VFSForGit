@@ -157,7 +157,19 @@ A sparse index (git `index.sparse`) stores a folder outside the sparse-checkout 
 
 The background placeholder scan treats a placeholder under a sparse-directory entry as an index entry only if the file is in the tree of that entry.
 
-The expansion reads every tree under every sparse-directory entry on each projection build.
+#### Subtree reuse
+
+A projection build starts from nothing (`ClearProjectionCaches`), but it does not read the trees that did not change. The expander adds the folders and files under a sparse-directory entry as objects that are not from the pools (`ExpandedFolderData` records the tree id of each folder). After a build that succeeded, the expander keeps these folders: each sparse-directory folder, and each folder that is next to a modified path, by its git path. The folders under them are found through their parents. When the next build reaches a tree, and the folder of the last build at the same path has the same tree id, the build inserts that folder, with its files and folders, and does not read the tree. So a build after a change of HEAD reads only the trees that changed, and a build after a change of the cone reads only the trees of new sparse-directory entries that were not under one before. The expander keeps only the folders of the last build.
+
+A reused folder must give the result of a walk of its tree. The expander walks when it cannot be sure:
+
+- A folder is reused only if no modified path was under it in the last build and none is under it now.
+- A build reuses nothing from a build with other gvfs sparse folders, because the folders record their inclusion. `TryAddSparseFolder` changes the inclusion in place, so the next build after it reuses nothing.
+- Names that differ only in case merge in the order of a walk. A tree with such child names reuses none of its child folders. A build that adds an entry to an expanded folder from outside its tree (a folder or an index entry whose name differs only in case) keeps the result of a full build, but the next build reuses none of its folders.
+- A build that fails keeps nothing.
+- A platform that records file modes keeps them in a dictionary by path, which every build clears. On such a platform the expander does not reuse folders.
+
+The Git config setting `gvfs.sparse-index-subtree-reuse` (default `true`) turns the reuse off. It is for diagnostics only. The mount reads it when it starts.
 
 ### `ProjectionSeed`
 

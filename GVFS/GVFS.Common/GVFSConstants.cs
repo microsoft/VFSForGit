@@ -112,6 +112,12 @@ namespace GVFS.Common
              * a change while it runs. */
             public const string AutoSparseIndex = GVFSPrefix + "auto-sparse-index";
             public const bool AutoSparseIndexDefault = false;
+
+            /* Lets a projection build of a sparse index reuse the folders of an unchanged tree
+             * from the previous build. For diagnostics only: false makes every build read every
+             * tree. The mount reads it when it starts. */
+            public const string SparseIndexSubtreeReuse = GVFSPrefix + "sparse-index-subtree-reuse";
+            public const bool SparseIndexSubtreeReuseDefault = true;
         }
 
         public static class LocalGVFSConfig

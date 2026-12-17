@@ -72,6 +72,9 @@ namespace GVFS.Virtualization.Projection
         // True when the last projection build expanded at least one sparse-directory entry
         private volatile bool projectionHasExpandedSparseDirectories;
 
+        // The gvfs sparse folders of the last RefreshSparseFolders, as one string
+        private string sparseFoldersFingerprint = string.Empty;
+
         // Cancels tree downloads of the projection build when the mount stops
         private CancellationTokenSource shutdownTokenSource = new CancellationTokenSource();
 
@@ -144,7 +147,8 @@ namespace GVFS.Virtualization.Projection
                     this.context.Tracer,
                     new ProjectionTreeReader(this.context.Repository, this.gitObjects, this.shutdownTokenSource.Token),
                     this.rootSparseFolder,
-                    this.nonDefaultFileTypesAndModes);
+                    this.nonDefaultFileTypesAndModes,
+                    this.context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.SparseIndexSubtreeReuse, GVFSConstants.GitConfig.SparseIndexSubtreeReuseDefault));
             }
 
             LocalGVFSConfig config = new LocalGVFSConfig();
@@ -700,6 +704,8 @@ namespace GVFS.Virtualization.Projection
                 if (this.TryGetFolderDataFromTreeUsingPath(virtualPath, out FolderData folderData) &&
                     !folderData.IsIncluded)
                 {
+                    // Include changes the folders in place, so the next build must not reuse them
+                    this.sparseDirectoryExpander?.DiscardReusableFolders();
                     folderData.Include();
                     this.sparseCollection.Add(virtualPath);
                     return true;
@@ -1074,11 +1080,11 @@ namespace GVFS.Virtualization.Projection
         /// <summary>
         /// Enables the expansion of sparse-directory entries, with the given tree reader. For unit tests only.
         /// </summary>
-        internal void EnableSparseIndexExpansionForTests(IProjectionTreeReader treeReader)
+        internal void EnableSparseIndexExpansionForTests(IProjectionTreeReader treeReader, bool reuseSubtrees = true)
         {
             if (this.sparseDirectoryExpander == null)
             {
-                this.sparseDirectoryExpander = new SparseDirectoryExpander(this.context.Tracer, treeReader, this.rootSparseFolder, this.nonDefaultFileTypesAndModes);
+                this.sparseDirectoryExpander = new SparseDirectoryExpander(this.context.Tracer, treeReader, this.rootSparseFolder, this.nonDefaultFileTypesAndModes, reuseSubtrees);
             }
             else
             {
@@ -1121,10 +1127,15 @@ namespace GVFS.Virtualization.Projection
         private void RefreshSparseFolders()
         {
             this.rootSparseFolder.Children.Clear();
+            this.sparseFoldersFingerprint = string.Empty;
             if (this.sparseCollection != null)
             {
+                List<string> directoryPaths = this.sparseCollection.GetAll().ToList();
+                directoryPaths.Sort(StringComparer.Ordinal);
+                this.sparseFoldersFingerprint = string.Join("\n", directoryPaths);
+
                 Dictionary<string, SparseFolderData> parentFolder = this.rootSparseFolder.Children;
-                foreach (string directoryPath in this.sparseCollection.GetAll())
+                foreach (string directoryPath in directoryPaths)
                 {
                     string[] folders = directoryPath.Split(new[] { Path.DirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
                     for (int i = 0; i < folders.Length; i++)
@@ -1250,6 +1261,11 @@ namespace GVFS.Virtualization.Projection
                 }
 
                 parentFolder = parentFolder.ChildEntries.GetOrAddFolder(indexEntry.BuildingProjection_PathParts, pathIndex, parentFolder.IsIncluded, this.rootSparseFolder);
+                if (parentFolder is ExpandedFolderData)
+                {
+                    // A path that differs only in case from the path of a sparse directory
+                    this.sparseDirectoryExpander?.MarkMerged();
+                }
             }
 
             parentFolder.AddChildFile(indexEntry.BuildingProjection_PathParts[indexEntry.BuildingProjection_NumParts - 1], indexEntry.Sha);
