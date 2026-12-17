@@ -38,6 +38,8 @@ namespace GVFS.Common.Git
                   tracer,
                   CreateLibGit2Backend(backendTracer, (enlistment ?? throw new ArgumentNullException(nameof(enlistment))).WorkingDirectoryBackingRoot, requiresRepository),
                   CreateGitBackend(backendTracer, enlistment, requiresRepository),
+                  CreateLibGit2ListBackend(backendTracer, enlistment),
+                  CreateGitListBackend(backendTracer, enlistment),
                   environment,
                   reportDiagnosticFailure)
         {

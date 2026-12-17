@@ -26,7 +26,7 @@ namespace GVFS.Common.Git
     /// <see cref="IntPtr"/> and copy with <see cref="Marshal.PtrToStringUTF8(IntPtr)"/> so the
     /// interop marshaller does not free libgit2's heap memory.
     /// </remarks>
-    public class LibGit2Repo : IDisposable
+    public partial class LibGit2Repo : IDisposable
     {
         // git.exe reads config from these variables, or uses them to select config files.
         // libgit2 does not.
@@ -428,8 +428,12 @@ namespace GVFS.Common.Git
         /// <summary>
         /// Throws when libgit2 reads a different global or XDG config file than git.exe. git for
         /// Windows uses one home directory: HOME, else HOMEDRIVE and HOMEPATH, else USERPROFILE.
-        /// libgit2 uses the first of these directories that contains the file. libgit2 also looks
-        /// for the XDG file under APPDATA and LOCALAPPDATA, which git does not.
+        /// libgit2 uses the first of these directories that contains the file. For the XDG file,
+        /// libgit2 looks under XDG_CONFIG_HOME, then APPDATA, then LOCALAPPDATA, then the home
+        /// directories. git for Windows also reads %APPDATA%\Git\config as the XDG file when
+        /// XDG_CONFIG_HOME is not set, but it never reads LOCALAPPDATA. This check expects only
+        /// the XDG_CONFIG_HOME or home-directory file, so a file under APPDATA or LOCALAPPDATA
+        /// makes it throw, and the read then uses git.exe.
         /// </summary>
         private static void ThrowIfUserConfigFilesDifferFromGit()
         {
@@ -1005,7 +1009,7 @@ namespace GVFS.Common.Git
         /// libgit2 MUST be <c>[MarshalAs(UnmanagedType.LPUTF8Str)]</c> (never the ANSI default,
         /// never <see cref="CharSet.Unicode"/>).
         /// </summary>
-        public static class Native
+        public static partial class Native
         {
             public enum ResultCode : int
             {
@@ -1088,7 +1092,7 @@ namespace GVFS.Common.Git
                 public static extern ResultCode OidFromStr(out GitOid oid, [MarshalAs(UnmanagedType.LPUTF8Str)] string str);
             }
 
-            public static class Config
+            public static partial class Config
             {
                 [DllImport(Git2NativeLibName, EntryPoint = "git_config_find_global")]
                 public static extern ResultCode FindGlobal(ref GitBuf path);

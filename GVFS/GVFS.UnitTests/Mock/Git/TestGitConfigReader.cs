@@ -98,5 +98,26 @@ namespace GVFS.UnitTests.Mock.Git
                 },
                 new Hashtable());
         }
+
+        /// <summary>
+        /// A reader that lists levels and files with the given backends. A merged read fails the test.
+        /// </summary>
+        /// <param name="environment">The environment to test. Null selects an empty environment.</param>
+        internal static GitConfigReader Listing(
+            ITracer tracer,
+            GitConfigReader.TryListConfigEntries listWithLibGit2,
+            GitConfigReader.TryListConfigEntries listWithGit,
+            IDictionary? environment = null)
+        {
+            GitConfigReader.TryReadConfigEntries failRead =
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
+                {
+                    Assert.Fail("The reader must not read merged config: " + string.Join(", ", names));
+                    entries = null;
+                    error = null;
+                    return false;
+                };
+            return new GitConfigReader(tracer, failRead, failRead, listWithLibGit2, listWithGit, environment ?? new Hashtable());
+        }
     }
 }
