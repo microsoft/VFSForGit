@@ -796,31 +796,6 @@ namespace GVFS.Common.Git
                 settingName);
         }
 
-        /// <summary>
-        /// Safely gets the config value give a setting name
-        /// </summary>
-        /// <param name="settingName">The name of the config setting</param>
-        /// <param name="forceOutsideEnlistment">
-        /// If false, will run the call from inside the enlistment if the working dir found,
-        /// otherwise it will run it from outside the enlistment.
-        /// </param>
-        /// <param value>The value found for the config setting.</param>
-        /// <returns>True if the config call was successful, false otherwise.</returns>
-        public bool TryGetFromConfig(string settingName, bool forceOutsideEnlistment, out string value, PhysicalFileSystem fileSystem = null)
-        {
-            value = null;
-            try
-            {
-                ConfigResult result = this.GetFromConfig(settingName, forceOutsideEnlistment, fileSystem);
-                return result.TryParseAsString(out value, out string _);
-            }
-            catch
-            {
-            }
-
-            return false;
-        }
-
         public ConfigResult GetOriginUrl()
         {
             /* Disable precommand hook because this config call is used during mounting process
@@ -1947,18 +1922,6 @@ namespace GVFS.Common.Git
                 }
 
                 return true;
-            }
-
-            public bool TryParseAsInt(int defaultValue, int minValue, out int value, out string error)
-            {
-                value = defaultValue;
-
-                if (!this.TryParseAsString(out string valueString, out error))
-                {
-                    return false;
-                }
-
-                return GitConfigHelper.TryParseIntSetting(this.configName, valueString, defaultValue, minValue, out value, out error);
             }
         }
     }

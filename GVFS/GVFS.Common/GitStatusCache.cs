@@ -25,6 +25,7 @@ namespace GVFS.Common
 
         private readonly TimeSpan backoffTime;
         private readonly IOptionsMonitor<GitStatusCacheConfig> options;
+        private readonly IOptionsMonitor<HydrationStatusConfig> hydrationStatusOptions;
 
         // arbitrary value used when deciding whether to print
         // a message about a delayed status scan.
@@ -79,11 +80,15 @@ namespace GVFS.Common
             this.wakeUpThread = new AutoResetEvent(false);
         }
 
-        public GitStatusCache(GVFSContext context, IOptionsMonitor<GitStatusCacheConfig> options)
+        public GitStatusCache(
+            GVFSContext context,
+            IOptionsMonitor<GitStatusCacheConfig> options,
+            IOptionsMonitor<HydrationStatusConfig> hydrationStatusOptions = null)
             : this(context, TimeSpan.Zero)
         {
             ArgumentNullException.ThrowIfNull(options);
             this.options = options;
+            this.hydrationStatusOptions = hydrationStatusOptions;
         }
 
         /// <summary>
@@ -560,8 +565,14 @@ namespace GVFS.Common
 
         internal virtual bool GetHydrationSummaryEnabled()
         {
-            return TEST_EnableHydrationSummaryOverride
-                ?? this.context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.ShowHydrationStatus, GVFSConstants.GitConfig.ShowHydrationStatusDefault);
+            if (TEST_EnableHydrationSummaryOverride.HasValue)
+            {
+                return TEST_EnableHydrationSummaryOverride.Value;
+            }
+
+            return this.hydrationStatusOptions != null
+                ? this.hydrationStatusOptions.CurrentValue.Value
+                : this.context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.ShowHydrationStatus, GVFSConstants.GitConfig.ShowHydrationStatusDefault);
         }
 
         internal virtual HydrationStatusCircuitBreaker CreateHydrationCircuitBreaker()

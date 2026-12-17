@@ -37,6 +37,7 @@ namespace GVFS.UnitTests.Common
                 "gvfs.status-cache-backoff-seconds", "gvfs.max-active-enumerations",
                 "gvfs.blocked-processes",
                 "gvfs.log-rotation", "gvfs.log-max-bytes",
+                "gvfs.show-hydration-status", "gvfs.trust-pack-indexes", "gvfs.enable-packfile-recovery",
             }, options.RequestedNames);
             options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(backoff));
             options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(maximum);
@@ -189,6 +190,110 @@ namespace GVFS.UnitTests.Common
             status.CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(readSucceeds ? 7 : 2));
             enumerations.CurrentValue.MaxActiveEnumerations.ShouldEqual(readSucceeds ? 9 : 0);
             Assert.IsNotNull(provider.LastFailure);
+        }
+
+        [TestCase(GVFSConstants.GitConfig.ShowHydrationStatus, GVFSConstants.GitConfig.ShowHydrationStatusDefault)]
+        [TestCase(GVFSConstants.GitConfig.TrustPackIndexes, GVFSConstants.GitConfig.TrustPackIndexesDefault)]
+        [TestCase(GVFSConstants.GitConfig.EnablePackfileRecovery, GVFSConstants.GitConfig.EnablePackfileRecoveryDefault)]
+        public void FlagSettingsReloadAndUseTheSafeValueWhenInvalidOrUnreadable(string key, bool defaultValue)
+        {
+            using MockTracer tracer = new MockTracer();
+            Dictionary<string, string?> values = new Dictionary<string, string?>();
+            bool readSucceeds = false;
+            using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
+                tracer,
+                GitConfigOptionsProvider.CreateRegistrations(tracer),
+                (string[] names, CancellationToken cancellation, out GitConfigSnapshot snapshot, out string? error) =>
+                {
+                    snapshot = new GitConfigSnapshot(values);
+                    error = readSucceeds ? null : "The snapshot is unavailable.";
+                    return readSucceeds;
+                },
+                Timeout.InfiniteTimeSpan,
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(2),
+                loadInitial: true);
+            Func<GitConfigFlag> current = SelectFlag(provider, key, out Type optionsType);
+            int changes = 0;
+            using IDisposable? subscription = SubscribeToFlag(provider, key, () => changes++);
+
+            current().Value.ShouldBeFalse();
+            current().Error.ShouldNotBeNull();
+
+            readSucceeds = true;
+            provider.Refresh();
+            current().Value.ShouldEqual(defaultValue);
+            current().Error.ShouldBeNull();
+
+            values[key] = null;
+            provider.Refresh();
+            current().Value.ShouldBeTrue();
+
+            values[key] = "off";
+            provider.Refresh();
+            current().Value.ShouldBeFalse();
+            current().Error.ShouldBeNull();
+
+            values[key] = "true";
+            provider.Refresh();
+            int changesBeforeInvalidValue = changes;
+            values[key] = "flase";
+            provider.Refresh();
+            current().Value.ShouldBeFalse();
+            current().Error!.ShouldContain(key);
+            changes.ShouldEqual(changesBeforeInvalidValue + 1);
+            tracer.SnapshotRelatedEvents().Any(e =>
+                e.Name == "GitConfigOptionsFailure" &&
+                (string)e.Metadata["OptionsType"] == optionsType.Name &&
+                (string)e.Metadata["FailureCategory"] == "Parse").ShouldBeTrue();
+
+            values[key] = "true";
+            provider.Refresh();
+            current().Value.ShouldBeTrue();
+            readSucceeds = false;
+            provider.Refresh();
+            current().Value.ShouldBeFalse();
+            current().Error.ShouldEqual("The snapshot is unavailable.");
+        }
+
+        [TestCase]
+        public void ARegistrationWithoutAFailureValueKeepsItsValueWhenTheReadFails()
+        {
+            using MockTracer tracer = new MockTracer();
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(tracer, "7", "4");
+            options.ReadSucceeds = false;
+            options.Refresh("8", "5");
+            options.Provider.GetStatusCacheOptions().CurrentValue.BackoffTime.ShouldEqual(TimeSpan.FromSeconds(7));
+            options.Provider.GetActiveEnumerationOptions().CurrentValue.MaxActiveEnumerations.ShouldEqual(4);
+        }
+
+        private static Func<GitConfigFlag> SelectFlag(GitConfigOptionsProvider provider, string key, out Type optionsType)
+        {
+            switch (key)
+            {
+                case GVFSConstants.GitConfig.ShowHydrationStatus:
+                    optionsType = typeof(HydrationStatusConfig);
+                    return () => provider.GetHydrationStatusOptions().CurrentValue;
+                case GVFSConstants.GitConfig.TrustPackIndexes:
+                    optionsType = typeof(TrustPackIndexesConfig);
+                    return () => provider.GetTrustPackIndexesOptions().CurrentValue;
+                default:
+                    optionsType = typeof(PackfileRecoveryConfig);
+                    return () => provider.GetPackfileRecoveryOptions().CurrentValue;
+            }
+        }
+
+        private static IDisposable? SubscribeToFlag(GitConfigOptionsProvider provider, string key, Action onChange)
+        {
+            switch (key)
+            {
+                case GVFSConstants.GitConfig.ShowHydrationStatus:
+                    return provider.GetHydrationStatusOptions().OnChange((_, _) => onChange());
+                case GVFSConstants.GitConfig.TrustPackIndexes:
+                    return provider.GetTrustPackIndexesOptions().OnChange((_, _) => onChange());
+                default:
+                    return provider.GetPackfileRecoveryOptions().OnChange((_, _) => onChange());
+            }
         }
 
         [TestCase(0)]

@@ -156,6 +156,23 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        public void HydrationSettingFollowsLiveOptions()
+        {
+            GitStatusCache.TEST_EnableHydrationSummaryOverride = null;
+            HydrationStatusConfig current = new HydrationStatusConfig(true, error: null);
+            Mock<IOptionsMonitor<HydrationStatusConfig>> hydration = new Mock<IOptionsMonitor<HydrationStatusConfig>>();
+            hydration.SetupGet(m => m.CurrentValue).Returns(() => current);
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(this.context.Tracer, "0");
+            using GitStatusCache cache = new GitStatusCache(this.context, options.Provider.GetStatusCacheOptions(), hydration.Object);
+
+            cache.GetHydrationSummaryEnabled().ShouldBeTrue();
+            current = new HydrationStatusConfig(false, error: null);
+            cache.GetHydrationSummaryEnabled().ShouldBeFalse();
+            current = new HydrationStatusConfig(true, error: null);
+            cache.GetHydrationSummaryEnabled().ShouldBeTrue();
+        }
+
+        [TestCase]
         public void MissingHydrationProviderExplainsTheCacheMiss()
         {
             using (GitStatusCache cache = new GitStatusCache(this.context, TimeSpan.Zero))

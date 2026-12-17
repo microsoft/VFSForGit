@@ -33,12 +33,23 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             }
         }
 
+        [OneTimeSetUp]
+        public override void CreateEnlistment()
+        {
+            base.CreateEnlistment();
+
+            // The mount reads this setting when it starts and then at each options refresh,
+            // so remount to make the offloaded prefetch use it from the first test.
+            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "config --local gvfs.trust-pack-indexes false")
+                .ExitCode.ShouldEqual(0);
+            this.Enlistment.UnmountGVFS();
+            this.Enlistment.MountGVFS();
+        }
+
         [SetUp]
         public void EnablePrefetchOffload()
         {
             GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "config --local gvfs.prefetch-offload true")
-                .ExitCode.ShouldEqual(0);
-            GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "config --local gvfs.trust-pack-indexes false")
                 .ExitCode.ShouldEqual(0);
         }
 

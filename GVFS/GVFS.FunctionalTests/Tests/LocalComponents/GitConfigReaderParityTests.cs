@@ -34,6 +34,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             "probe.a.b*c(d)[e].k", "probe.mv", "probe.gflag", "probe.vl", "probe.gitdirMatch", "probe.missing", "probe.intK",
             "PROBE.flag", "Probe.MiXed Sub.KEY", "probe..k", "probe.p+q?r|s{1}t^u$v\\w.k", "probe.nl", "probe.incWin",
             "core.virtualizeobjects",
+            "probe.host.example:8080.org._git.repo.k", "probe.HOST.example:8080.org._git.repo.k",
         };
 
         private static readonly string[] BoolKeys =
@@ -232,6 +233,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 "[probe \"a.b*c(d)[e]\"]\n\tk = regex-sub\n" +
                 "[probe \"p+q?r|s{1}t^u$v\\\\w\"]\n\tk = ere-sub\n" +
                 "[probe \"\"]\n\tk = empty-sub\n" +
+                "[probe \"host.example:8080.org._git.repo\"]\n\tk = encoded-url-sub\n" +
                 "[includeIf \"gitdir:**/" + NonAsciiDirectory + "/enlistment/src/.git/\"]\n\tpath = gitdir.cfg\n",
                 Utf8NoBom);
             File.WriteAllText(Path.Combine(dotGit, "inc.cfg"), "[probe]\n\tfromInclude = yes\n\tmv = linc\n\tincWin = include\n", Utf8NoBom);

@@ -5,6 +5,7 @@ using GVFS.Tests.Should;
 using GVFS.UnitTests.Mock.Common;
 using GVFS.UnitTests.Mock.Git;
 using NUnit.Framework;
+using System.IO;
 
 namespace GVFS.UnitTests.Common
 {
@@ -103,6 +104,25 @@ namespace GVFS.UnitTests.Common
 
             exception.Message.ShouldContain(GVFSConstants.GitConfig.PrefetchCacheServer);
             exception.Message.ShouldContain("not an absolute URL");
+        }
+
+        [TestCase]
+        public void AFailedDeprecatedKeyReadThrowsWithoutCredentialsOrAStack()
+        {
+            MockGitProcess gitProcess = new MockGitProcess();
+            gitProcess.SetExpectedCommandResult(
+                "config --local gvfs.cache-server",
+                () => new GitProcess.Result(string.Empty, string.Empty, GitProcess.Result.GenericFailureCode));
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment(
+                Path.Combine("mock:", "path"), "mock://user:secret@repoUrl", Path.Combine("mock:", "git"), gitProcess);
+            const string DeprecatedKey = "gvfs.mock:..user:secret@repourl.cache-server-url";
+            enlistment.ConfigReadError =
+                $"Error while reading '{DeprecatedKey}' from config: System.IO.IOException: locked\r\n   at GVFS.Read()";
+
+            InvalidRepoException exception = Assert.Throws<InvalidRepoException>(
+                () => CacheServerResolver.GetUrlFromConfig(enlistment));
+
+            exception.Message.ShouldEqual("Error while reading '<redacted>' from config: System.IO.IOException: locked");
         }
 
         [TestCase]
@@ -291,9 +311,6 @@ namespace GVFS.UnitTests.Common
                 "config --local gvfs.cache-server",
                 () => new GitProcess.Result(newConfigValue ?? string.Empty, string.Empty, newConfigValue != null ? GitProcess.Result.SuccessCode : GitProcess.Result.GenericFailureCode));
             gitProcess.SetExpectedCommandResult(
-                "config gvfs.mock:..repourl.cache-server-url",
-                () => new GitProcess.Result(oldConfigValue ?? string.Empty, string.Empty, oldConfigValue != null ? GitProcess.Result.SuccessCode : GitProcess.Result.GenericFailureCode));
-            gitProcess.SetExpectedCommandResult(
                 "config --local gvfs.prefetch.cache-server",
                 () => new GitProcess.Result(prefetchCacheServerUrl ?? string.Empty, string.Empty, prefetchCacheServerUrl != null ? GitProcess.Result.SuccessCode : GitProcess.Result.GenericFailureCode));
             gitProcess.SetExpectedCommandResult(
@@ -306,7 +323,13 @@ namespace GVFS.UnitTests.Common
                 "config --local gvfs.sizes.cache-server",
                 () => new GitProcess.Result(sizesCacheServerUrl ?? string.Empty, string.Empty, sizesCacheServerUrl != null ? GitProcess.Result.SuccessCode : GitProcess.Result.GenericFailureCode));
 
-            return new MockGVFSEnlistment(gitProcess);
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment(gitProcess);
+            if (oldConfigValue != null)
+            {
+                enlistment.ConfigValues.Add("gvfs.mock:..repourl.cache-server-url", oldConfigValue);
+            }
+
+            return enlistment;
         }
 
         private ServerGVFSConfig CreateGVFSConfig()

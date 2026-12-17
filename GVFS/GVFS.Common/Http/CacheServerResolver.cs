@@ -42,8 +42,8 @@ namespace GVFS.Common.Http
 
             // TODO 1057500: Remove support for encoded-repo-url cache config setting
             return
-                GetValueFromConfig(git, GVFSConstants.GitConfig.CacheServer, localOnly: true)
-                ?? GetValueFromConfig(git, GetDeprecatedCacheConfigSettingName(enlistment), localOnly: false)
+                GetLocalValueFromConfig(git, GVFSConstants.GitConfig.CacheServer)
+                ?? GetMergedValueFromConfig(enlistment, tracer, GetDeprecatedCacheConfigSettingName(enlistment))
                 ?? enlistment.RepoUrl;
         }
 
@@ -155,12 +155,9 @@ namespace GVFS.Common.Http
             return true;
         }
 
-        private static string GetValueFromConfig(GitProcess git, string configName, bool localOnly)
+        private static string GetLocalValueFromConfig(GitProcess git, string configName)
         {
-            GitProcess.ConfigResult result =
-                localOnly
-                ? git.GetFromLocalConfig(configName)
-                : git.GetFromConfig(configName);
+            GitProcess.ConfigResult result = git.GetFromLocalConfig(configName);
 
             if (!result.TryParseAsString(out string value, out string error))
             {
@@ -168,6 +165,30 @@ namespace GVFS.Common.Http
             }
 
             return value;
+        }
+
+        private static string GetMergedValueFromConfig(Enlistment enlistment, ITracer tracer, string configName)
+        {
+            string value;
+            string error;
+            try
+            {
+                if (enlistment.CreateConfigReader(tracer).TryGetString(configName, out value, out error))
+                {
+                    return value;
+                }
+            }
+            catch (ArgumentException e)
+            {
+                error = $"Error while reading '{configName}' from config: {e.Message}";
+            }
+
+            // The name contains the repository URL, which can contain credentials, and the error
+            // can contain an exception stack. Users see the message.
+            string message = (error ?? string.Empty).Replace(
+                configName, GitConfigReadRetry.GetTraceableConfigName(configName), StringComparison.OrdinalIgnoreCase);
+            int lineEnd = message.IndexOfAny(new[] { '\r', '\n' });
+            throw new InvalidRepoException(lineEnd < 0 ? message : message.Substring(0, lineEnd));
         }
 
         private static GitProcess CreateGitProcess(Enlistment enlistment, ITracer tracer)
@@ -179,7 +200,7 @@ namespace GVFS.Common.Http
 
         private static string GetEndpointUrlFromConfig(GitProcess git, string configName)
         {
-            string url = GetValueFromConfig(git, configName, localOnly: true);
+            string url = GetLocalValueFromConfig(git, configName);
             if (url != null && !CacheServerInfo.IsValidUrl(url))
             {
                 throw new InvalidRepoException($"Invalid value for {configName}: '{url}' is not an absolute URL.");

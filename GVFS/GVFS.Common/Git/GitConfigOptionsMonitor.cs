@@ -20,6 +20,7 @@ namespace GVFS.Common.Git
         private readonly string[] _names;
         private readonly Func<GitConfigSnapshot?, string?, TOptions>? _loadInitial;
         private readonly TryParseOptions _parse;
+        private readonly Func<string, TOptions>? _createFailureValue;
         private readonly Func<TOptions, TOptions, bool> _valuesEqual;
         private readonly Action<TOptions>? _onReload;
         private readonly Lock _gate = new Lock();
@@ -49,6 +50,22 @@ namespace GVFS.Common.Git
             TryParseOptions parse,
             Func<TOptions, TOptions, bool> valuesEqual,
             Action<TOptions>? onReload = null)
+            : this(names, defaults, loadInitial, parse, valuesEqual, onReload, createFailureValue: null)
+        {
+        }
+
+        /// <param name="createFailureValue">
+        /// Creates the value to publish when the configuration is invalid or cannot be read, from
+        /// the error. Null keeps the last accepted value instead. Invalid values are reported either way.
+        /// </param>
+        internal GitConfigOptionsMonitor(
+            string[] names,
+            TOptions defaults,
+            Func<GitConfigSnapshot?, string?, TOptions>? loadInitial,
+            TryParseOptions parse,
+            Func<TOptions, TOptions, bool> valuesEqual,
+            Action<TOptions>? onReload,
+            Func<string, TOptions>? createFailureValue)
         {
             ArgumentNullException.ThrowIfNull(names);
             ArgumentNullException.ThrowIfNull(defaults);
@@ -60,6 +77,7 @@ namespace GVFS.Common.Git
             this._parse = parse;
             this._valuesEqual = valuesEqual;
             this._onReload = onReload;
+            this._createFailureValue = createFailureValue;
         }
 
         internal delegate bool TryParseOptions(GitConfigSnapshot snapshot, out TOptions options, out string? error);
@@ -125,8 +143,14 @@ namespace GVFS.Common.Git
                         }
                         else
                         {
-                            reportFailure(this.OptionsType, "Initialize", parseError ?? "The options value is invalid.");
+                            parseError = parseError ?? "The options value is invalid.";
+                            reportFailure(this.OptionsType, "Initialize", parseError);
+                            this.AcceptFailureValue(parseError);
                         }
+                    }
+                    else
+                    {
+                        this.AcceptFailureValue(error ?? "The Git configuration read failed.");
                     }
 
                     this._onReload?.Invoke(this._accepted);
@@ -148,7 +172,9 @@ namespace GVFS.Common.Git
             {
                 if (!this._parse(snapshot, out TOptions value, out string? error))
                 {
-                    this._reportFailure!(this.OptionsType, "Parse", error ?? "The options value is invalid.");
+                    error = error ?? "The options value is invalid.";
+                    this._reportFailure!(this.OptionsType, "Parse", error);
+                    this.PrepareFailureValue(error);
                     return;
                 }
 
@@ -159,6 +185,19 @@ namespace GVFS.Common.Git
                 {
                     this._candidate = value;
                 }
+            }
+            catch (Exception e)
+            {
+                this.Report("Parse", e);
+            }
+        }
+
+        internal override void PrepareReadFailure(string error)
+        {
+            this._candidate = null;
+            try
+            {
+                this.PrepareFailureValue(error);
             }
             catch (Exception e)
             {
@@ -227,6 +266,31 @@ namespace GVFS.Common.Git
         private void Report(string category, Exception error)
         {
             this._reportFailure!(this.OptionsType, category, GitConfigOptionsProvider.DescribeException(error));
+        }
+
+        private void AcceptFailureValue(string error)
+        {
+            if (this._createFailureValue != null)
+            {
+                TOptions value = this._createFailureValue(error);
+                ArgumentNullException.ThrowIfNull(value);
+                this._accepted = value;
+            }
+        }
+
+        private void PrepareFailureValue(string error)
+        {
+            if (this._createFailureValue == null)
+            {
+                return;
+            }
+
+            TOptions value = this._createFailureValue(error);
+            ArgumentNullException.ThrowIfNull(value);
+            if (!this._valuesEqual(this._accepted, value))
+            {
+                this._candidate = value;
+            }
         }
     }
 }

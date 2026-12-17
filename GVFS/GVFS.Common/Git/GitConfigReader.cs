@@ -7,6 +7,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace GVFS.Common.Git
@@ -39,6 +41,8 @@ namespace GVFS.Common.Git
         /// takes less than 100 ms. libgit2 reads cannot be cancelled.
         /// </summary>
         private static readonly TimeSpan DefaultReadTimeout = TimeSpan.FromSeconds(10);
+
+        private static readonly Regex UrlUserInfo = new Regex(@"://[^/\s@'""]+@", RegexOptions.CultureInvariant);
 
         private readonly ITracer tracer;
         private readonly TryReadConfigEntries readWithLibGit2;
@@ -267,6 +271,7 @@ namespace GVFS.Common.Git
         /// </summary>
         private void TraceFallback(string[] names, string reason, string? libGit2Error)
         {
+            libGit2Error = RedactCredentials(libGit2Error, names);
             string? boundedError = libGit2Error != null && libGit2Error.Length > MaxTracedErrorLength
                 ? libGit2Error.Substring(0, MaxTracedErrorLength)
                 : libGit2Error;
@@ -304,6 +309,30 @@ namespace GVFS.Common.Git
             {
                 this.reportDiagnosticFailure(e);
             }
+        }
+
+        /// <summary>
+        /// Removes credentials from an error that libgit2 reports: each name that
+        /// <see cref="GitConfigReadRetry.GetTraceableConfigName"/> redacts, such as a key that contains
+        /// a repository URL, and the user information of any URL, such as one in an include condition.
+        /// </summary>
+        private static string? RedactCredentials(string? error, string[] names)
+        {
+            if (error == null)
+            {
+                return null;
+            }
+
+            // Longer names first, so that a name that contains another name is replaced whole.
+            foreach (string name in names.OrderByDescending(name => name.Length))
+            {
+                if (!string.Equals(GitConfigReadRetry.GetTraceableConfigName(name), name, StringComparison.Ordinal))
+                {
+                    error = error.Replace(name, "<redacted>", StringComparison.OrdinalIgnoreCase);
+                }
+            }
+
+            return UrlUserInfo.Replace(error, "://<redacted>@");
         }
     }
 }

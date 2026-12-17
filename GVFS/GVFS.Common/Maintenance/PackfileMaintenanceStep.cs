@@ -1,6 +1,7 @@
 ﻿using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -33,6 +34,7 @@ namespace GVFS.Common.Maintenance
         private readonly bool forceRun;
         private readonly string batchSize;
         private readonly Action requestPrefetch;
+        private readonly IOptionsMonitor<PackfileRecoveryConfig> recoveryOptions;
 
         // Set once corrupt packs have been detected and reported with recovery disabled. Recovery leaves
         // the corrupt packs in place, so 'git multi-pack-index write/verify' keeps failing on them for
@@ -46,12 +48,14 @@ namespace GVFS.Common.Maintenance
             bool forceRun = false,
             string batchSize = DefaultBatchSize,
             GitProcessChecker gitProcessChecker = null,
-            Action requestPrefetch = null)
+            Action requestPrefetch = null,
+            IOptionsMonitor<PackfileRecoveryConfig> recoveryOptions = null)
             : base(context, requireObjectCacheLock, gitProcessChecker)
         {
             this.forceRun = forceRun;
             this.batchSize = batchSize;
             this.requestPrefetch = requestPrefetch;
+            this.recoveryOptions = recoveryOptions;
         }
 
         public override string Area => nameof(PackfileMaintenanceStep);
@@ -196,11 +200,18 @@ namespace GVFS.Common.Maintenance
         }
 
         /// <summary>
-        /// Reads the <c>gvfs.enable-packfile-recovery</c> kill switch. Virtual so unit tests can
-        /// override it; the config reader is null in tests, in which case recovery defaults to enabled.
+        /// Reads the <c>gvfs.enable-packfile-recovery</c> kill switch from the mount's live options,
+        /// which disable recovery when the setting is invalid or unreadable, or from the repository
+        /// when the step runs outside the mount. Virtual so unit tests can override it; the config
+        /// reader is null in tests, in which case recovery defaults to enabled.
         /// </summary>
         protected virtual bool IsPackfileRecoveryEnabled()
         {
+            if (this.recoveryOptions != null)
+            {
+                return this.recoveryOptions.CurrentValue.Value;
+            }
+
             GitRepo repository = this.Context.Repository;
             if (repository.ConfigReader == null)
             {

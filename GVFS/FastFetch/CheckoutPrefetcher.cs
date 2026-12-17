@@ -213,14 +213,14 @@ namespace FastFetch
             // The first bit of core.gvfs is set if index signing is turned off.
             const uint CoreGvfsUnsignedIndexFlag = 1;
 
-            GitProcess git = new GitProcess(this.Enlistment);
-            GitProcess.ConfigResult configCoreGvfs = git.GetFromConfig("core.gvfs");
             string coreGvfs;
             string error;
-            if (!configCoreGvfs.TryParseAsString(out coreGvfs, out error))
+            if (!this.Enlistment.CreateConfigReader(this.Tracer).TryGetString("core.gvfs", out coreGvfs, out error))
             {
                 return false;
             }
+
+            coreGvfs = coreGvfs?.TrimEnd('\n');
 
             uint valueCoreGvfs;
 

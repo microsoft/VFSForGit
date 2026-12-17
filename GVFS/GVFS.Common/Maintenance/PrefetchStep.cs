@@ -2,6 +2,7 @@
 using GVFS.Common.Git;
 using GVFS.Common.NamedPipes;
 using GVFS.Common.Tracing;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -20,17 +21,24 @@ namespace GVFS.Common.Maintenance
         private readonly TimeSpan timeBetweenPrefetches = TimeSpan.FromMinutes(70);
 
         private readonly Action<List<string>> postFetchCallback;
+        private readonly IOptionsMonitor<TrustPackIndexesConfig> trustPackIndexesOptions;
 
         public PrefetchStep(GVFSContext context, GitObjects gitObjects, bool requireCacheLock = true)
             : this(context, gitObjects, requireCacheLock, postFetchCallback: null)
         {
         }
 
-        public PrefetchStep(GVFSContext context, GitObjects gitObjects, bool requireCacheLock, Action<List<string>> postFetchCallback)
+        public PrefetchStep(
+            GVFSContext context,
+            GitObjects gitObjects,
+            bool requireCacheLock,
+            Action<List<string>> postFetchCallback,
+            IOptionsMonitor<TrustPackIndexesConfig> trustPackIndexesOptions = null)
             : base(context, requireCacheLock)
         {
             this.GitObjects = gitObjects;
             this.postFetchCallback = postFetchCallback;
+            this.trustPackIndexesOptions = trustPackIndexesOptions;
         }
 
         public override string Area => "PrefetchStep";
@@ -153,7 +161,9 @@ namespace GVFS.Common.Maintenance
                     return false;
                 }
 
-                var trustPackIndexes = this.Context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.TrustPackIndexes, GVFSConstants.GitConfig.TrustPackIndexesDefault);
+                bool trustPackIndexes = this.trustPackIndexesOptions != null
+                    ? this.trustPackIndexesOptions.CurrentValue.Value
+                    : this.Context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.TrustPackIndexes, GVFSConstants.GitConfig.TrustPackIndexesDefault);
 
                 if (!this.GitObjects.TryDownloadPrefetchPacks(gitProcess, maxGoodTimeStamp, trustPackIndexes, out packIndexes))
                 {
