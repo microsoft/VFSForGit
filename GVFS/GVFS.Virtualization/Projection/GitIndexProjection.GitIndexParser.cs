@@ -31,6 +31,9 @@ namespace GVFS.Virtualization.Projection
 
             private GitIndexProjection projection;
 
+            // Set only while RebuildProjection parses a projection seed.
+            private SeedModifiedPathsFilter seedFilter;
+
             /// <summary>
             /// A single GitIndexEntry instance used for parsing all entries in the index when building the projection
             /// </summary>
@@ -135,6 +138,19 @@ namespace GVFS.Virtualization.Projection
 
             public void RebuildProjection(ITracer tracer, Stream indexStream)
             {
+                this.RebuildProjection(tracer, indexStream, seedFilter: null);
+            }
+
+            /// <summary>
+            /// Rebuild the projection from <paramref name="indexStream"/>.
+            /// </summary>
+            /// <param name="seedFilter">
+            /// Not null when the stream is a projection seed (see <see cref="ProjectionSeed"/>). The
+            /// filter skips the modified paths in the files of the sparse directories of the seed
+            /// source, as the expansion of those directories does.
+            /// </param>
+            public void RebuildProjection(ITracer tracer, Stream indexStream, SeedModifiedPathsFilter seedFilter)
+            {
                 if (this.projection == null)
                 {
                     throw new InvalidOperationException($"{nameof(this.projection)} cannot be null when calling {nameof(this.RebuildProjection)}");
@@ -143,12 +159,21 @@ namespace GVFS.Virtualization.Projection
                 this.projection.ClearProjectionCaches();
                 this.projection.projectionHasExpandedSparseDirectories = false;
                 this.projection.sparseDirectoryExpander?.StartBuild(this.projection.GetModifiedPathsForExpansion);
-                FileSystemTaskResult result = this.ParseIndex(
-                    tracer,
-                    indexStream,
-                    this.resuableProjectionBuildingIndexEntry,
-                    this.projection.ProjectionSparseDirectoryHandling,
-                    this.AddIndexEntryToProjection);
+                FileSystemTaskResult result;
+                this.seedFilter = seedFilter;
+                try
+                {
+                    result = this.ParseIndex(
+                        tracer,
+                        indexStream,
+                        this.resuableProjectionBuildingIndexEntry,
+                        this.projection.ProjectionSparseDirectoryHandling,
+                        this.AddIndexEntryToProjection);
+                }
+                finally
+                {
+                    this.seedFilter = null;
+                }
 
                 if (result != FileSystemTaskResult.Success)
                 {
@@ -156,7 +181,39 @@ namespace GVFS.Virtualization.Projection
                     throw new InvalidOperationException($"{nameof(this.RebuildProjection)}: {nameof(GitIndexParser.ParseIndex)} failed to {nameof(this.AddIndexEntryToProjection)}");
                 }
 
-                this.projection.projectionHasExpandedSparseDirectories = this.projection.sparseDirectoryExpander?.SparseDirectoryCount > 0;
+                // A seed is made only from a source with sparse-directory entries.
+                this.projection.projectionHasExpandedSparseDirectories = seedFilter != null || this.projection.sparseDirectoryExpander?.SparseDirectoryCount > 0;
+            }
+
+            /// <summary>
+            /// Return the paths of the sparse-directory entries of an index, in git format without
+            /// the trailing '/'.
+            /// </summary>
+            public static List<string> GetSparseDirectoryPaths(ITracer tracer, Stream indexStream)
+            {
+                List<string> paths = new List<string>();
+                GitIndexParser indexParser = new GitIndexParser(null);
+                FileSystemTaskResult result = indexParser.ParseIndex(
+                    tracer,
+                    indexStream,
+                    indexParser.resuableProjectionBuildingIndexEntry,
+                    SparseDirectoryHandling.Accept,
+                    entry =>
+                    {
+                        if (entry.IsSparseDirectory)
+                        {
+                            paths.Add(Encoding.UTF8.GetString(entry.PathBuffer, 0, entry.PathLength - 1));
+                        }
+
+                        return FileSystemTaskResult.Success;
+                    });
+
+                if (result != FileSystemTaskResult.Success)
+                {
+                    throw new InvalidOperationException($"{nameof(GetSparseDirectoryPaths)} failed: {result}");
+                }
+
+                return paths;
             }
 
             public FileSystemTaskResult AddMissingModifiedFilesAndRemoveThemFromPlaceholderList(
@@ -330,7 +387,8 @@ namespace GVFS.Virtualization.Projection
             private FileSystemTaskResult AddIndexEntryToProjection(GitIndexEntry data)
             {
                 // Never want to project the common ancestor even if the skip worktree bit is on
-                if ((data.MergeState != MergeStage.CommonAncestor && data.SkipWorktree) || data.MergeState == MergeStage.Yours)
+                if (((data.MergeState != MergeStage.CommonAncestor && data.SkipWorktree) || data.MergeState == MergeStage.Yours) &&
+                    !(this.seedFilter != null && this.seedFilter.Skips(data)))
                 {
                     if (data.IsSparseDirectory)
                     {

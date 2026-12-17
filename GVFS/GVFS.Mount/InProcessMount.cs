@@ -69,6 +69,10 @@ namespace GVFS.Mount
         // Test only: refuses cone requests (see ConeRequestFaultInjection). Null unless the
         // functional tests set its environment variable.
         private ConeRequestFaultInjection coneRequestFaults;
+
+        // The projection seed for the first projection of the mount (see ProjectionSeed). Null
+        // after that projection takes it, and when the mount does not write a seed.
+        private ProjectionSeed projectionSeed;
         private GVFSDatabase gvfsDatabase;
         private GVFSEnlistment enlistment;
         private ITracer tracer;
@@ -287,6 +291,26 @@ namespace GVFS.Mount
                 });
 
             this.enlistment.InitializeCachePaths(localCacheRoot, gitObjectsRoot, blobSizesRoot);
+
+            // Start the projection seed now, so that Git writes it while the mount authenticates,
+            // checks the enlistment, and updates the hooks. See ProjectionSeed.
+            ProjectionSeed projectionSeed = ProjectionSeed.TryStart(
+                this.tracer,
+                this.enlistment,
+                RepoMetadata.Instance,
+                (indexFile, timeoutMs) => new GitProcess(this.enlistment).WriteProjectionSeed(indexFile, timeoutMs));
+            if (projectionSeed != null)
+            {
+                this.tracer.RelatedEvent(
+                    EventLevel.Informational,
+                    "MountPhase",
+                    new EventMetadata
+                    {
+                        { "Phase", "ProjectionSeedStarted" },
+                        { "ElapsedMs", mountPhaseTimer.ElapsedMilliseconds },
+                    },
+                    Keywords.Telemetry);
+            }
 
             // Read the display-layer flag once before the pipe opens so the very first
             // GetStatus request is served consistently. Only gates the progress strings;
@@ -520,6 +544,24 @@ namespace GVFS.Mount
                     Keywords.Telemetry);
 
                 GVFSPlatform.Instance.ConfigureVisualStudio(this.enlistment.GitBinPath, this.tracer);
+
+                // The projection is the first work that can use the seed.
+                if (projectionSeed != null)
+                {
+                    bool seedWritten = projectionSeed.WaitUntilWritten();
+                    this.projectionSeed = seedWritten ? projectionSeed : null;
+                    this.tracer.RelatedEvent(
+                        EventLevel.Informational,
+                        "MountPhase",
+                        new EventMetadata
+                        {
+                            { "Phase", "ProjectionSeedCollected" },
+                            { "SeedWritten", seedWritten },
+                            { "WaitMs", projectionSeed.WaitMilliseconds },
+                            { "ElapsedMs", mountPhaseTimer.ElapsedMilliseconds },
+                        },
+                        Keywords.Telemetry);
+                }
 
                 this.mountProgressMessage = "Starting virtualization";
 
@@ -1843,6 +1885,10 @@ namespace GVFS.Mount
 
             try
             {
+                // Only the first projection of the mount process can use the seed. A callback
+                // restart for a folder dehydrate parses the index as before.
+                this.fileSystemCallbacks.GitIndexProjection.OfferSeed(Interlocked.Exchange(ref this.projectionSeed, null));
+
                 if (!this.fileSystemCallbacks.TryStart(out error))
                 {
                     this.FailMountAndExit("Error: {0}. \r\nPlease confirm that gvfs clone completed without error.", error);

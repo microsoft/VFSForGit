@@ -96,6 +96,9 @@ namespace GVFS.Virtualization.Projection
         private string projectionIndexBackupPath;
         private string indexPath;
 
+        // A seed that the mount offered for the next Initialize. See ProjectionSeed.
+        private ProjectionSeed offeredSeed;
+
         private FileStream indexFileStream;
 
         private AutoResetEvent wakeUpIndexParsingThread;
@@ -238,7 +241,29 @@ namespace GVFS.Virtualization.Projection
             }
         }
 
+        /// <summary>
+        /// Let the next <see cref="Initialize"/> build the projection from <paramref name="seed"/>
+        /// (see <see cref="ProjectionSeed"/>). Initialize deletes the seed, also when it does not use it.
+        /// </summary>
+        public void OfferSeed(ProjectionSeed seed)
+        {
+            Interlocked.Exchange(ref this.offeredSeed, seed)?.Delete();
+        }
+
         public virtual void Initialize(BackgroundFileSystemTaskRunner backgroundFileSystemTaskRunner)
+        {
+            ProjectionSeed seed = Interlocked.Exchange(ref this.offeredSeed, null);
+            try
+            {
+                this.InitializeAndBuildProjection(backgroundFileSystemTaskRunner, seed);
+            }
+            finally
+            {
+                seed?.Delete();
+            }
+        }
+
+        private void InitializeAndBuildProjection(BackgroundFileSystemTaskRunner backgroundFileSystemTaskRunner, ProjectionSeed seed)
         {
             if (!File.Exists(this.indexPath))
             {
@@ -257,11 +282,11 @@ namespace GVFS.Virtualization.Projection
 
                 if (!this.context.FileSystem.FileExists(this.projectionIndexBackupPath) || this.projectionInvalid)
                 {
-                    this.CopyIndexFileAndBuildProjection();
+                    this.CopyIndexFileAndBuildProjection(seed);
                 }
                 else
                 {
-                    this.BuildProjection();
+                    this.BuildProjection(seed);
                 }
             }
             finally
@@ -2154,15 +2179,20 @@ namespace GVFS.Virtualization.Projection
             Environment.Exit(1);
         }
 
-        private void CopyIndexFileAndBuildProjection()
+        private void CopyIndexFileAndBuildProjection(ProjectionSeed seed = null)
         {
             this.context.FileSystem.CopyFile(this.indexPath, this.projectionIndexBackupPath, overwrite: true);
-            this.BuildProjection();
+            this.BuildProjection(seed);
         }
 
-        private void BuildProjection()
+        private void BuildProjection(ProjectionSeed seed = null)
         {
             this.SetProjectionInvalid(false);
+
+            if (seed != null && this.TryBuildProjectionFromSeed(seed))
+            {
+                return;
+            }
 
             using (ITracer tracer = this.context.Tracer.StartActivity("ParseGitIndex", EventLevel.Informational))
             {
@@ -2183,18 +2213,81 @@ namespace GVFS.Virtualization.Projection
                     }
                 }
 
-                SortedFolderEntries.ShrinkPool();
-                LazyUTF8String.ShrinkPool();
-
                 EventMetadata poolMetadata = CreateEventMetadata();
-                poolMetadata.Add($"{nameof(SortedFolderEntries)}_{nameof(SortedFolderEntries.FolderPoolSize)}", SortedFolderEntries.FolderPoolSize());
-                poolMetadata.Add($"{nameof(SortedFolderEntries)}_{nameof(SortedFolderEntries.FilePoolSize)}", SortedFolderEntries.FilePoolSize());
-                poolMetadata.Add($"{nameof(LazyUTF8String)}_{nameof(LazyUTF8String.StringPoolSize)}", LazyUTF8String.StringPoolSize());
-                poolMetadata.Add($"{nameof(LazyUTF8String)}_{nameof(LazyUTF8String.BytePoolSize)}", LazyUTF8String.BytePoolSize());
                 this.sparseDirectoryExpander?.AddMetadata(poolMetadata);
-                TimeSpan duration = tracer.Stop(poolMetadata);
-                this.context.Repository.GVFSLock.Stats.RecordParseGitIndex((long)duration.TotalMilliseconds);
+                this.StopParseActivity(tracer, poolMetadata);
             }
+        }
+
+        /// <summary>
+        /// Build the projection from <paramref name="seed"/> if the seed was made from the
+        /// projection backup as it is now. Return false, without an exception, if the projection
+        /// must parse the backup.
+        /// </summary>
+        private bool TryBuildProjectionFromSeed(ProjectionSeed seed)
+        {
+            using (ITracer tracer = this.context.Tracer.StartActivity("ParseGitIndexSeed", EventLevel.Informational))
+            {
+                EventMetadata metadata = CreateEventMetadata();
+                seed.AddMetadata(metadata);
+                try
+                {
+                    if (!seed.SourceMatches(this.projectionIndexBackupPath, out string reason))
+                    {
+                        metadata.Add("Reason", reason);
+                        metadata.Add(TracingConstants.MessageKey.WarningMessage, "The projection seed is out of date. The projection parses the index.");
+                        tracer.RelatedEvent(EventLevel.Warning, "ProjectionSeed_Discarded", metadata, Keywords.Telemetry);
+                        tracer.Stop(metadata);
+                        return false;
+                    }
+
+                    // The modified paths apply only to the files of the sparse directories, so
+                    // read those directories from the source only when there are modified paths.
+                    IEnumerable<string> modifiedPaths = this.GetModifiedPathsForExpansion()?.ToList();
+                    List<string> sparseDirectories = null;
+                    if (modifiedPaths != null && modifiedPaths.Any())
+                    {
+                        using (FileStream backupStream = new FileStream(this.projectionIndexBackupPath, FileMode.Open, FileAccess.Read, FileShare.Read, IndexFileStreamBufferSize))
+                        {
+                            sparseDirectories = GitIndexParser.GetSparseDirectoryPaths(tracer, backupStream);
+                        }
+                    }
+
+                    SeedModifiedPathsFilter filter = new SeedModifiedPathsFilter(modifiedPaths, sparseDirectories);
+                    using (FileStream seedStream = new FileStream(seed.SeedPath, FileMode.Open, FileAccess.Read, FileShare.Read, IndexFileStreamBufferSize))
+                    {
+                        this.indexParser.RebuildProjection(tracer, seedStream, filter);
+                    }
+
+                    metadata.Add("SeedFilesSkippedAsModified", filter.FilesSkipped);
+                }
+                catch (Exception e)
+                {
+                    // The seed is an optimization, so a failure must not fail the mount.
+                    metadata.Add("Exception", e.ToString());
+                    metadata.Add(TracingConstants.MessageKey.WarningMessage, "Cannot parse the projection seed. The projection parses the index.");
+                    tracer.RelatedEvent(EventLevel.Warning, "ProjectionSeed_Failed", metadata, Keywords.Telemetry);
+                    tracer.Stop(metadata);
+                    return false;
+                }
+
+                tracer.RelatedEvent(EventLevel.Informational, "ProjectionSeed_Used", metadata, Keywords.Telemetry);
+                this.StopParseActivity(tracer, metadata);
+                return true;
+            }
+        }
+
+        private void StopParseActivity(ITracer tracer, EventMetadata metadata)
+        {
+            SortedFolderEntries.ShrinkPool();
+            LazyUTF8String.ShrinkPool();
+
+            metadata.Add($"{nameof(SortedFolderEntries)}_{nameof(SortedFolderEntries.FolderPoolSize)}", SortedFolderEntries.FolderPoolSize());
+            metadata.Add($"{nameof(SortedFolderEntries)}_{nameof(SortedFolderEntries.FilePoolSize)}", SortedFolderEntries.FilePoolSize());
+            metadata.Add($"{nameof(LazyUTF8String)}_{nameof(LazyUTF8String.StringPoolSize)}", LazyUTF8String.StringPoolSize());
+            metadata.Add($"{nameof(LazyUTF8String)}_{nameof(LazyUTF8String.BytePoolSize)}", LazyUTF8String.BytePoolSize());
+            TimeSpan duration = tracer.Stop(metadata);
+            this.context.Repository.GVFSLock.Stats.RecordParseGitIndex((long)duration.TotalMilliseconds);
         }
     }
 }

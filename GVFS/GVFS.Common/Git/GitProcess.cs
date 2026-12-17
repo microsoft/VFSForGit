@@ -909,6 +909,42 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
+        /// Make the copy of an index in <paramref name="indexFile"/> full, for the projection seed of
+        /// a starting mount. The command is <see cref="Sparse.SparseIndexOptIn.ExpandIndexWithoutMountArguments"/>
+        /// without the hint that Git shows when it expands an index.
+        /// </summary>
+        /// <remarks>
+        /// <c>GIT_INDEX_FILE</c> makes Git read and write only the copy. Git writes the result to
+        /// <c>&lt;indexFile&gt;.lock</c> and renames it, so the copy is never a part of an index.
+        /// The read-object hook needs the mount, so it is off. When Git cannot read the tree of a
+        /// sparse-directory entry, it drops the files of that tree and exits with 0, but it writes
+        /// an error, so the caller must not use the result when <see cref="Result.Errors"/> has text.
+        /// Git stops the command after <paramref name="timeoutMs"/>.
+        /// </remarks>
+        public Result WriteProjectionSeed(string indexFile, int timeoutMs)
+        {
+            ArgumentNullException.ThrowIfNull(indexFile);
+
+            this.indexFileOverride = indexFile;
+            try
+            {
+                return this.InvokeGitImpl(
+                    "-c advice.sparseIndexExpanded=false " + Sparse.SparseIndexOptIn.ExpandIndexWithoutMountArguments,
+                    workingDirectory: this.workingDirectoryRoot,
+                    dotGitDirectory: null,
+                    useReadObjectHook: false,
+                    writeStdIn: null,
+                    parseStdOutLine: null,
+                    timeoutMs: timeoutMs,
+                    usePreCommandHook: false);
+            }
+            finally
+            {
+                this.indexFileOverride = null;
+            }
+        }
+
+        /// <summary>
         /// Count the entries that a sparse-directory entry for <paramref name="treeId"/> stands for,
         /// with <c>git ls-tree -r</c>: every blob and gitlink in the tree and its subtrees. Git fails
         /// when a tree is not in the object store.
