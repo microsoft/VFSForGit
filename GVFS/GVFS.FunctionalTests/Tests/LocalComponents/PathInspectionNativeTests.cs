@@ -1,15 +1,54 @@
+using GVFS.Common;
+using GVFS.FunctionalTests.Tools;
 using GVFS.Platform.Windows;
+using GVFS.UnitTests.Mock.Git;
+using GVFS.Virtualization.Projection;
 using NUnit.Framework;
 using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 
 namespace GVFS.FunctionalTests.Tests.LocalComponents
 {
     [TestFixture]
     public class PathInspectionNativeTests
     {
+        [TestCase]
+        public void LargeIndexInspectionDoesNotAllocateProjectionPools()
+        {
+            // Static projection pools require a fresh process for each allocation measurement.
+            IsolatedTestProcess.Run(() =>
+            {
+                string root = Path.Combine(Path.GetTempPath(), "inspect-index-allocation-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(root);
+                try
+                {
+                    GitIndexV4Writer.Entry[] entries = Enumerable.Range(0, 100000)
+                        .Select(number => new GitIndexV4Writer.Entry(
+                            "folder/file-" + number.ToString("D6", System.Globalization.CultureInfo.InvariantCulture) + ".txt"))
+                        .ToArray();
+                    byte[] contents = GitIndexV4Writer.Create(entries);
+                    string index = Path.Combine(root, "index");
+                    File.WriteAllBytes(index, contents.Concat(SHA1.HashData(contents)).ToArray());
+
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    IndexPathInspection result = GitIndexProjection.InspectIndex(index, "folder/file-099999.txt");
+                    long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+                    Assert.That(result.Status, Is.EqualTo("Complete"), result.Error);
+                    Assert.That(result.Entries.Single().Path, Is.EqualTo("folder/file-099999.txt"));
+                    Assert.That(allocated, Is.LessThan(16 * 1024 * 1024),
+                        "A single-path inspection must not allocate repository-sized projection pools.");
+                }
+                finally
+                {
+                    Directory.Delete(root, recursive: true);
+                }
+            });
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void DiscoveryFailurePreservesStructuredRawEvidence(bool json)

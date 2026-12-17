@@ -177,7 +177,7 @@ namespace GVFS.Virtualization.Projection
 
                         return FileSystemTaskResult.Success;
                     },
-                    readMode: true);
+                    inspectionOnly: true);
                 if (outcome != FileSystemTaskResult.Success)
                 {
                     throw new InvalidDataException("The index parser did not complete: " + outcome);

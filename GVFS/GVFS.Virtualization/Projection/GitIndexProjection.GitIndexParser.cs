@@ -316,7 +316,7 @@ namespace GVFS.Virtualization.Projection
                 Stream indexStream,
                 GitIndexEntry resuableParsedIndexEntry,
                 Func<GitIndexEntry, FileSystemTaskResult> entryAction,
-                bool readMode = false)
+                bool inspectionOnly = false)
             {
                 this.indexStream = indexStream;
                 this.indexStream.Position = 0;
@@ -351,13 +351,16 @@ namespace GVFS.Virtualization.Projection
                 const int LoggingTicksThreshold = 500;
                 int nextLogTicks = Environment.TickCount + LoggingTicksThreshold;
 
-                SortedFolderEntries.InitializePools(tracer, entryCount);
-                LazyUTF8String.InitializePools(tracer, entryCount);
+                if (!inspectionOnly)
+                {
+                    SortedFolderEntries.InitializePools(tracer, entryCount);
+                    LazyUTF8String.InitializePools(tracer, entryCount);
+                }
 
                 resuableParsedIndexEntry.ClearLastParent();
                 int previousPathLength = 0;
 
-                bool parseMode = readMode || GVFSPlatform.Instance.FileSystem.SupportsFileMode;
+                bool parseMode = inspectionOnly || GVFSPlatform.Instance.FileSystem.SupportsFileMode;
                 FileSystemTaskResult result = FileSystemTaskResult.Success;
                 for (int i = 0; i < entryCount; i++)
                 {
