@@ -12,7 +12,7 @@ namespace GVFS.Common.Git
     /// </summary>
     public static class RequiredGitConfig
     {
-        internal const string WorktreeConfigExtension = "extensions.worktreeConfig";
+        internal const string WorktreeConfigExtension = GitConfigReader.WorktreeConfigExtension;
         internal const string StatusDeserializePath = "status.deserializePath";
 
         internal const int SharedWriteAttempts = 5;
@@ -37,11 +37,11 @@ namespace GVFS.Common.Git
 
         /// <summary>
         /// Writes the required settings like the overload without a tracer, and sends
-        /// config read retries to <paramref name="tracer"/>.
+        /// config read retries and fallbacks to <paramref name="tracer"/>.
         /// </summary>
         public static bool TrySetRequiredSettings(GVFSEnlistment enlistment, ITracer tracer, out string error)
         {
-            return TrySetRequiredSettings(enlistment, tracer, GetRequiredSettings(enlistment), out error);
+            return TrySetRequiredSettings(enlistment, tracer, new GitConfigReader(tracer, enlistment), GetRequiredSettings(enlistment), out error);
         }
 
         /// <summary>
@@ -49,10 +49,28 @@ namespace GVFS.Common.Git
         /// </summary>
         internal static bool TrySetRequiredSettings(GVFSEnlistment enlistment, Dictionary<string, string> requiredSettings, out string error)
         {
-            return TrySetRequiredSettings(enlistment, NullTracer.Instance, requiredSettings, out error);
+            return TrySetRequiredSettings(enlistment, NullTracer.Instance, new GitConfigReader(NullTracer.Instance, enlistment), requiredSettings, out error);
         }
 
-        private static bool TrySetRequiredSettings(GVFSEnlistment enlistment, ITracer tracer, Dictionary<string, string> requiredSettings, out string error)
+        /// <summary>
+        /// Applies <paramref name="requiredSettings"/> and reads the existing config with <paramref name="reader"/>.
+        /// Tests use this overload.
+        /// </summary>
+        internal static bool TrySetRequiredSettings(
+            GVFSEnlistment enlistment,
+            GitConfigReader reader,
+            Dictionary<string, string> requiredSettings,
+            out string error)
+        {
+            return TrySetRequiredSettings(enlistment, NullTracer.Instance, reader, requiredSettings, out error);
+        }
+
+        private static bool TrySetRequiredSettings(
+            GVFSEnlistment enlistment,
+            ITracer tracer,
+            GitConfigReader reader,
+            Dictionary<string, string> requiredSettings,
+            out string error)
         {
             List<KeyValuePair<string, string>> sharedSettings = new List<KeyValuePair<string, string>>();
             Dictionary<string, string> worktreeConfigSettings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -80,10 +98,9 @@ namespace GVFS.Common.Git
 
             GitProcess git = enlistment.CreateGitProcess(tracer);
 
-            Dictionary<string, List<string>> existingSharedEntries;
-            if (!git.TryGetLocalConfigEntries(out existingSharedEntries))
+            if (!reader.TryList(GitConfigScope.Local, out GitConfigSnapshot existingSharedEntries, out string readError))
             {
-                error = "Could not read the local git config";
+                error = "Could not read the local git config: " + readError;
                 return false;
             }
 
@@ -92,18 +109,23 @@ namespace GVFS.Common.Git
                 sharedSettings.Insert(0, new KeyValuePair<string, string>(WorktreeConfigExtension, "true"));
             }
 
-            if (!TryApplySharedSettings(git, sharedSettings, existingSharedEntries, out error))
+            // Write the file that the reader lists. git config --local would follow an inherited
+            // GIT_COMMON_DIR to another repository's config.
+            string sharedConfigPath = Path.Combine(enlistment.DotGitRoot, GitConfigReader.LocalConfigName);
+            if (!TryApplySharedSettings(git, reader, sharedConfigPath, sharedSettings, existingSharedEntries, out error))
             {
                 return false;
             }
 
-            return TryApplyWorktreeConfigSettings(git, enlistment.WorktreeConfigPath, requiredSettings.Keys, worktreeConfigSettings, out error);
+            return TryApplyWorktreeConfigSettings(git, reader, enlistment.WorktreeConfigPath, requiredSettings.Keys, worktreeConfigSettings, out error);
         }
 
         private static bool TryApplySharedSettings(
             GitProcess git,
+            GitConfigReader reader,
+            string sharedConfigPath,
             List<KeyValuePair<string, string>> settings,
-            Dictionary<string, List<string>> existingEntries,
+            GitConfigSnapshot existingEntries,
             out string error)
         {
             foreach (KeyValuePair<string, string> setting in settings)
@@ -111,14 +133,14 @@ namespace GVFS.Common.Git
                 if (setting.Value != null)
                 {
                     if (!HasOnlyValue(existingEntries, setting.Key, setting.Value) &&
-                        !TrySetSharedSetting(git, setting.Key, setting.Value, out error))
+                        !TrySetSharedSetting(git, reader, sharedConfigPath, setting.Key, setting.Value, out error))
                     {
                         return false;
                     }
                 }
-                else if (TryGetEntry(existingEntries, setting.Key, out _))
+                else if (HasEntry(existingEntries, setting.Key))
                 {
-                    git.DeleteFromLocalConfig(setting.Key);
+                    git.DeleteFromFileConfig(sharedConfigPath, setting.Key);
                 }
             }
 
@@ -126,17 +148,23 @@ namespace GVFS.Common.Git
             return true;
         }
 
-        private static bool TrySetSharedSetting(GitProcess git, string settingName, string value, out string error)
+        private static bool TrySetSharedSetting(
+            GitProcess git,
+            GitConfigReader reader,
+            string sharedConfigPath,
+            string settingName,
+            string value,
+            out string error)
         {
             for (int attempt = 1; ; attempt++)
             {
                 // Git uses the last value of a key, so replace every value.
-                GitProcess.Result result = git.SetInLocalConfig(settingName, value, replaceAll: true);
+                GitProcess.Result result = git.SetInFileConfig(sharedConfigPath, settingName, value, replaceAll: true);
 
                 // Concurrent mounts of linked worktrees can write the same value. A write
                 // fails while another process holds the config lock, so check whether
                 // the value is now present before the next attempt.
-                if (result.ExitCodeIsSuccess || HasLocalConfigValue(git, settingName, value))
+                if (result.ExitCodeIsSuccess || HasLocalConfigValue(reader, settingName, value))
                 {
                     error = null;
                     return true;
@@ -152,29 +180,29 @@ namespace GVFS.Common.Git
             }
         }
 
-        private static bool HasLocalConfigValue(GitProcess git, string settingName, string expectedValue)
+        private static bool HasLocalConfigValue(GitConfigReader reader, string settingName, string expectedValue)
         {
-            return git.TryGetLocalConfigEntries(out Dictionary<string, List<string>> entries) &&
+            return reader.TryList(GitConfigScope.Local, out GitConfigSnapshot entries, out _) &&
                 HasOnlyValue(entries, settingName, expectedValue);
         }
 
         private static bool TryApplyWorktreeConfigSettings(
             GitProcess git,
+            GitConfigReader reader,
             string worktreeConfigPath,
             IEnumerable<string> requiredSettingNames,
             Dictionary<string, string> worktreeConfigSettings,
             out string error)
         {
-            Dictionary<string, List<string>> existingEntries = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-            if (File.Exists(worktreeConfigPath) && !git.TryGetFileConfigEntries(worktreeConfigPath, out existingEntries))
+            if (!reader.TryListFile(worktreeConfigPath, out GitConfigSnapshot existingEntries, out string readError))
             {
-                error = "Could not read " + worktreeConfigPath;
+                error = $"Could not read {worktreeConfigPath}: {readError}";
                 return false;
             }
 
             foreach (string settingName in requiredSettingNames)
             {
-                if (!worktreeConfigSettings.ContainsKey(settingName) && TryGetEntry(existingEntries, settingName, out _))
+                if (!worktreeConfigSettings.ContainsKey(settingName) && HasEntry(existingEntries, settingName))
                 {
                     GitProcess.Result result = git.DeleteFromFileConfig(worktreeConfigPath, settingName);
                     if (result.ExitCodeIsFailure)
@@ -208,20 +236,25 @@ namespace GVFS.Common.Git
         /// True when the key has exactly one entry and that entry has the value. Git
         /// uses the last entry of a key, and a key without a value means true.
         /// </summary>
-        private static bool HasOnlyValue(Dictionary<string, List<string>> entries, string settingName, string value)
+        private static bool HasOnlyValue(GitConfigSnapshot entries, string settingName, string value)
         {
-            return TryGetEntry(entries, settingName, out List<string> values) &&
-                values.Count == 1 &&
-                string.Equals(values[0], value, StringComparison.Ordinal);
+            IReadOnlyList<string> values = GetValues(entries, settingName);
+            return values.Count == 1 && string.Equals(values[0], value, StringComparison.Ordinal);
+        }
+
+        private static bool HasEntry(GitConfigSnapshot entries, string settingName)
+        {
+            return GetValues(entries, settingName).Count > 0;
         }
 
         /// <summary>
-        /// Finds a key in parsed `git config --list` output. That output shows a
-        /// subsection without quotes, for example credential.https://dev.azure.com.usehttppath.
+        /// Gets the values of a required setting. A required setting name can quote its
+        /// subsection, for example credential."https://dev.azure.com".useHttpPath, but a
+        /// config key has the subsection without quotes.
         /// </summary>
-        private static bool TryGetEntry(Dictionary<string, List<string>> entries, string settingName, out List<string> values)
+        private static IReadOnlyList<string> GetValues(GitConfigSnapshot entries, string settingName)
         {
-            return entries.TryGetValue(settingName.Replace("\"", string.Empty), out values);
+            return entries.GetValues(settingName.Replace("\"", string.Empty));
         }
 
         private static bool HasLinkedWorktreeConfig(GVFSEnlistment enlistment)

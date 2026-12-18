@@ -32,6 +32,9 @@ namespace GVFS.Common.Git
             this._values = values;
         }
 
+        /// <summary>The normalized names of the keys that have at least one value.</summary>
+        internal IEnumerable<string> Names => this._values.Keys;
+
         internal static GitConfigSnapshot FromEntries(Dictionary<string, List<string>> entries)
         {
             Dictionary<string, IReadOnlyList<string?>> values =
@@ -45,6 +48,39 @@ namespace GVFS.Common.Git
             }
 
             return new GitConfigSnapshot(values);
+        }
+
+        /// <summary>
+        /// Creates a snapshot from a level or file listing, whose names Git already normalized. Git
+        /// accepts some names that <see cref="NormalizeName"/> rejects, for example ".foo.z" from a
+        /// "[.foo]" section. Such a name stays as listed, so that it cannot fail the listing. A lookup
+        /// cannot match it.
+        /// </summary>
+        internal static GitConfigSnapshot FromListing(Dictionary<string, List<string>> entries)
+        {
+            Dictionary<string, List<string?>> merged = new Dictionary<string, List<string?>>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, List<string>> entry in entries)
+            {
+                string name = TryNormalizeName(entry.Key, out string normalized) ? normalized : entry.Key;
+                if (!merged.TryGetValue(name, out List<string?>? values))
+                {
+                    values = new List<string?>();
+                    merged.Add(name, values);
+                }
+
+                values.AddRange(entry.Value);
+            }
+
+            Dictionary<string, IReadOnlyList<string?>> snapshot = new Dictionary<string, IReadOnlyList<string?>>(StringComparer.Ordinal);
+            foreach (KeyValuePair<string, List<string?>> entry in merged)
+            {
+                if (entry.Value.Count > 0)
+                {
+                    snapshot.Add(entry.Key, entry.Value.AsReadOnly());
+                }
+            }
+
+            return new GitConfigSnapshot(snapshot);
         }
 
         internal IReadOnlyList<string?> GetValues(string name)

@@ -609,28 +609,29 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Lists the local config with every value of every key, in file order. A key
-        /// without a value, which git reads as boolean true, has a null value.
+        /// Lists the local config like <c>git config --local --list -z</c>: every value of every key,
+        /// in file order, without include files. Keys are Git's normalized names, compared ordinally.
+        /// A key without a value, which git reads as boolean true, has a null value.
         /// </summary>
-        public bool TryGetLocalConfigEntries(out Dictionary<string, List<string>> configEntries)
+        internal bool TryListLocalConfig(out Dictionary<string, List<string>> configEntries, out string error)
         {
             // See GetFromConfig for why pre-command hook is disabled.
-            return TryParseConfigEntries(
+            return TryParseConfigListing(
                 this.InvokeConfigRead("--list --local", () => this.InvokeGitAgainstDotGitFolder("config --list --local -z", usePreCommandHook: false)),
-                StringComparer.OrdinalIgnoreCase,
-                out configEntries);
+                out configEntries,
+                out error);
         }
 
         /// <summary>
-        /// Lists a config file like <see cref="TryGetLocalConfigEntries"/>. Git fails when
+        /// Lists a config file like <see cref="TryListLocalConfig"/>. Git fails when
         /// the file does not exist, so check for the file before you call this.
         /// </summary>
-        public bool TryGetFileConfigEntries(string configFile, out Dictionary<string, List<string>> configEntries)
+        internal bool TryListConfigFile(string configFile, out Dictionary<string, List<string>> configEntries, out string error)
         {
-            return TryParseConfigEntries(
-                this.InvokeConfigRead(configFile, () => this.InvokeGitOutsideEnlistment($"config --file \"{configFile}\" --list -z")),
-                StringComparer.OrdinalIgnoreCase,
-                out configEntries);
+            return TryParseConfigListing(
+                this.InvokeConfigRead(Path.GetFileName(configFile), () => this.InvokeGitOutsideEnlistment("config --file " + QuoteGitPath(configFile) + " --list -z")),
+                out configEntries,
+                out error);
         }
 
         /// <summary>
@@ -740,7 +741,7 @@ namespace GVFS.Common.Git
                 return false;
             }
 
-            return TryParseConfigEntries(result, StringComparer.Ordinal, out entries);
+            return TryParseConfigEntries(result, out entries);
         }
 
         /// <summary>
@@ -1640,12 +1641,31 @@ namespace GVFS.Common.Git
             return value;
         }
 
+        private static bool TryParseConfigListing(Result result, out Dictionary<string, List<string>> configEntries, out string error)
+        {
+            configEntries = null;
+            if (result.ExitCodeIsFailure)
+            {
+                error = $"Git configuration listing failed with exit code {result.ExitCode}: {result.Errors}";
+                return false;
+            }
+
+            if (result.OutputTruncated)
+            {
+                error = "Git configuration listing output exceeded the read limit.";
+                return false;
+            }
+
+            error = null;
+            return TryParseConfigEntries(result, out configEntries);
+        }
+
         /// <summary>
         /// Parses `git config --list -z` output. Each entry ends with NUL and is either
         /// "key", for a key without a value, or "key\nvalue". GitProcess reads output by
         /// line, so the separator arrives as "\r\n" and a final line break follows.
         /// </summary>
-        private static bool TryParseConfigEntries(Result result, StringComparer keyComparer, out Dictionary<string, List<string>> configEntries)
+        private static bool TryParseConfigEntries(Result result, out Dictionary<string, List<string>> configEntries)
         {
             configEntries = null;
             if (result.ExitCodeIsFailure)
@@ -1653,7 +1673,7 @@ namespace GVFS.Common.Git
                 return false;
             }
 
-            configEntries = new Dictionary<string, List<string>>(keyComparer);
+            configEntries = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             foreach (string entry in (result.Output ?? string.Empty).Split('\0'))
             {
                 int separator = entry.IndexOf('\n');
