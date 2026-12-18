@@ -51,14 +51,18 @@ namespace GVFS.UnitTests.Mock.Common
         /// <summary>The merged Git configuration that <see cref="CreateConfigReader"/> returns.</summary>
         public Dictionary<string, string> ConfigValues { get; } = new Dictionary<string, string>();
 
-        /// <summary>When set, every read of <see cref="CreateConfigReader"/> fails with this error.</summary>
+        /// <summary>When set, every merged read of <see cref="CreateConfigReader"/> fails with this error.</summary>
         public string ConfigReadError { get; set; }
+
+        /// <summary>The local Git configuration that <see cref="CreateConfigReader"/> returns.</summary>
+        public Dictionary<string, string> LocalConfigValues { get; } = new Dictionary<string, string>();
+
+        /// <summary>When set, every local read of <see cref="CreateConfigReader"/> fails with this error.</summary>
+        public string LocalConfigReadError { get; set; }
 
         public override GitConfigReader CreateConfigReader(ITracer tracer, bool requiresRepository = true)
         {
-            return this.ConfigReadError == null
-                ? TestGitConfigReader.FromValues(tracer, this.ConfigValues)
-                : TestGitConfigReader.Failing(tracer, this.ConfigReadError);
+            return TestGitConfigReader.FromMergedAndLocalValues(tracer, this.ConfigValues, this.ConfigReadError, this.LocalConfigValues, this.LocalConfigReadError);
         }
     }
 }

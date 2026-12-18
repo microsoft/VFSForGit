@@ -613,7 +613,7 @@ namespace GVFS.Common.Git
         /// in file order, without include files. Keys are Git's normalized names, compared ordinally.
         /// A key without a value, which git reads as boolean true, has a null value.
         /// </summary>
-        internal bool TryListLocalConfig(out Dictionary<string, List<string>> configEntries, out string error)
+        public bool TryListLocalConfig(out Dictionary<string, List<string>> configEntries, out string error)
         {
             // See GetFromConfig for why pre-command hook is disabled.
             return TryParseConfigListing(
@@ -785,28 +785,6 @@ namespace GVFS.Common.Git
                 tracer,
                 out value,
                 out error);
-        }
-
-        public ConfigResult GetFromLocalConfig(string settingName)
-        {
-            // See GetFromConfig above for why pre-command hook is disabled here.
-            return new ConfigResult(
-                this.InvokeConfigRead(
-                    settingName,
-                    () => this.InvokeGitAgainstDotGitFolder("config --local " + settingName, usePreCommandHook: false)),
-                settingName);
-        }
-
-        public ConfigResult GetOriginUrl()
-        {
-            /* Disable precommand hook because this config call is used during mounting process
-             * which needs to be able to fix a bad precommand hook configuration. */
-            const string ConfigName = "remote.origin.url";
-            return new ConfigResult(
-                this.InvokeConfigRead(
-                    ConfigName,
-                    () => this.InvokeGitAgainstDotGitFolder("config --local " + ConfigName, usePreCommandHook: false)),
-                ConfigName);
         }
 
         public Result DiffTree(string sourceTreeish, string targetTreeish, Action<string> onResult)

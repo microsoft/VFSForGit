@@ -45,6 +45,43 @@ namespace GVFS.Common.Git
         {
         }
 
+        /// <summary>
+        /// Creates a reader whose git.exe backends run <c>new GitProcess(enlistment)</c> instead of the virtual
+        /// <see cref="Enlistment.CreateGitProcess(ITracer)"/>, so that the <see cref="Enlistment"/> constructor
+        /// can read before a derived class is constructed. A derived class can also set
+        /// <see cref="Enlistment.DotGitRoot"/> after the read, so the git.exe local listing finds the common
+        /// git directory on disk.
+        /// </summary>
+        internal static GitConfigReader CreateForEnlistmentConstructor(Enlistment enlistment)
+        {
+            ITracer tracer = NullTracer.Instance;
+            Func<GitProcess> createGitProcess = () => new GitProcess(enlistment, tracer);
+            return new GitConfigReader(
+                tracer,
+                CreateLibGit2Backend(tracer, enlistment.WorkingDirectoryBackingRoot, requiresRepository: true),
+                CreateGitBackend(createGitProcess, requiresRepository: true),
+                CreateLibGit2ListBackend(tracer, enlistment),
+                CreateGitListBackend(
+                    enlistment,
+                    createGitProcess,
+                    () => enlistment is GVFSEnlistment ? FindCommonGitDir(enlistment.WorkingDirectoryBackingRoot) : null));
+        }
+
+        /// <summary>
+        /// Returns the .git directory under <paramref name="workingDirectoryRoot"/>, or the shared git
+        /// directory of the linked worktree there, or null when neither exists.
+        /// </summary>
+        private static string? FindCommonGitDir(string workingDirectoryRoot)
+        {
+            string dotGit = Path.Combine(workingDirectoryRoot, GVFSConstants.DotGit.Root);
+            if (Directory.Exists(dotGit))
+            {
+                return dotGit;
+            }
+
+            return GVFSEnlistment.TryGetWorktreeInfo(workingDirectoryRoot, out _)?.SharedGitDir;
+        }
+
         internal static TryReadConfigEntries CreateLibGit2Backend(ITracer tracer, string workingDirectoryRoot, bool requiresRepository)
         {
             return (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
@@ -69,8 +106,13 @@ namespace GVFS.Common.Git
 
         internal static TryReadConfigEntries CreateGitBackend(ITracer tracer, Enlistment enlistment, bool requiresRepository)
         {
+            return CreateGitBackend(() => enlistment.CreateGitProcess(tracer), requiresRepository);
+        }
+
+        private static TryReadConfigEntries CreateGitBackend(Func<GitProcess> createGitProcess, bool requiresRepository)
+        {
             return (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
-                enlistment.CreateGitProcess(tracer).TryGetConfigEntries(
+                createGitProcess().TryGetConfigEntries(
                     GitConfigSnapshot.CreateGitPattern(names), requiresRepository, cancellation, out entries, out error);
         }
     }

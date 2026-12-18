@@ -195,7 +195,7 @@ namespace GVFS.UnitTests.Git
         }
 
         [TestCase]
-        public void GetFromLocalConfigRetriesTransientFailureAndReturnsValue()
+        public void GetFromConfigRetriesTransientFailureAndReturnsValue()
         {
             MockTracer tracer = new MockTracer();
             int delayCount = 0;
@@ -206,9 +206,9 @@ namespace GVFS.UnitTests.Git
                 LockedConfigErrors,
                 GitProcess.Result.GenericFailureCode));
             results.Enqueue(new GitProcess.Result("configured-value\n", string.Empty, GitProcess.Result.SuccessCode));
-            process.SetExpectedCommandResult("config --local gvfs.test", () => results.Dequeue());
+            process.SetExpectedCommandResult("config gvfs.test", () => results.Dequeue());
 
-            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+            GitProcess.ConfigResult result = process.GetFromConfig("gvfs.test", forceOutsideEnlistment: true);
 
             result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
             value.ShouldEqual("configured-value");
@@ -219,15 +219,15 @@ namespace GVFS.UnitTests.Git
         }
 
         [TestCase]
-        public void GetFromLocalConfigDoesNotRetryMissingKey()
+        public void GetFromConfigDoesNotRetryMissingKey()
         {
             int delayCount = 0;
             MockGitProcess process = new MockGitProcess(new MockTracer(), delay => ++delayCount);
             process.SetExpectedCommandResult(
-                "config --local gvfs.test",
+                "config gvfs.test",
                 () => new GitProcess.Result(string.Empty, string.Empty, GitProcess.Result.GenericFailureCode));
 
-            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+            GitProcess.ConfigResult result = process.GetFromConfig("gvfs.test", forceOutsideEnlistment: true);
 
             result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
             value.ShouldBeNull();
@@ -236,16 +236,16 @@ namespace GVFS.UnitTests.Git
         }
 
         [TestCase]
-        public void GetFromLocalConfigStopsAfterRetryBudget()
+        public void GetFromConfigStopsAfterRetryBudget()
         {
             MockTracer tracer = new MockTracer();
             int delayCount = 0;
             MockGitProcess process = new MockGitProcess(tracer, delay => ++delayCount);
             process.SetExpectedCommandResult(
-                "config --local gvfs.test",
+                "config gvfs.test",
                 () => new GitProcess.Result(string.Empty, LockedConfigErrors, GitProcess.Result.GenericFailureCode));
 
-            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+            GitProcess.ConfigResult result = process.GetFromConfig("gvfs.test", forceOutsideEnlistment: true);
 
             result.TryParseAsString(out string _, out string error).ShouldBeFalse();
             error.ShouldContain("Permission denied");
@@ -256,51 +256,21 @@ namespace GVFS.UnitTests.Git
         }
 
         [TestCase]
-        public void GetFromLocalConfigDoesNotRetryWhenOnlyThePathContainsATransientPhrase()
+        public void GetFromConfigDoesNotRetryWhenOnlyThePathContainsATransientPhrase()
         {
             int delayCount = 0;
             MockGitProcess process = new MockGitProcess(new MockTracer(), delay => ++delayCount);
             process.SetExpectedCommandResult(
-                "config --local gvfs.test",
+                "config gvfs.test",
                 () => new GitProcess.Result(
                     string.Empty,
                     "fatal: unable to access 'C:/Permission denied/.git/config': No such file or directory",
                     GitProcess.Result.GenericFailureCode));
 
-            process.GetFromLocalConfig("gvfs.test").TryParseAsString(out string _, out string _).ShouldBeFalse();
+            process.GetFromConfig("gvfs.test", forceOutsideEnlistment: true).TryParseAsString(out string _, out string _).ShouldBeFalse();
 
             process.CommandsRun.Count.ShouldEqual(1);
             delayCount.ShouldEqual(0);
-        }
-
-        [TestCase]
-        public void GetFromConfigRetriesTransientFailure()
-        {
-            MockGitProcess process = this.CreateProcessWithTransientThenSuccess(
-                "config gvfs.test",
-                "configured-value\n",
-                out Func<int> getDelayCount);
-
-            GitProcess.ConfigResult result = process.GetFromConfig("gvfs.test", forceOutsideEnlistment: true);
-
-            result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
-            value.ShouldEqual("configured-value");
-            getDelayCount().ShouldEqual(1);
-        }
-
-        [TestCase]
-        public void GetOriginUrlRetriesTransientFailure()
-        {
-            MockGitProcess process = this.CreateProcessWithTransientThenSuccess(
-                "config --local remote.origin.url",
-                "https://example.com/repo\n",
-                out Func<int> getDelayCount);
-
-            GitProcess.ConfigResult result = process.GetOriginUrl();
-
-            result.TryParseAsString(out string value, out string error).ShouldBeTrue(error);
-            value.ShouldEqual("https://example.com/repo");
-            getDelayCount().ShouldEqual(1);
         }
 
         [TestCase]
@@ -332,18 +302,18 @@ namespace GVFS.UnitTests.Git
         }
 
         [TestCase]
-        public void GetFromLocalConfigDoesNotRetryNonTransientFailure()
+        public void GetFromConfigDoesNotRetryNonTransientFailure()
         {
             int delayCount = 0;
             MockGitProcess process = new MockGitProcess(new MockTracer(), delay => ++delayCount);
             process.SetExpectedCommandResult(
-                "config --local gvfs.test",
+                "config gvfs.test",
                 () => new GitProcess.Result(
                     string.Empty,
                     "fatal: bad config line 4 in file .git/config",
                     GitProcess.Result.GenericFailureCode));
 
-            GitProcess.ConfigResult result = process.GetFromLocalConfig("gvfs.test");
+            GitProcess.ConfigResult result = process.GetFromConfig("gvfs.test", forceOutsideEnlistment: true);
 
             result.TryParseAsString(out string _, out string error).ShouldBeFalse();
             error.ShouldContain("bad config line");
