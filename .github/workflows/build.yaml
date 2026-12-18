@@ -75,7 +75,7 @@ jobs:
             });
             const workflow_id = run.workflow_id;
             const head_sha = run.head_sha;
-            const tree_id = run.head_commit.tree_id;
+            const tree_id = run.head_commit?.tree_id;
             if (!Number.isSafeInteger(workflow_id) || workflow_id <= 0 ||
                 typeof head_sha !== 'string' || !head_sha ||
                 typeof tree_id !== 'string' || !tree_id) {
@@ -88,6 +88,7 @@ jobs:
              * run, follow the chain to find the deepest *actual* successful, non-skipped
              * run, so we don't end up pointing at a chain of skip-runs.
              */
+            // Capture invalid references too, so they cannot look like real runs.
             const SKIP_NOTICE_RE = /^Skipping: There already is a successful run: ([\s\S]*)$/
             const runUrlPrefix = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/`
             const isRunUrl = (url) => typeof url === 'string' &&
@@ -138,12 +139,12 @@ jobs:
                   return currentRunUrl
                 }
 
-                console.log(`${currentRunUrl} is a skip-run referencing ${referencedUrl}; following the chain`)
-
                 if (!isRunUrl(referencedUrl)) {
                   core.warning(`Invalid prior-run URL: ${referencedUrl}; build and tests will run`)
                   return ''
                 }
+
+                console.log(`${currentRunUrl} is a skip-run referencing ${referencedUrl}; following the chain`)
 
                 const referencedId = referencedUrl.slice(runUrlPrefix.length)
                 let referencedRun

@@ -12,14 +12,18 @@ const context = {
   runId: 100,
 }
 
-function stepScript(file, name) {
+function stepBlock(file, name) {
   const text = fs.readFileSync(path.join(workflowDirectory, file), 'utf8').replace(/\r\n/g, '\n')
   const marker = `    - name: ${name}\n`
   const start = text.indexOf(marker)
   assert.notEqual(start, -1, `Missing step: ${name}`)
   const rest = text.slice(start + marker.length)
-  const step = rest.split(/^    - name: /m)[0]
-  const match = step.match(/^(\s*)script: \|\n/m)
+  return rest.split(/^    - name: /m)[0]
+}
+
+function stepScript(file, name) {
+  const step = stepBlock(file, name)
+  const match = step.match(/^( *)script: \|\n/m)
   assert.ok(match, `Missing script: ${name}`)
   const indentation = match[1].length + 2
   const script = step.slice(match.index + match[0].length).split('\n')
@@ -32,9 +36,33 @@ const normalize = stepScript('build.yaml', 'Validate prior successful run')
 const consumers = ['build.yaml', 'functional-tests.yaml', 'upgrade-tests.yaml']
   .map((file) => [file, stepScript(file, 'Skip this job if there is a previous successful run')])
 
+test('workflow bindings carry only the normalized URL to guarded consumers', () => {
+  const build = fs.readFileSync(path.join(workflowDirectory, 'build.yaml'), 'utf8')
+  assert.match(build, /skip: \$\{\{ steps\.reuse\.outputs\.url \}\}/)
+  const lookupBlock = stepBlock('build.yaml', 'Look for prior successful runs')
+  assert.match(lookupBlock, /if: github\.event_name == 'push'/)
+  assert.match(lookupBlock, /result-encoding: string/)
+  const normalization = stepBlock('build.yaml', 'Validate prior successful run')
+  assert.match(normalization, /id: reuse\b/)
+  assert.match(normalization, /PRIOR_SUCCESS_URL: \$\{\{ steps\.check\.outputs\.result \}\}/)
+  for (const name of [
+    'Validate Microsoft Git version', 'Download microsoft/git installers',
+    'Create Git install script', 'Upload microsoft/git installers',
+  ]) {
+    assert.match(stepBlock('build.yaml', name), /if: steps\.reuse\.outputs\.result != 'true'/)
+  }
+  for (const file of ['build.yaml', 'functional-tests.yaml', 'upgrade-tests.yaml']) {
+    const block = stepBlock(file, 'Skip this job if there is a previous successful run')
+    const binding = file === 'build.yaml' ? 'needs.validate.outputs.skip' : 'inputs.skip'
+    assert.ok(block.includes(`PRIOR_SUCCESS_URL: \${{ ${binding} }}`), file)
+    assert.match(block, /id: skip\b/, file)
+  }
+})
+
 function fixture(options = {}) {
   const messages = { info: [], warning: [], notice: [], log: [] }
   const outputs = {}
+  const runQueries = []
   const core = Object.fromEntries(['info', 'warning', 'notice']
     .map((level) => [level, (message) => messages[level].push(String(message))]))
   core.setOutput = (name, value) => { outputs[name] = value }
@@ -56,15 +84,16 @@ function fixture(options = {}) {
             return { data: current }
           }
           if (options.referenceError) throw options.referenceError
-          return { data: options.reference ?? prior }
+          return { data: { ...prior, ...options.reference } }
         },
-        listWorkflowRuns: async () => {
+        listWorkflowRuns: async (query) => {
+          runQueries.push(query)
           if (options.listError) throw options.listError
           return { data: { workflow_runs: options.runs ?? [prior] } }
         },
         listJobsForWorkflowRun: async ({ run_id }) => {
           if (options.jobsError) throw options.jobsError
-          return { data: { jobs: options.jobs ?? [{ name: 'Validation', id: run_id }] } }
+          return { data: { jobs: options.jobs ?? [{ name: 'Validation', id: Number(run_id) * 1000 + 1 }] } }
         },
       },
       checks: {
@@ -80,7 +109,7 @@ function fixture(options = {}) {
       { env: { PRIOR_SUCCESS_URL: value } },
       { log: (message) => messages.log.push(String(message)) })
   }
-  return { invoke, messages, outputs }
+  return { invoke, messages, outputs, runQueries }
 }
 
 for (const stage of ['initialError', 'listError', 'jobsError', 'annotationError']) {
@@ -105,6 +134,9 @@ test('a valid earlier run retains its URL and skip notice', async () => {
   assert.equal(await state.invoke(normalize, runUrl), true)
   assert.equal(state.outputs.url, runUrl)
   for (const [, consumer] of consumers) assert.equal(await state.invoke(consumer, runUrl), true)
+  assert.equal(state.runQueries[0].event, 'push')
+  assert.equal(state.runQueries[0].workflow_id, 1)
+  assert.equal(state.messages.info.filter((message) => message.includes(runUrl)).length, 4)
 })
 
 test('a tree-same run retains reuse when its commit differs', async () => {
@@ -136,6 +168,7 @@ for (const value of invalidValues) {
     for (const [file, consumer] of consumers) {
       assert.equal(await state.invoke(consumer, value), false, file)
     }
+    assert.equal(state.messages.warning.length, value ? 4 : 0)
   })
 }
 
@@ -155,40 +188,74 @@ for (const current of [
   test(`incomplete current metadata ${JSON.stringify(current)} cannot reuse a run`, async () => {
     const state = fixture({ current, prior: { head_sha: 'other', head_commit: {} } })
     assert.equal(await state.invoke(lookup), '')
+    assert.match(state.messages.warning.join('\n'), /incomplete source metadata/)
+    assert.equal(state.runQueries.length, 0)
   })
 }
 
 test('a candidate URL must identify the listed run', async () => {
   const state = fixture({ prior: { id: 80 } })
   assert.equal(await state.invoke(lookup), '')
+  assert.match(state.messages.warning.join('\n'), /Invalid prior-run URL/)
 })
 
 function skipAnnotation(url) {
   return [{ message: `Skipping: There already is a successful run: ${url}` }]
 }
 
-for (const options of [
-  { jobs: [] },
-  { annotations: skipAnnotation('') },
-  { annotations: skipAnnotation('undefined') },
-  { annotations: skipAnnotation(`${runUrl}\n`) },
-  { annotations: skipAnnotation(`${runUrl}/jobs/1`) },
-  { annotations: skipAnnotation(runUrl), referenceError: new Error('HTTP 502 Bad Gateway') },
-  { annotations: skipAnnotation(runUrl), reference: { status: 'completed', conclusion: 'failure' } },
-  { annotations: skipAnnotation(runUrl), reference: { status: 'in_progress', conclusion: null } },
-  { annotations: skipAnnotation(runUrl), reference: { status: 'completed', conclusion: 'success', event: 'pull_request' } },
-  { annotations: skipAnnotation(runUrl), reference: { status: 'completed', conclusion: 'success', event: 'push' } },
-  { annotations: skipAnnotation(runUrl), reference: {
-    id: 80, html_url: runUrl, status: 'completed', conclusion: 'success', event: 'push',
-  } },
-  { annotations: skipAnnotation(runUrl), reference: {
-    id: 90, html_url: runUrl.replace('/90', '/80'), status: 'completed', conclusion: 'success', event: 'push',
-  } },
-  { annotations: skipAnnotation(runUrl) },
+for (const { name, reason, ...options } of [
+  { name: 'missing Validation job', jobs: [], reason: /No 'Validation' job/ },
+  { name: 'empty reference', annotations: skipAnnotation(''), reason: /Invalid prior-run URL/ },
+  { name: 'undefined reference', annotations: skipAnnotation('undefined'), reason: /Invalid prior-run URL/ },
+  { name: 'newline reference', annotations: skipAnnotation(`${runUrl}\n`), reason: /Invalid prior-run URL/ },
+  { name: 'job URL reference', annotations: skipAnnotation(`${runUrl}/jobs/1`), reason: /Invalid prior-run URL/ },
+  { name: 'reference API failure', annotations: skipAnnotation(runUrl),
+    referenceError: new Error('HTTP 502 Bad Gateway'), reason: /HTTP 502/ },
+  { name: 'failed referenced run', annotations: skipAnnotation(runUrl),
+    reference: { conclusion: 'failure' }, reason: /no longer usable/ },
+  { name: 'incomplete referenced run', annotations: skipAnnotation(runUrl),
+    reference: { status: 'in_progress' }, reason: /no longer usable/ },
+  { name: 'pull-request reference', annotations: skipAnnotation(runUrl),
+    reference: { event: 'pull_request' }, reason: /not a push build/ },
+  { name: 'missing reference event', annotations: skipAnnotation(runUrl),
+    reference: { event: undefined }, reason: /not a push build/ },
+  { name: 'missing reference URL', annotations: skipAnnotation(runUrl),
+    reference: { html_url: undefined }, reason: /no longer usable/ },
+  { name: 'mismatched reference ID', annotations: skipAnnotation(runUrl),
+    reference: { id: 80 }, reason: /no longer usable/ },
+  { name: 'mismatched reference URL', annotations: skipAnnotation(runUrl),
+    reference: { html_url: runUrl.replace('/90', '/80') }, reason: /no longer usable/ },
+  { name: 'cyclic chain', annotations: skipAnnotation(runUrl), reason: /MAX_CHAIN_LENGTH/ },
 ]) {
-  test(`an unverifiable skip chain cannot skip work: ${JSON.stringify(options)}`, async () => {
+  test(`an unverifiable skip chain cannot skip work: ${name}`, async () => {
     const state = fixture(options)
     assert.equal(await state.invoke(lookup), '')
+    assert.equal(state.messages.notice.length, 0)
+    assert.match([...state.messages.warning, ...state.messages.log].join('\n'), reason)
+    assert.ok(!state.messages.warning.some((message) => message.startsWith('Prior-run lookup failed:')))
+  })
+}
+
+test('a malformed annotation cannot emit a raw workflow command', async () => {
+  const state = fixture({ annotations: skipAnnotation(`${runUrl}\n::notice::forged`) })
+  assert.equal(await state.invoke(lookup), '')
+  assert.ok(!state.messages.log.some((message) => message.includes('\n::notice::')))
+})
+
+for (const options of [
+  { runs: [
+    { id: 90, html_url: 'undefined', head_sha: 'commit', status: 'completed', conclusion: 'success' },
+    { id: 80, html_url: runUrl.replace('/90', '/80'), head_sha: 'commit', status: 'completed', conclusion: 'success' },
+  ] },
+  { annotationsByJob: { 90001: skipAnnotation('undefined') }, runs: [
+    { id: 90, html_url: runUrl, head_sha: 'commit', status: 'completed', conclusion: 'success' },
+    { id: 80, html_url: runUrl.replace('/90', '/80'), head_sha: 'commit', status: 'completed', conclusion: 'success' },
+  ] },
+]) {
+  test('an unverifiable candidate does not fall back to another prior success', async () => {
+    const state = fixture(options)
+    assert.equal(await state.invoke(lookup), '')
+    assert.match(state.messages.warning.join('\n'), /Invalid prior-run URL/)
     assert.equal(state.messages.notice.length, 0)
   })
 }
@@ -196,7 +263,7 @@ for (const options of [
 test('a verified skip chain returns the actual successful run URL', async () => {
   const actualUrl = runUrl.replace('/90', '/80')
   const state = fixture({
-    annotationsByJob: { 90: skipAnnotation(actualUrl) },
+    annotationsByJob: { 90001: skipAnnotation(actualUrl) },
     reference: { id: 80, html_url: actualUrl, status: 'completed', conclusion: 'success', event: 'push' },
   })
   assert.equal(await state.invoke(lookup), actualUrl)
