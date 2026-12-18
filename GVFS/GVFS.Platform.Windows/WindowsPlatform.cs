@@ -40,6 +40,8 @@ namespace GVFS.Platform.Windows
         public override IGitInstallation GitInstallation { get; } = new WindowsGitInstallation();
         public override IDiskLayoutUpgradeData DiskLayoutUpgrade { get; } = new WindowsDiskLayoutUpgradeData();
         public override IPlatformFileSystem FileSystem { get; } = new WindowsFileSystem();
+        public override IDisposable CreateNewInspectionDirectory(string path, string workingTree) => WindowsInspectionOutput.CreateNewDirectory(path, workingTree);
+
         public override string Name { get => "Windows"; }
         public override GVFSPlatformConstants Constants { get; } = new WindowsPlatformConstants();
 
@@ -265,6 +267,79 @@ namespace GVFS.Platform.Windows
             return pipe;
         }
 
+        public override bool IsPipeClientCurrentUser(NamedPipeServerStream pipe, out string error)
+        {
+            try
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    bool same = false;
+                    pipe.RunAsClient(() =>
+                    {
+                        using (WindowsIdentity client = WindowsIdentity.GetCurrent(ifImpersonating: true))
+                        {
+                            same = client?.User != null && client.User.Equals(identity.User);
+                        }
+                    });
+                    error = same ? null : "The inspection client does not own this mount.";
+                    return same;
+                }
+            }
+            catch (Exception exception) when (exception is IOException || exception is UnauthorizedAccessException ||
+                exception is System.Security.SecurityException)
+            {
+                error = "The inspection client identity is unavailable: " + exception.Message;
+                return false;
+            }
+        }
+
+        public override bool IsPipeServerCurrentUser(NamedPipeClientStream pipe, out string error)
+        {
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint processId))
+            {
+                error = "Could not identify the inspection server. Win32 error: " + Marshal.GetLastWin32Error();
+                return false;
+            }
+
+            try
+            {
+                using (Microsoft.Win32.SafeHandles.SafeProcessHandle process = OpenInspectionProcess(0x1000, false, processId))
+                {
+                    if (process.IsInvalid || !OpenInspectionProcessToken(process, 8, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token))
+                    {
+                        error = "Could not read the inspection server identity. Win32 error: " + Marshal.GetLastWin32Error();
+                        return false;
+                    }
+
+                    using (token)
+                    using (WindowsIdentity server = new WindowsIdentity(token.DangerousGetHandle()))
+                    using (WindowsIdentity current = WindowsIdentity.GetCurrent())
+                    {
+                        bool same = server.User != null && server.User.Equals(current.User);
+                        error = same ? null : "The inspection server belongs to another Windows user.";
+                        return same;
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is ArgumentException || exception is InvalidOperationException ||
+                exception is System.ComponentModel.Win32Exception || exception is UnauthorizedAccessException)
+            {
+                error = "The inspection server identity is unavailable: " + exception.Message;
+                return false;
+            }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint processId);
+
+        [DllImport("kernel32.dll", EntryPoint = "OpenProcess", SetLastError = true)]
+        private static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenInspectionProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+        [DllImport("advapi32.dll", EntryPoint = "OpenProcessToken", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool OpenInspectionProcessToken(Microsoft.Win32.SafeHandles.SafeProcessHandle process, uint access, out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token);
+
         public override bool IsElevated()
         {
             return WindowsPlatform.IsElevatedImplementation();
@@ -400,6 +475,8 @@ namespace GVFS.Platform.Windows
         }
 
         public override Dictionary<string, string> GetPhysicalDiskInfo(string path, bool sizeStatsOnly) => WindowsPhysicalDiskInfo.GetPhysicalDiskInfo(path, sizeStatsOnly);
+
+        public override FileSystemPathInspection InspectFileSystemPath(string fullPath, string workingDirectoryRoot) => WindowsPathInspector.Inspect(fullPath, workingDirectoryRoot);
 
         public override bool IsGitStatusCacheSupported()
         {

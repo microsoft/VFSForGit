@@ -24,7 +24,8 @@ namespace GVFS.Common.Tracing
             string mountId,
             string pipeName,
             IEventListenerEventSink eventSink,
-            TimeProvider timeProvider = null)
+            TimeProvider timeProvider = null,
+            TimeSpan? writeTimeout = null)
             : base(EventLevel.Verbose, Keywords.Telemetry, eventSink)
         {
             this.providerName = providerName;
@@ -36,15 +37,16 @@ namespace GVFS.Common.Tracing
 
             this.pipeWriter = new QueuedPipeStringWriter(
                 () => new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.Asynchronous),
-                this);
+                this,
+                writeTimeout: writeTimeout);
             this.pipeWriter.Start();
         }
 
         public string GitCommandSessionId { get; set; }
 
-        public static TelemetryDaemonEventListener CreateIfEnabled(string gitBinRoot, string providerName, string enlistmentId, string mountId, IEventListenerEventSink eventSink)
+        public static TelemetryDaemonEventListener CreateIfEnabled(string gitBinRoot, string providerName, string enlistmentId, string mountId, IEventListenerEventSink eventSink, TimeSpan? writeTimeout = null)
         {
-            return CreateIfEnabled(gitBinRoot, providerName, enlistmentId, mountId, eventSink, globalConfigPath: null);
+            return CreateIfEnabled(gitBinRoot, providerName, enlistmentId, mountId, eventSink, globalConfigPath: null, writeTimeout: writeTimeout);
         }
 
         /// <summary>
@@ -55,13 +57,13 @@ namespace GVFS.Common.Tracing
         /// when the caller needs to read another user's config (e.g.
         /// GVFS.Service reading the logged-on user's .gitconfig).
         /// </summary>
-        public static TelemetryDaemonEventListener CreateIfEnabled(string gitBinRoot, string providerName, string enlistmentId, string mountId, IEventListenerEventSink eventSink, string globalConfigPath)
+        public static TelemetryDaemonEventListener CreateIfEnabled(string gitBinRoot, string providerName, string enlistmentId, string mountId, IEventListenerEventSink eventSink, string globalConfigPath, TimeSpan? writeTimeout = null)
         {
             // This listener is disabled unless the user specifies the proper git config setting.
             string telemetryPipe = GetConfigValue(gitBinRoot, GVFSConstants.GitConfig.GVFSTelemetryPipe, globalConfigPath);
             if (!string.IsNullOrEmpty(telemetryPipe))
             {
-                return new TelemetryDaemonEventListener(providerName, enlistmentId, mountId, telemetryPipe, eventSink);
+                return new TelemetryDaemonEventListener(providerName, enlistmentId, mountId, telemetryPipe, eventSink, writeTimeout: writeTimeout);
             }
             else
             {

@@ -146,7 +146,7 @@ namespace GVFS.Common.Git
 
         // A repository URL with embedded credentials can become part of a deprecated cache
         // server config key name.
-        private static string GetTraceableConfigName(string configName)
+        internal static string GetTraceableConfigName(string configName)
         {
             return configName != null && configName.IndexOf('@') >= 0
                 ? "<redacted>"

@@ -561,7 +561,7 @@ namespace GVFS.Common
         internal virtual bool GetHydrationSummaryEnabled()
         {
             return TEST_EnableHydrationSummaryOverride
-                ?? this.context.Repository.LibGit2RepoInvoker.GetConfigBoolOrDefault(GVFSConstants.GitConfig.ShowHydrationStatus, GVFSConstants.GitConfig.ShowHydrationStatusDefault);
+                ?? this.context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.ShowHydrationStatus, GVFSConstants.GitConfig.ShowHydrationStatusDefault);
         }
 
         internal virtual HydrationStatusCircuitBreaker CreateHydrationCircuitBreaker()

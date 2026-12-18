@@ -175,16 +175,26 @@ namespace GVFS.Common.Maintenance
 
         protected virtual bool IsPackIndexDetectionEnabled()
         {
-            return this.Context.Repository?.LibGit2RepoInvoker?.GetConfigBoolOrDefault(
-                GVFSConstants.GitConfig.DetectInvalidPackIndexes, GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault)
-                ?? GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault;
+            GitRepo repository = this.Context.Repository;
+            if (repository?.ConfigReader == null)
+            {
+                return GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault;
+            }
+
+            return repository.GetConfigBoolOrDefault(
+                GVFSConstants.GitConfig.DetectInvalidPackIndexes, GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault);
         }
 
         protected virtual bool IsPackfileRecoveryEnabled()
         {
-            return this.Context.Repository?.LibGit2RepoInvoker?.GetConfigBoolOrDefault(
-                GVFSConstants.GitConfig.EnablePackfileRecovery, GVFSConstants.GitConfig.EnablePackfileRecoveryDefault)
-                ?? GVFSConstants.GitConfig.EnablePackfileRecoveryDefault;
+            GitRepo repository = this.Context.Repository;
+            if (repository?.ConfigReader == null)
+            {
+                return GVFSConstants.GitConfig.EnablePackfileRecoveryDefault;
+            }
+
+            return repository.GetConfigBoolOrDefault(
+                GVFSConstants.GitConfig.EnablePackfileRecovery, GVFSConstants.GitConfig.EnablePackfileRecoveryDefault);
         }
 
         protected GitProcess.Result RunGitCommand(Func<GitProcess, GitProcess.Result> work, string gitCommand)

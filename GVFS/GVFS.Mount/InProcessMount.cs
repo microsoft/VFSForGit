@@ -53,6 +53,7 @@ namespace GVFS.Mount
         private readonly string primaryEnlistmentId;
 
         private FileSystemCallbacks fileSystemCallbacks;
+        private readonly PathInspectionGate pathInspectionGate = new PathInspectionGate();
         private GVFSDatabase gvfsDatabase;
         private GVFSEnlistment enlistment;
         private ITracer tracer;
@@ -543,12 +544,9 @@ namespace GVFS.Mount
 
         private bool IsBackgroundCacheAuthEnabled()
         {
-            return LibGit2Repo.GetConfigBoolOrDefault(
-                this.tracer,
-                this.enlistment.WorkingDirectoryBackingRoot,
+            return new GitConfigReader(this.tracer, this.enlistment).GetBoolOrDefault(
                 GVFSConstants.GitConfig.BackgroundCacheAuth,
-                GVFSConstants.GitConfig.BackgroundCacheAuthDefault,
-                this.enlistment.CreateGitProcess(this.tracer).TryGetBoolFromConfig);
+                GVFSConstants.GitConfig.BackgroundCacheAuthDefault);
         }
 
         private void ValidateMountPoints()
@@ -686,17 +684,13 @@ namespace GVFS.Mount
 
         private bool ShouldReportMountProgress()
         {
-            // Do not use the context's shared LibGit2RepoInvoker: the invoker isn't created
-            // until CreateContext (after the pipe starts), and its constructor force-loads the
-            // object store, which we must not do on the pre-pipe critical path. The static
-            // helper opens only the repo handle + config (no object store), or runs git config
-            // when the environment changes git config.
-            return LibGit2Repo.GetConfigBoolOrDefault(
-                this.tracer,
-                this.enlistment.WorkingDirectoryBackingRoot,
+            // Do not use the context's GitRepo: it isn't created until CreateContext (after the
+            // pipe starts), and its LibGit2RepoInvoker force-loads the object store, which we must
+            // not do on the pre-pipe critical path. The reader opens only the repo config (no
+            // object store), or runs git config when libgit2 cannot read the value as git does.
+            return new GitConfigReader(this.tracer, this.enlistment).GetBoolOrDefault(
                 GVFSConstants.GitConfig.MountProgress,
-                GVFSConstants.GitConfig.MountProgressDefault,
-                this.enlistment.CreateGitProcess(this.tracer).TryGetBoolFromConfig);
+                GVFSConstants.GitConfig.MountProgressDefault);
         }
 
         private void FailMountAndExit(string error, params object[] args)
@@ -879,6 +873,10 @@ namespace GVFS.Mount
                         this.HandleGetHydrationStatusRequest(connection);
                         break;
 
+                    case PathInspectionClient.RequestHeader:
+                        this.HandleInspectPathRequest(message, connection);
+                        break;
+
                     default:
                         EventMetadata metadata = new EventMetadata();
                         metadata.Add("Area", "Mount");
@@ -898,6 +896,38 @@ namespace GVFS.Mount
                 this.tracer.RelatedError(10371, metadata, "HandleRequest: Unhandled exception in request handler");
                 throw;
             }
+        }
+
+        private void HandleInspectPathRequest(NamedPipeMessages.Message message, NamedPipeServer.Connection connection)
+        {
+            if (!connection.IsCurrentUser(out string identityError))
+            {
+                connection.TrySendResponse(new NamedPipeMessages.Message(
+                    PathInspectionClient.ResponseHeader,
+                    GVFSJsonOptions.Serialize(new MountPathInspection { Status = InspectionStatus.Failed, Error = identityError })));
+                return;
+            }
+
+            PathInspectionRequest request;
+            try
+            {
+                request = string.IsNullOrEmpty(message.Body) ? null : GVFSJsonOptions.Deserialize<PathInspectionRequest>(message.Body);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                request = null;
+            }
+
+            MountPathInspection result = request == null || !request.IsValid()
+                ? new MountPathInspection { Status = InspectionStatus.Failed, Error = "Invalid path inspection request." }
+                : this.pathInspectionGate.Inspect(
+                    request.Path,
+                    () => this.currentState != MountState.Ready || this.fileSystemCallbacks == null
+                        ? new MountPathInspection { Path = request.Path, Status = InspectionStatus.Busy, Error = "The mount is not ready for inspection." }
+                        : this.fileSystemCallbacks.InspectPath(request.Path));
+            connection.TrySendResponse(new NamedPipeMessages.Message(
+                PathInspectionClient.ResponseHeader,
+                result.ToResponseBody()));
         }
 
         private void HandleGetHydrationStatusRequest(NamedPipeServer.Connection connection)
@@ -1573,6 +1603,7 @@ namespace GVFS.Mount
             MountState state = this.currentState;
 
             NamedPipeMessages.GetStatus.Response response = new NamedPipeMessages.GetStatus.Response();
+            response.SupportsPathInspection = true;
             response.EnlistmentRoot = this.enlistment.WorkingDirectoryRoot;
             response.LocalCacheRoot = !string.IsNullOrWhiteSpace(this.enlistment.LocalCacheRoot) ? this.enlistment.LocalCacheRoot : this.enlistment.GitObjectsRoot;
             response.RepoUrl = this.enlistment.RepoUrl;
@@ -2166,15 +2197,18 @@ namespace GVFS.Mount
                 this.heartbeat = null;
             }
 
-            if (this.fileSystemCallbacks != null)
+            this.pathInspectionGate.ExcludeInspection(() =>
             {
-                this.fileSystemCallbacks.Stop();
-                this.fileSystemCallbacks.Dispose();
-                this.fileSystemCallbacks = null;
-            }
+                if (this.fileSystemCallbacks != null)
+                {
+                    this.fileSystemCallbacks.Stop();
+                    this.fileSystemCallbacks.Dispose();
+                    this.fileSystemCallbacks = null;
+                }
 
-            this.gvfsDatabase?.Dispose();
-            this.gvfsDatabase = null;
+                this.gvfsDatabase?.Dispose();
+                this.gvfsDatabase = null;
+            });
 
             if (!willRemountInSameProcess)
             {

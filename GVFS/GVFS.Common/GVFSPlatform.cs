@@ -26,6 +26,11 @@ namespace GVFS.Common
 
         public abstract GVFSPlatformConstants Constants { get; }
         public UnderConstructionFlags UnderConstruction { get; }
+        public virtual IDisposable CreateNewInspectionDirectory(string path, string workingTree)
+        {
+            throw new PlatformNotSupportedException("Evidence directory reservation is not supported on this platform.");
+        }
+
         public abstract string Name { get; }
 
         public abstract string GVFSConfigPath { get; }
@@ -103,6 +108,18 @@ namespace GVFS.Common
         public abstract string GetGVFSServiceNamedPipeName(string serviceName);
         public abstract NamedPipeServerStream CreatePipeByName(string pipeName);
 
+        public virtual bool IsPipeClientCurrentUser(NamedPipeServerStream pipe, out string error)
+        {
+            error = "Client identity checks are unavailable on this platform.";
+            return false;
+        }
+
+        public virtual bool IsPipeServerCurrentUser(NamedPipeClientStream pipe, out string error)
+        {
+            error = "Server identity checks are unavailable on this platform.";
+            return false;
+        }
+
         public abstract string GetOSVersionInformation();
         public abstract string GetSecureDataRootForGVFS();
         public abstract string GetSecureDataRootForGVFSComponent(string componentName);
@@ -121,6 +138,16 @@ namespace GVFS.Common
         public abstract bool TryInstallGitCommandHooks(GVFSContext context, string executingDirectory, string hookName, string commandHookPath, out string errorMessage);
 
         public abstract Dictionary<string, string> GetPhysicalDiskInfo(string path, bool sizeStatsOnly);
+
+        /// <summary>
+        /// Collects read-only physical metadata for <paramref name="fullPath"/> and each ancestor,
+        /// starting at <paramref name="workingDirectoryRoot"/> (which can be a drive root).
+        /// Implementations must not read content, hydrate, or create placeholders.
+        /// </summary>
+        public virtual FileSystemPathInspection InspectFileSystemPath(string fullPath, string workingDirectoryRoot)
+        {
+            return FileSystemPathInspection.CreateUnsupported("Physical path inspection is not supported on " + this.Name + ".");
+        }
 
         public abstract bool TryKillProcessTree(int processId, out int exitCode, out string error);
 
