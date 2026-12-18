@@ -115,11 +115,23 @@ namespace GVFS.UnitTests.Common
             using MockTracer tracer = new MockTracer();
             GitConfigReader configReader = TestGitConfigReader.LibGit2Only(tracer, repo.WorkingDirectory);
             RetryConfig.ConfigStringReader reader = configReader.TryGetString;
+            string[] names =
+            {
+                GVFSConstants.GitConfig.MaxRetriesConfig,
+                GVFSConstants.GitConfig.TimeoutSecondsConfig,
+                GVFSConstants.GitConfig.ReadTimeoutSecondsConfig,
+            };
             using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer,
                 RetryConfig.LoadFromGitConfig(tracer, reader),
                 (CancellationToken cancellation, out RetryConfig value, out string error) =>
-                    RetryConfig.TryLoadFromGitConfig(reader, out value, out error),
+                {
+                    // Read every key from one snapshot, as the options provider does, so that a poll
+                    // cannot combine values from before and after the replacement.
+                    value = null;
+                    return configReader.TryRead(names, cancellation, out GitConfigSnapshot snapshot, out error) &&
+                        RetryConfig.TryLoadFromGitConfig(snapshot.ReadString, out value, out error);
+                },
                 SameValues,
                 TimeSpan.FromMilliseconds(20));
             using ManualResetEventSlim changed = new ManualResetEventSlim();
