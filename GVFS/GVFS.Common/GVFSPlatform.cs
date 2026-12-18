@@ -120,6 +120,12 @@ namespace GVFS.Common
         public abstract bool TryGetGVFSHooksVersion(out string hooksVersion, out string error);
         public abstract bool TryInstallGitCommandHooks(GVFSContext context, string executingDirectory, string hookName, string commandHookPath, out string errorMessage);
 
+        /// <summary>
+        /// Writes only the hook command configuration for a command hook. Unlike
+        /// <see cref="TryInstallGitCommandHooks"/>, this does not replace the hook executable.
+        /// </summary>
+        public abstract bool TryUpdateGitCommandHookConfig(GVFSContext context, string hookName, string commandHookPath, out string errorMessage);
+
         public abstract Dictionary<string, string> GetPhysicalDiskInfo(string path, bool sizeStatsOnly);
 
         public abstract bool TryKillProcessTree(int processId, out int exitCode, out string error);

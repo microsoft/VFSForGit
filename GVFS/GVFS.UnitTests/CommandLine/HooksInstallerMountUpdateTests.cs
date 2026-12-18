@@ -200,6 +200,108 @@ namespace GVFS.UnitTests.CommandLine
             tracer.RelatedErrorEvents.Count.ShouldBeAtLeast(1);
         }
 
+        [TestCase]
+        public void MountUpdateRewritesCommandHookConfigWithoutReplacingCurrentExecutables()
+        {
+            CopyControllableFileSystem fileSystem = this.CreateMountUpdateFileSystem(
+                loaderEnlistmentContent: InstalledContent,
+                out MockGVFSEnlistment enlistment,
+                out string preCommandPath,
+                out string postCommandPath);
+            MockPlatform platform = ResetMockPlatformRecording();
+            GVFSContext context = new GVFSContext(new MockTracer(), fileSystem, repository: null, enlistment);
+
+            bool result = HooksInstaller.TryUpdateHooks(context, out string errorMessage);
+
+            result.ShouldBeTrue(errorMessage);
+            fileSystem.CopyAttempts.ShouldEqual(0, "Current hook executables must not be replaced on mount");
+            platform.GitCommandHookInstalls.Count.ShouldEqual(0, "Mount must not reinstall the command hook loader executables");
+            AssertCommandHookConfigUpdates(platform, preCommandPath, postCommandPath);
+        }
+
+        [TestCase]
+        public void MountUpdateReplacesStaleCommandHookExecutables()
+        {
+            CopyControllableFileSystem fileSystem = this.CreateMountUpdateFileSystem(
+                loaderEnlistmentContent: OldEnlistmentContent,
+                out MockGVFSEnlistment enlistment,
+                out string preCommandPath,
+                out string postCommandPath);
+            MockPlatform platform = ResetMockPlatformRecording();
+            GVFSContext context = new GVFSContext(new MockTracer(), fileSystem, repository: null, enlistment);
+            string extension = GVFSPlatform.Instance.Constants.ExecutableExtension;
+
+            bool result = HooksInstaller.TryUpdateHooks(context, out string errorMessage);
+
+            result.ShouldBeTrue(errorMessage);
+            fileSystem.CopyAttempts.ShouldEqual(2, "Mount must replace both stale command hook loaders and no current hook");
+            fileSystem.ReadAllText(preCommandPath + extension).ShouldEqual(InstalledContent);
+            fileSystem.ReadAllText(postCommandPath + extension).ShouldEqual(InstalledContent);
+            platform.GitCommandHookInstalls.Count.ShouldEqual(0, "The version-compared update, not the clone-time install, must replace the loaders");
+            AssertCommandHookConfigUpdates(platform, preCommandPath, postCommandPath);
+        }
+
+        private static MockPlatform ResetMockPlatformRecording()
+        {
+            MockPlatform platform = (MockPlatform)GVFSPlatform.Instance;
+            platform.GitCommandHookInstalls.Clear();
+            platform.GitCommandHookConfigUpdates.Clear();
+            return platform;
+        }
+
+        private static void AssertCommandHookConfigUpdates(MockPlatform platform, string preCommandPath, string postCommandPath)
+        {
+            platform.GitCommandHookConfigUpdates.Count.ShouldEqual(2, "Mount must update both command hook configurations");
+            platform.GitCommandHookConfigUpdates[0].ShouldEqual((GVFSConstants.DotGit.Hooks.PreCommandHookName, preCommandPath));
+            platform.GitCommandHookConfigUpdates[1].ShouldEqual((GVFSConstants.DotGit.Hooks.PostCommandHookName, postCommandPath));
+        }
+
+        /// <summary>
+        /// Stages every hook that TryUpdateHooks reads: the installed hooks in
+        /// <see cref="HooksInstaller.ExecutingDirectory"/> and their enlistment copies.
+        /// The native hooks are current. Both command hook loaders get the given content.
+        /// </summary>
+        private CopyControllableFileSystem CreateMountUpdateFileSystem(
+            string loaderEnlistmentContent,
+            out MockGVFSEnlistment enlistment,
+            out string preCommandPath,
+            out string postCommandPath)
+        {
+            enlistment = new MockGVFSEnlistment();
+            string backingRoot = enlistment.WorkingDirectoryBackingRoot;
+            string installedDir = HooksInstaller.ExecutingDirectory;
+            string extension = GVFSPlatform.Instance.Constants.ExecutableExtension;
+            preCommandPath = Path.Combine(backingRoot, GVFSConstants.DotGit.Hooks.PreCommandPath);
+            postCommandPath = Path.Combine(backingRoot, GVFSConstants.DotGit.Hooks.PostCommandPath);
+
+            MockDirectory root = new MockDirectory(
+                RootPath,
+                new[]
+                {
+                    new MockDirectory(installedDir, folders: null, files: null),
+                    new MockDirectory(Path.Combine(backingRoot, GVFSConstants.DotGit.Hooks.Root), folders: null, files: null),
+                },
+                files: null);
+            CopyControllableFileSystem fileSystem = new CopyControllableFileSystem(root);
+
+            (string InstalledName, string EnlistmentPath, string EnlistmentContent)[] hooks = new[]
+            {
+                (GVFSPlatform.Instance.Constants.GVFSReadObjectHookExecutableName, Path.Combine(backingRoot, GVFSConstants.DotGit.Hooks.ReadObjectPath + extension), InstalledContent),
+                (GVFSPlatform.Instance.Constants.GVFSVirtualFileSystemHookExecutableName, Path.Combine(backingRoot, GVFSConstants.DotGit.Hooks.VirtualFileSystemPath + extension), InstalledContent),
+                (GVFSPlatform.Instance.Constants.GVFSPostIndexChangedHookExecutableName, Path.Combine(backingRoot, GVFSConstants.DotGit.Hooks.PostIndexChangedPath + extension), InstalledContent),
+                (GVFSConstants.DotGit.Hooks.LoaderExecutable, preCommandPath + extension, loaderEnlistmentContent),
+                (GVFSConstants.DotGit.Hooks.LoaderExecutable, postCommandPath + extension, loaderEnlistmentContent),
+            };
+
+            foreach ((string installedName, string enlistmentPath, string enlistmentContent) in hooks)
+            {
+                fileSystem.WriteAllText(Path.Combine(installedDir, installedName), InstalledContent);
+                fileSystem.WriteAllText(enlistmentPath, enlistmentContent);
+            }
+
+            return fileSystem;
+        }
+
         private CopyControllableFileSystem CreateFileSystem(string enlistmentContent, bool includeInstalled = true)
         {
             MockDirectory root = new MockDirectory(

@@ -68,6 +68,42 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         [TestCase]
+        public void MountSucceedsWhileCommandHookExecutablesAreMappedAsImages()
+        {
+            this.Enlistment.UnmountGVFS();
+
+            // A process that maps a file as an image blocks a rename onto that file. The x64
+            // emulation cache service on Arm64 Windows can hold a new hook executable with the same effect.
+            string[] hookPaths = new[]
+            {
+                this.Enlistment.GetDotGitPath("hooks", "pre-command" + Settings.Default.BinaryFileNameExtension),
+                this.Enlistment.GetDotGitPath("hooks", "post-command" + Settings.Default.BinaryFileNameExtension),
+            };
+
+            List<IntPtr> mappedImages = new List<IntPtr>();
+            try
+            {
+                foreach (string hookPath in hookPaths)
+                {
+                    IntPtr image = NativeMethods.LoadLibraryEx(hookPath, IntPtr.Zero, NativeMethods.LoadLibraryAsImageResource);
+                    image.ShouldNotEqual(IntPtr.Zero, $"Failed to map {hookPath} as an image. Error: {Marshal.GetLastWin32Error()}");
+                    mappedImages.Add(image);
+                }
+
+                this.HookReplacementShouldFail(hookPaths[0]);
+
+                this.Enlistment.MountGVFS();
+            }
+            finally
+            {
+                foreach (IntPtr image in mappedImages)
+                {
+                    NativeMethods.FreeLibrary(image);
+                }
+            }
+        }
+
+        [TestCase]
         public void MountSetsCoreHooksPath()
         {
             try
@@ -464,6 +500,31 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             }
 
             return result.Output + "\n" + result.Errors;
+        }
+
+        private void HookReplacementShouldFail(string hookPath)
+        {
+            string replacementPath = hookPath + ".replacement";
+            File.Copy(hookPath, replacementPath, overwrite: true);
+            try
+            {
+                bool replaced;
+                try
+                {
+                    File.Move(replacementPath, hookPath, overwrite: true);
+                    replaced = true;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    replaced = false;
+                }
+
+                replaced.ShouldBeFalse($"The mapped image must block a rename onto {hookPath}");
+            }
+            finally
+            {
+                File.Delete(replacementPath);
+            }
         }
 
         private void MountShouldFail(string expectedErrorMessage, string mountWorkingDirectory = null)

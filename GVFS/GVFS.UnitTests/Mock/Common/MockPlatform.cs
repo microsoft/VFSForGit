@@ -33,6 +33,10 @@ namespace GVFS.UnitTests.Mock.Common
         /// </summary>
         public bool ThrowOnConsoleProbe { get; set; }
 
+        public List<(string HookName, string CommandHookPath)> GitCommandHookInstalls { get; } = new List<(string HookName, string CommandHookPath)>();
+
+        public List<(string HookName, string CommandHookPath)> GitCommandHookConfigUpdates { get; } = new List<(string HookName, string CommandHookPath)>();
+
         public override IKernelDriver KernelDriver => throw new NotSupportedException();
 
         public override IGitInstallation GitInstallation { get; } = new MockGitInstallation();
@@ -84,7 +88,16 @@ namespace GVFS.UnitTests.Mock.Common
 
         public override bool TryInstallGitCommandHooks(GVFSContext context, string executingDirectory, string hookName, string commandHookPath, out string errorMessage)
         {
-            throw new NotSupportedException();
+            this.GitCommandHookInstalls.Add((hookName, commandHookPath));
+            errorMessage = null;
+            return true;
+        }
+
+        public override bool TryUpdateGitCommandHookConfig(GVFSContext context, string hookName, string commandHookPath, out string errorMessage)
+        {
+            this.GitCommandHookConfigUpdates.Add((hookName, commandHookPath));
+            errorMessage = null;
+            return true;
         }
 
         public override string GetNamedPipeName(string enlistmentRoot)
