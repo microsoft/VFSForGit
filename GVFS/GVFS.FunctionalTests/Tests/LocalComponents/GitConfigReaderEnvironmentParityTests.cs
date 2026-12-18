@@ -245,6 +245,41 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
         }
 
         [TestCase]
+        public void ALockedFileThatAnIgnoredFileIncludesIsReadWithGit()
+        {
+            IsolatedTestProcess.Run(() =>
+            {
+                using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
+                string files = WriteConfigFiles(configuration);
+                GVFSEnlistment enlistment = CreateEnlistment(Path.Combine(configuration.Directory, "repo"));
+                string included = Path.Combine(configuration.Directory, "xdg-included.gitconfig");
+                File.WriteAllText(included, "[probe]\n\txdgIncluded = yes\n", Utf8NoBom);
+                File.AppendAllText(
+                    Path.Combine(configuration.Directory, "xdg", "git", "config"),
+                    "[include]\n\tpath = " + included.Replace('\\', '/') + "\n",
+                    Utf8NoBom);
+                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", "1");
+                Environment.SetEnvironmentVariable("GIT_CONFIG_GLOBAL", Path.Combine(files, "alt.gitconfig"));
+                using MockTracer tracer = new MockTracer();
+                string value;
+                string error;
+
+                // git.exe does not read the XDG file when GIT_CONFIG_GLOBAL is set, but libgit2 opens
+                // it and the file that it includes.
+                using (new FileStream(included, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    new GitConfigReader(tracer, enlistment, tracer).TryGetString("probe.src", out value, out error).ShouldBeTrue(error);
+                }
+
+                value.ShouldEqual("alt \u00e9");
+                int fallback = tracer.RelatedEventNames.IndexOf("GitConfigReader_ReadWithGit");
+                (fallback >= 0).ShouldBeTrue("The reader did not read with git.exe.");
+                tracer.RelatedEventMetadata[fallback]["Reason"].ShouldEqual("LibGit2Failure");
+                ((string)tracer.RelatedEventMetadata[fallback]["LibGit2Error"]).ShouldContain("that file has an include", "Reason: ");
+            });
+        }
+
+        [TestCase]
         public void ALockedFileThatGitReadsIsNotReadWithGitEvenAtAnIgnoredPath()
         {
             IsolatedTestProcess.Run(() =>

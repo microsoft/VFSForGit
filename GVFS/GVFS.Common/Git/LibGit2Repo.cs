@@ -761,12 +761,14 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// libgit2 opens the files of levels that git.exe does not read. A failure to read one of
-        /// them, such as a sharing violation, does not affect git.exe. The returned text names the
-        /// file and keeps the reason, but not in the "'path': reason" form that
-        /// <see cref="GitConfigReadRetry.IsTransientFileAccessError"/> matches, so that the reader
-        /// reads with git.exe. A path that a GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM variable selects
-        /// is a file that git.exe reads, even when it is also the path of an ignored level.
+        /// libgit2 opens the files of levels that git.exe does not read, and the files that they
+        /// include. A failure to read one of them, such as a sharing violation, does not affect
+        /// git.exe. The returned text names the file and keeps the reason, but not in the
+        /// "'path': reason" form that <see cref="GitConfigReadRetry.IsTransientFileAccessError"/>
+        /// matches, so that the reader reads with git.exe. A failed file that is not a level file
+        /// is treated this way only when an ignored level file has an include. A path that a
+        /// GIT_CONFIG_GLOBAL or GIT_CONFIG_SYSTEM variable selects is a file that git.exe reads,
+        /// even when it is also the path of an ignored level.
         /// </summary>
         internal static string DescribeConfigReadFailure(string message, int ignoredLevels, IDictionary environment)
         {
@@ -803,6 +805,27 @@ namespace GVFS.Common.Git
                         return $"libgit2 could not read the config file '{path}', which git does not read. Reason: {reason}";
                     }
                 }
+
+                // libgit2 also reads the files that an ignored file includes, and its error names the
+                // included file. When an ignored file has an include, the failed file can be one that
+                // git.exe does not read.
+                int separator = normalizedMessage.LastIndexOf("': ", StringComparison.Ordinal);
+                if (separator > 0 && GitConfigReadRetry.IsTransientFileAccessError(message))
+                {
+                    string includingFile = ignoredFiles.Find(path =>
+                        path != null &&
+                        path != GitConfigEnvironment.NullDevice &&
+                        !IsSameConfigPath(path, global) &&
+                        (noSystem || !IsSameConfigPath(path, system)) &&
+                        HasIncludeSection(path));
+                    if (includingFile != null)
+                    {
+                        int pathStart = normalizedMessage.LastIndexOf('\'', separator - 1);
+                        string failedFile = normalizedMessage.Substring(pathStart + 1, separator - pathStart - 1);
+                        string reason = normalizedMessage.Substring(separator + 3);
+                        return $"libgit2 could not read the config file '{failedFile}'. git does not read '{includingFile}', and that file has an include, so the failed file can be one that git does not read. Reason: {reason}";
+                    }
+                }
             }
             catch (LibGit2Exception)
             {
@@ -816,6 +839,36 @@ namespace GVFS.Common.Git
         {
             return selected != null &&
                 string.Equals(path.Replace('\\', '/').TrimEnd('/'), selected.Replace('\\', '/').TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when the config file has an include or includeIf section, or cannot be read.
+        /// </summary>
+        private static bool HasIncludeSection(string path)
+        {
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader reader = new StreamReader(stream))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        string text = line.TrimStart();
+                        if (text.StartsWith("[", StringComparison.Ordinal) &&
+                            text.Substring(1).TrimStart().StartsWith("include", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                return false;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                return true;
+            }
         }
 
         /// <summary>
