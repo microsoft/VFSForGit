@@ -29,6 +29,7 @@ namespace GVFS.Service.Updates
 
         public WindowsUpdateOperations(string installRoot, ITracer tracer)
         {
+            ArgumentNullException.ThrowIfNull(tracer);
             this.installRoot = installRoot;
             this.tracer = tracer;
         }
@@ -190,7 +191,7 @@ namespace GVFS.Service.Updates
                     verifySignature(path, binary);
                     if (!string.Equals(InstallLayout.GetBinaryVersion(path), version, StringComparison.Ordinal))
                     {
-                        throw new InvalidDataException($"The signed payload file '{name}' does not match version {version}.");
+                        throw new InvalidDataException($"The payload file '{name}' does not match version {version}.");
                     }
                 }
             }
@@ -202,11 +203,6 @@ namespace GVFS.Service.Updates
             {
                 throw new InvalidOperationException("The running service code is not the expected version.");
             }
-        }
-
-        internal static void VerifySignature(string path, FileStream file)
-        {
-            UpdateSignatureVerifier.VerifyProduction(path, file);
         }
 
         private string GetCurrentProcessPayload()

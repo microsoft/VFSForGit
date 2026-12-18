@@ -173,7 +173,7 @@ namespace GVFS.UnitTests.Service
         public void ProductionVerifierRejectsUnsignedBytesAndCleansThePrivateCopy()
         {
             File.Copy(Path.Combine(AppContext.BaseDirectory, "GVFS.UnitTests.exe"), this.source, true);
-            InstallerVerifier verifier = this.CreateVerifier(InstallerVerifier.VerifyIdentity);
+            InstallerVerifier verifier = this.CreateVerifier(VerifyProductionIdentity);
             AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() => this.VerifySource(verifier));
             Assert.That(error.TrustError, Is.EqualTo(unchecked((int)0x800B0100)));
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
@@ -183,7 +183,7 @@ namespace GVFS.UnitTests.Service
         public void ProductionVerifierRejectsADifferentMicrosoftProductSigner()
         {
             File.Copy(typeof(object).Assembly.Location, this.source, true);
-            InstallerVerifier verifier = this.CreateVerifier(InstallerVerifier.VerifyIdentity);
+            InstallerVerifier verifier = this.CreateVerifier(VerifyProductionIdentity);
             CryptographicException error = Assert.Throws<CryptographicException>(() => this.VerifySource(verifier));
             Assert.That(error.Message, Does.Contain("publisher"));
             Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
@@ -224,7 +224,7 @@ namespace GVFS.UnitTests.Service
                 changed.WriteByte((byte)(original ^ 1));
             }
 
-            InstallerVerifier verifier = this.CreateVerifier(InstallerVerifier.VerifyIdentity);
+            InstallerVerifier verifier = this.CreateVerifier(VerifyProductionIdentity);
             AuthenticodeVerificationException error = Assert.Throws<AuthenticodeVerificationException>(() => verifier.VerifyStaged(id, Candidate));
             Assert.That(error.TrustError, Is.EqualTo(unchecked((int)0x80096010)));
             Assert.That(File.Exists(path), Is.True);
@@ -301,6 +301,12 @@ namespace GVFS.UnitTests.Service
             }
         }
 #endif
+
+        private static PackageIdentity VerifyProductionIdentity(StagedPackage package)
+        {
+            UpdateSignatureVerifier.VerifyProduction(package.Path, package.File);
+            return InstallerVerifier.ReadIdentity(package);
+        }
 
         private AuthorizedPackage VerifySource(InstallerVerifier verifier)
         {

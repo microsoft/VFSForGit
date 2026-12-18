@@ -44,11 +44,11 @@ namespace GVFS.Service.Updates
             }
             else if (!string.Equals(identity.ProductName, ExpectedProductName, StringComparison.Ordinal))
             {
-                error = $"The signed package product '{identity.ProductName}' is not '{ExpectedProductName}'.";
+                error = $"The package product '{identity.ProductName}' is not '{ExpectedProductName}'.";
             }
             else if (identity.Version != expectedVersion)
             {
-                error = $"The signed package version '{identity.Version}' does not match the requested version '{expectedVersion}'.";
+                error = $"The package version '{identity.Version}' does not match the requested version '{expectedVersion}'.";
             }
             else if (identity.Version < securityFloor)
             {

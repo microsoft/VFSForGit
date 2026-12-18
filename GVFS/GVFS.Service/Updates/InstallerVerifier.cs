@@ -13,18 +13,14 @@ namespace GVFS.Service.Updates
         private readonly PackageAuthorizationPolicy policy;
         private readonly Func<StagedPackage, PackageIdentity> verifyIdentity;
 
-        public InstallerVerifier()
-            : this(SecurePackageStaging.GetCurrentInstallRoot())
-        {
-        }
-
-        public InstallerVerifier(string installRoot, ITracer tracer = null)
+        public InstallerVerifier(string installRoot, ITracer tracer)
             : this(
                 new SecurePackageStaging(installRoot),
                 new SecurityFloorStore(installRoot),
                 new PackageAuthorizationPolicy(),
                 package => VerifyIdentity(package, tracer))
         {
+            ArgumentNullException.ThrowIfNull(tracer);
         }
 
         internal InstallerVerifier(
@@ -102,12 +98,7 @@ namespace GVFS.Service.Updates
             }
         }
 
-        internal static PackageIdentity VerifyIdentity(StagedPackage package)
-        {
-            return VerifyIdentity(package, null);
-        }
-
-        internal static PackageIdentity VerifyIdentity(StagedPackage package, ITracer tracer)
+        private static PackageIdentity VerifyIdentity(StagedPackage package, ITracer tracer)
         {
             UpdateSignatureVerifier.Verify(package.Path, package.File, tracer);
             return ReadIdentity(package);

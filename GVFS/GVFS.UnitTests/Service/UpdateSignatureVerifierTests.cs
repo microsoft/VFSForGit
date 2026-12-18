@@ -21,6 +21,13 @@ namespace GVFS.UnitTests.Service
             this.unsignedFile = Path.Combine(AppContext.BaseDirectory, "GVFS.UnitTests.exe");
         }
 
+        [Test]
+        public void ProductionConstructionRequiresWarningSinkBeforeAnyOperation()
+        {
+            Assert.Throws<ArgumentNullException>(() => new InstallerVerifier("unused", null));
+            Assert.Throws<ArgumentNullException>(() => new WindowsUpdateOperations("unused", null));
+        }
+
 #if DEBUG
         [Test]
         public void ExplicitMachineOptInAcceptsUnsignedFileWithWarning()

@@ -22,7 +22,7 @@ namespace GVFS.Service.Updates
         private bool stopping;
         private int activeStages;
 
-        public StageUpdateBroker(ITracer tracer = null)
+        public StageUpdateBroker(ITracer tracer)
             : this(SecurePackageStaging.GetCurrentInstallRoot(), tracer)
         {
         }

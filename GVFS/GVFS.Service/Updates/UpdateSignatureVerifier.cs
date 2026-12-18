@@ -23,7 +23,7 @@ namespace GVFS.Service.Updates
             {
                 if (!AuthenticodeVerifier.IsMicrosoftPublisher(certificate))
                 {
-                    throw new CryptographicException("The verified package publisher is not Microsoft Corporation.");
+                    throw new CryptographicException("The verified file publisher is not Microsoft Corporation.");
                 }
             }
         }

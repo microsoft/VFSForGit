@@ -63,7 +63,7 @@ namespace GVFS.UnitTests.Service
         public void RealTrustVerifierRejectsUnsignedPayload()
         {
             Assert.Throws<GVFS.Platform.Windows.AuthenticodeVerificationException>(() => WindowsUpdateOperations.VerifyPayload(
-                this.directory, this.version, WindowsUpdateOperations.VerifySignature));
+                this.directory, this.version, UpdateSignatureVerifier.VerifyProduction));
         }
 
 #if DEBUG
