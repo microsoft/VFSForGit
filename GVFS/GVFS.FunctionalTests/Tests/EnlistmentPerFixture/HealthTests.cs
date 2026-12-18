@@ -368,10 +368,10 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             this.WaitForHydrationCacheState("FeatureDisabled", out _, out _);
 
             this.RunGit("config --local gvfs.show-hydration-status true");
-            this.WaitForHydrationCacheStateAfterInvalidation("Available");
+            this.WaitForHydrationCacheStateAfterReload("Available");
 
             this.RunGit("config --local gvfs.show-hydration-status false");
-            this.WaitForHydrationCacheStateAfterInvalidation("FeatureDisabled");
+            this.WaitForHydrationCacheStateAfterReload("FeatureDisabled");
         }
 
         private int CountMountHydrationCalculations()
@@ -453,17 +453,14 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         }
 
         /// <summary>
-        /// Waits for the mount to reload its options and rebuild the status cache. The test creates and
-        /// deletes a file on each attempt so that the status cache rebuilds after the next options refresh.
+        /// Waits for the mount to reload its options and rebuild the status cache. The test does not
+        /// change any file, so only the option change can cause the rebuild.
         /// </summary>
-        private void WaitForHydrationCacheStateAfterInvalidation(string expectedState)
+        private void WaitForHydrationCacheStateAfterReload(string expectedState)
         {
-            string touchedFile = Path.Combine(this.Enlistment.RepoRoot, "hydration-live-reload.txt");
             Stopwatch deadline = Stopwatch.StartNew();
             while (true)
             {
-                File.WriteAllText(touchedFile, "invalidate");
-                File.Delete(touchedFile);
                 try
                 {
                     this.WaitForHydrationCacheState(expectedState, out _, out _);

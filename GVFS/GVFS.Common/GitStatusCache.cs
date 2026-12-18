@@ -26,6 +26,7 @@ namespace GVFS.Common
         private readonly TimeSpan backoffTime;
         private readonly IOptionsMonitor<GitStatusCacheConfig> options;
         private readonly IOptionsMonitor<HydrationStatusConfig> hydrationStatusOptions;
+        private readonly IDisposable hydrationStatusSubscription;
 
         // arbitrary value used when deciding whether to print
         // a message about a delayed status scan.
@@ -89,6 +90,9 @@ namespace GVFS.Common
             ArgumentNullException.ThrowIfNull(options);
             this.options = options;
             this.hydrationStatusOptions = hydrationStatusOptions;
+
+            // A clean cache is not rebuilt, so rebuild it when the setting changes.
+            this.hydrationStatusSubscription = hydrationStatusOptions?.OnChange((_, _) => this.OnHydrationStatusOptionChanged());
         }
 
         /// <summary>
@@ -251,6 +255,7 @@ namespace GVFS.Common
 
         public virtual void Dispose()
         {
+            this.hydrationStatusSubscription?.Dispose();
             this.Shutdown();
 
             // Wait for the hydration task to complete before disposing the
@@ -584,6 +589,17 @@ namespace GVFS.Common
         {
             return EnlistmentHydrationSummary.CreateSummary(this.context.Enlistment, this.context.FileSystem, this.context.Tracer,
                 this.projectedFolderCountProvider, new EnlistmentPathData(this.modifiedPathsProvider), this.shutdownTokenSource.Token, diagnostics);
+        }
+
+        private void OnHydrationStatusOptionChanged()
+        {
+            if (this.isStopping)
+            {
+                return;
+            }
+
+            this.Invalidate();
+            this.wakeUpThread?.Set();
         }
 
         private void RecordHydrationSkip(NamedPipeMessages.HydrationStatus.CacheState state)

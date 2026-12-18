@@ -173,6 +173,33 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        public void AHydrationSettingChangeRebuildsACleanCache()
+        {
+            Action<HydrationStatusConfig, string> onChange = null;
+            Mock<IDisposable> subscription = new Mock<IDisposable>();
+            Mock<IOptionsMonitor<HydrationStatusConfig>> hydration = new Mock<IOptionsMonitor<HydrationStatusConfig>>();
+            hydration.SetupGet(m => m.CurrentValue).Returns(new HydrationStatusConfig(false, error: null));
+            hydration.Setup(m => m.OnChange(It.IsAny<Action<HydrationStatusConfig, string>>()))
+                .Callback<Action<HydrationStatusConfig, string>>(listener => onChange = listener)
+                .Returns(subscription.Object);
+            using MockRuntimePolicyOptions options = new MockRuntimePolicyOptions(this.context.Tracer, "0");
+            GitStatusCache cache = new GitStatusCache(this.context, options.Provider.GetStatusCacheOptions(), hydration.Object);
+            cache.Invalidate();
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            cache.IsCacheReadyAndUpToDate().ShouldBeTrue();
+            this.gitProcess.CommandsRun.Count.ShouldEqual(1);
+
+            onChange.ShouldNotBeNull();
+            onChange(new HydrationStatusConfig(true, error: null), null);
+
+            cache.IsCacheReadyAndUpToDate().ShouldBeFalse();
+            cache.RebuildStatusCacheIfNeeded(ignoreBackoff: false);
+            this.gitProcess.CommandsRun.Count.ShouldEqual(2);
+            cache.Dispose();
+            subscription.Verify(s => s.Dispose(), Times.Once);
+        }
+
+        [TestCase]
         public void MissingHydrationProviderExplainsTheCacheMiss()
         {
             using (GitStatusCache cache = new GitStatusCache(this.context, TimeSpan.Zero))
