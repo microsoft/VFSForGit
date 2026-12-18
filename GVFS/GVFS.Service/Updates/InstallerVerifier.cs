@@ -1,9 +1,8 @@
+using GVFS.Common.Tracing;
 using GVFS.Platform.Windows;
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 
 namespace GVFS.Service.Updates
 {
@@ -14,18 +13,14 @@ namespace GVFS.Service.Updates
         private readonly PackageAuthorizationPolicy policy;
         private readonly Func<StagedPackage, PackageIdentity> verifyIdentity;
 
-        public InstallerVerifier()
-            : this(SecurePackageStaging.GetCurrentInstallRoot())
-        {
-        }
-
-        public InstallerVerifier(string installRoot)
+        public InstallerVerifier(string installRoot, ITracer tracer)
             : this(
                 new SecurePackageStaging(installRoot),
                 new SecurityFloorStore(installRoot),
                 new PackageAuthorizationPolicy(),
-                VerifyIdentity)
+                package => VerifyIdentity(package, tracer))
         {
+            ArgumentNullException.ThrowIfNull(tracer);
         }
 
         internal InstallerVerifier(
@@ -103,16 +98,9 @@ namespace GVFS.Service.Updates
             }
         }
 
-        internal static PackageIdentity VerifyIdentity(StagedPackage package)
+        private static PackageIdentity VerifyIdentity(StagedPackage package, ITracer tracer)
         {
-            using (X509Certificate2 certificate = AuthenticodeVerifier.Verify(package.Path, package.File.SafeFileHandle))
-            {
-                if (!AuthenticodeVerifier.IsMicrosoftPublisher(certificate))
-                {
-                    throw new CryptographicException("The verified package publisher is not Microsoft Corporation.");
-                }
-            }
-
+            UpdateSignatureVerifier.Verify(package.Path, package.File, tracer);
             return ReadIdentity(package);
         }
 

@@ -28,7 +28,7 @@ namespace GVFS.Service.Updates
         public UpdateCoordinator(ITracer tracer)
             : this(
                 new UpdateRecordStore(SecurePackageStaging.GetCurrentInstallRoot()),
-                new WindowsUpdateOperations(SecurePackageStaging.GetCurrentInstallRoot()),
+                new WindowsUpdateOperations(SecurePackageStaging.GetCurrentInstallRoot(), tracer),
                 tracer)
         {
         }
@@ -293,7 +293,7 @@ namespace GVFS.Service.Updates
 
                 record = this.Change(
                     record, failure == null ? UpdateAttemptState.Succeeded : UpdateAttemptState.Failed,
-                    failure ?? "The expected service and signed payload passed verification.", isCancelled: () => this.stopping);
+                    failure ?? "The expected service and payload passed verification.", isCancelled: () => this.stopping);
             }
 
             if (UpdateRecordStore.IsTerminal(record.State))

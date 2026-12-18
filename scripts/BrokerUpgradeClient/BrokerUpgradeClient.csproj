@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PublishAot>false</PublishAot>
+    <Product>GVFS broker CI client (not an installer)</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Remove="$(RepoOutPath)vcpkg_installed\**\*" />
+  </ItemGroup>
+</Project>

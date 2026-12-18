@@ -1,10 +1,9 @@
 using GVFS.Common;
+using GVFS.Common.Tracing;
 using GVFS.Platform.Windows;
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 
 namespace GVFS.Service.Updates
@@ -26,10 +25,13 @@ namespace GVFS.Service.Updates
             "GVFS.VirtualFileSystemHook.exe"
         };
         private readonly string installRoot;
+        private readonly ITracer tracer;
 
-        public WindowsUpdateOperations(string installRoot)
+        public WindowsUpdateOperations(string installRoot, ITracer tracer)
         {
+            ArgumentNullException.ThrowIfNull(tracer);
             this.installRoot = installRoot;
+            this.tracer = tracer;
         }
 
         public (int ProcessId, DateTimeOffset Birth) LaunchHelper(Guid attemptId)
@@ -48,7 +50,7 @@ namespace GVFS.Service.Updates
         public int Install(UpdateAttempt attempt)
         {
             this.GetCurrentProcessPayload();
-            using (AuthorizedPackage package = new InstallerVerifier(this.installRoot).VerifyStaged(
+            using (AuthorizedPackage package = new InstallerVerifier(this.installRoot, this.tracer).VerifyStaged(
                 attempt.PackageId, UpdateRecordStore.ParseVersion(attempt.ExpectedVersion)))
             {
                 // Reopening retains the protected file and exclusive package lease
@@ -114,7 +116,7 @@ namespace GVFS.Service.Updates
                     this.VerifyCurrent(expected);
                     ServiceImage.VerifyRunning(Path.Combine(expected, "GVFS.Service.exe"), Environment.ProcessId);
                 },
-                () => VerifyPayload(expected, attempt.ExpectedVersion, VerifySignature));
+                () => VerifyPayload(expected, attempt.ExpectedVersion, (path, file) => UpdateSignatureVerifier.Verify(path, file, this.tracer)));
         }
 
         internal static void VerifyInstalledPayload(
@@ -189,7 +191,7 @@ namespace GVFS.Service.Updates
                     verifySignature(path, binary);
                     if (!string.Equals(InstallLayout.GetBinaryVersion(path), version, StringComparison.Ordinal))
                     {
-                        throw new InvalidDataException($"The signed payload file '{name}' does not match version {version}.");
+                        throw new InvalidDataException($"The payload file '{name}' does not match version {version}.");
                     }
                 }
             }
@@ -200,17 +202,6 @@ namespace GVFS.Service.Updates
             if (running != UpdateRecordStore.ParseVersion(expected))
             {
                 throw new InvalidOperationException("The running service code is not the expected version.");
-            }
-        }
-
-        internal static void VerifySignature(string path, FileStream file)
-        {
-            using (X509Certificate2 certificate = AuthenticodeVerifier.Verify(path, file.SafeFileHandle))
-            {
-                if (!AuthenticodeVerifier.IsMicrosoftPublisher(certificate))
-                {
-                    throw new CryptographicException("A payload executable is not signed by Microsoft Corporation.");
-                }
             }
         }
 
