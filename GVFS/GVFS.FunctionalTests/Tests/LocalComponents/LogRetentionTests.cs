@@ -31,7 +31,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             IsolatedTestProcess.Run(() =>
             {
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\nlog-max-bytes = 1g\n");
-                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                IsolatedLibGit2Config.SelectGitBackend(useGit);
                 using MockTracer tracer = new MockTracer();
                 using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                     tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);

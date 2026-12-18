@@ -86,7 +86,7 @@ namespace GVFS.Common.Git
         {
             return (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
             {
-                // See LibGit2Repo.ConfigEnvironmentVariablesLibGit2Ignores for why GIT_DIR is ignored.
+                // See GitConfigEnvironment for why GIT_DIR does not select git.exe.
                 string? repoPath = workingDirectoryRoot;
                 if (!Directory.Exists(workingDirectoryRoot))
                 {

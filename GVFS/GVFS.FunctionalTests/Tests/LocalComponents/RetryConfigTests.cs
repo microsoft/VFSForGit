@@ -29,7 +29,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             IsolatedTestProcess.Run(() =>
             {
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tlog-rotation = false\n");
-                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                IsolatedLibGit2Config.SelectGitBackend(useGit);
                 using MockTracer tracer = new MockTracer();
                 using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                     tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
@@ -119,7 +119,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             IsolatedTestProcess.Run(() =>
             {
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository(string.Empty);
-                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                IsolatedLibGit2Config.SelectGitBackend(useGit);
                 using MockTracer tracer = new MockTracer();
                 using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                     tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
@@ -156,7 +156,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             {
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository(
                     "[gvfs]\nlog-rotation = false\nlog-max-bytes = 0\n");
-                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                IsolatedLibGit2Config.SelectGitBackend(useGit);
                 using MockTracer tracer = new MockTracer();
                 using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                     tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
@@ -254,7 +254,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             {
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository(
                     "[gvfs]\n\tstatus-cache-backoff-seconds = 9\n\tmax-active-enumerations = 20\n");
-                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                IsolatedLibGit2Config.SelectGitBackend(useGit);
                 using MockTracer tracer = new MockTracer();
                 using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
                     tracer, new ConfigEnlistment(repo.WorkingDirectory), Timeout.InfiniteTimeSpan);
@@ -295,7 +295,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             {
                 using RetryConfigTestRepository other = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 99\n");
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 2\n");
-                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                IsolatedLibGit2Config.SelectGitBackend(useGit);
                 Environment.SetEnvironmentVariable("GIT_DIR", Path.Combine(other.WorkingDirectory, ".git"));
                 using MockTracer tracer = new MockTracer();
                 using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(
@@ -532,7 +532,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                 using RetryConfigTestRepository repo = new RetryConfigTestRepository(
                     "[gvfs]\n\tmax-retries = 2\n\ttimeout-seconds = 3\n\tread-timeout-seconds = 4\n");
                 Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", null);
-                LibGit2Repo.EnvironmentChangesGitConfig().ShouldBeFalse();
+                LibGit2Repo.EnvironmentChangesGitConfig(Environment.GetEnvironmentVariables()).ShouldBeFalse();
                 using MockTracer tracer = new MockTracer();
                 ConfigEnlistment enlistment = new ConfigEnlistment(repo.WorkingDirectory);
                 using GitConfigOptionsProvider provider = new GitConfigOptionsProvider(

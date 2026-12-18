@@ -144,27 +144,39 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
                     Path.Combine(configuration.Directory, "missing"), "https://example.com/repo",
                     GVFS.FunctionalTests.Properties.Settings.Default.PathToGit, authentication: null);
                 Directory.Exists(missing.WorkingDirectoryBackingRoot).ShouldBeFalse();
-                Hashtable environment = readWithGit ? new Hashtable { { "GIT_CONFIG_COUNT", "0" } } : new Hashtable();
                 using MockTracer tracer = new MockTracer();
 
-                GitConfigReader preClone = new GitConfigReader(tracer, missing, tracer, environment, requiresRepository: false);
+                GitConfigReader preClone = CreateReader(tracer, missing, readWithGit, requiresRepository: false);
                 preClone.TryGetString("probe.globalOnly", out string value, out string error).ShouldBeTrue(error);
                 value.ShouldEqual("global");
                 preClone.TryGetString("probe.other", out value, out error).ShouldBeTrue(error);
                 value.ShouldBeNull();
                 AssertBackend(tracer, readWithGit);
 
-                new GitConfigReader(tracer, missing, tracer, environment).TryGetString("probe.globalOnly", out value, out error).ShouldBeFalse();
+                CreateReader(tracer, missing, readWithGit).TryGetString("probe.globalOnly", out value, out error).ShouldBeFalse();
                 value.ShouldBeNull();
                 error.ShouldContain("does not exist");
             });
         }
 
-        private static GitConfigReader CreateReader(ITracer tracer, Enlistment enlistment, bool readWithGit)
+        private static GitConfigReader CreateReader(ITracer tracer, Enlistment enlistment, bool readWithGit, bool requiresRepository = true)
         {
-            // GIT_CONFIG_COUNT=0 adds no settings for git.exe, but the reader then uses only git.exe.
-            Hashtable environment = readWithGit ? new Hashtable { { "GIT_CONFIG_COUNT", "0" } } : new Hashtable();
-            return new GitConfigReader(tracer, enlistment, tracer, environment);
+            if (!readWithGit)
+            {
+                return new GitConfigReader(tracer, enlistment, tracer, new Hashtable(), requiresRepository: requiresRepository);
+            }
+
+            // A libgit2 failure makes the reader read with git.exe.
+            return new GitConfigReader(
+                tracer,
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>> entries, out string error) =>
+                {
+                    entries = null;
+                    error = "libgit2 is not used by this test";
+                    return false;
+                },
+                GitConfigReader.CreateGitBackend(tracer, enlistment, requiresRepository),
+                new Hashtable());
         }
 
         /// <summary>
@@ -184,7 +196,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             if (readWithGit)
             {
                 (fallback >= 0).ShouldBeTrue("The reader did not read with git.exe.");
-                tracer.RelatedEventMetadata[fallback]["Reason"].ShouldEqual("Environment");
+                tracer.RelatedEventMetadata[fallback]["Reason"].ShouldEqual("LibGit2Failure");
             }
             else
             {

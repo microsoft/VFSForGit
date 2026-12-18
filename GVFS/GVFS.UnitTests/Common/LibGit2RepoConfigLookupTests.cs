@@ -74,32 +74,87 @@ namespace GVFS.UnitTests.Common
             }
         }
 
-        [TestCase("GIT_CONFIG_PARAMETERS")]
-        [TestCase("GIT_CONFIG_COUNT")]
+        [TestCase("GIT_CONFIG", "C:\\config")]
+        [TestCase("git_config", "C:\\config")]
+        [TestCase("GIT_CONFIG", "")]
+        [TestCase("GIT_CONFIG_GLOBAL", "relative.gitconfig")]
+        [TestCase("GIT_CONFIG_GLOBAL", "")]
+        [TestCase("GIT_CONFIG_SYSTEM", "relative.gitconfig")]
+        [TestCase("GIT_CONFIG_NOSYSTEM", "maybe")]
+        [TestCase("GIT_COMMON_DIR", "relative.git")]
+        [TestCase("GIT_CONFIG_GLOBAL", "C:\\NUL")]
+        [TestCase("GIT_CONFIG_GLOBAL", "C:\\config\\con.gitconfig")]
+        [TestCase("GIT_CONFIG_SYSTEM", "\\\\.\\pipe\\config")]
+        [TestCase("GIT_CONFIG_SYSTEM", "\\\\?\\C:\\config")]
+        public void EnvironmentChangesGitConfigDetectsConfigThatLibGit2CannotSelect(string name, string value)
+        {
+            Hashtable environment = new Hashtable { { "PATH", "C:\\bin" }, { name, value } };
+
+            LibGit2Repo.EnvironmentChangesGitConfig(environment).ShouldBeTrue();
+        }
+
         [TestCase("GIT_CONFIG_GLOBAL")]
         [TestCase("GIT_CONFIG_SYSTEM")]
-        [TestCase("GIT_CONFIG_NOSYSTEM")]
-        [TestCase("GIT_CONFIG")]
-        [TestCase("git_config_parameters")]
-        public void EnvironmentChangesGitConfigDetectsVariablesThatLibGit2Ignores(string name)
+        public void EnvironmentChangesGitConfigDetectsAConfigPathThatIsADirectory(string name)
         {
-            Hashtable environment = new Hashtable { { "PATH", "C:\\bin" }, { name, "1" } };
+            Hashtable environment = new Hashtable { { name, Path.GetTempPath() } };
 
             LibGit2Repo.EnvironmentChangesGitConfig(environment).ShouldBeTrue();
         }
 
         [TestCase]
-        public void EnvironmentChangesGitConfigIgnoresOtherGitVariables()
+        public void EnvironmentChangesGitConfigIgnoresConfigThatTheReaderApplies()
         {
+            // The paths are under a new directory name, so Directory.Exists finds no directory.
+            string missing = Path.Combine(Path.GetTempPath(), "LibGit2RepoConfigLookupTests_" + Guid.NewGuid().ToString("N"));
             Hashtable environment = new Hashtable
             {
                 { "GIT_DIR", "C:\\repo\\.git\\worktrees\\wt" },
                 { "GIT_TRACE", "1" },
+                { "GIT_CONFIG_COUNT", "1" },
                 { "GIT_CONFIG_KEY_0", "gvfs.max-retries" },
+                { "GIT_CONFIG_VALUE_0", "3" },
+                { "GIT_CONFIG_PARAMETERS", "'gvfs.max-retries'='3'" },
+                { "GIT_CONFIG_GLOBAL", Path.Combine(missing, "global.gitconfig") },
+                { "GIT_CONFIG_NOSYSTEM", "1" },
+                { "GIT_COMMON_DIR", Path.Combine(missing, ".git") },
                 { "GIT_WORK_TREE", "C:\\repo" },
             };
 
             LibGit2Repo.EnvironmentChangesGitConfig(environment).ShouldBeFalse();
+            environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
+            environment["GIT_CONFIG_NOSYSTEM"] = "0";
+            environment["GIT_CONFIG_SYSTEM"] = "/dev/null";
+            LibGit2Repo.EnvironmentChangesGitConfig(environment).ShouldBeFalse();
+
+            // git.exe does not read GIT_CONFIG_SYSTEM when GIT_CONFIG_NOSYSTEM is true.
+            environment["GIT_CONFIG_NOSYSTEM"] = "true";
+            environment["GIT_CONFIG_SYSTEM"] = "relative.gitconfig";
+            LibGit2Repo.EnvironmentChangesGitConfig(environment).ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void AFailureToReadADevNullSelectionIsNotTransient()
+        {
+            Hashtable environment = new Hashtable { { "GIT_CONFIG_GLOBAL", "/dev/null" } };
+            string message = "Failed to get config handle: could not open 'C:/dev/null': The process cannot access the file because it is being used by another process.";
+
+            string description = DescribeConfigReadFailure(message, environment);
+
+            description.ShouldContain("'/dev/null', which git does not read. Reason: The process cannot access the file");
+            GitConfigReadRetry.IsTransientFileAccessError(description).ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void AFailureToReadASelectedGlobalFileKeepsItsTransientText()
+        {
+            Hashtable environment = new Hashtable { { "GIT_CONFIG_GLOBAL", "C:\\global\\gitconfig" } };
+            string message = "Failed to get config handle: could not open 'C:/global/gitconfig': The process cannot access the file because it is being used by another process.";
+
+            string description = DescribeConfigReadFailure(message, environment);
+
+            description.ShouldEqual(message);
+            GitConfigReadRetry.IsTransientFileAccessError(description).ShouldBeTrue();
         }
 
         [TestCase]
@@ -275,6 +330,19 @@ namespace GVFS.UnitTests.Common
 
             value.HasValue.ShouldBeFalse();
             error.ShouldContain("Error while reading 'gvfs.test' from config");
+        }
+
+        private static string DescribeConfigReadFailure(string message, Hashtable environment)
+        {
+            LibGit2Repo.Native.Init();
+            try
+            {
+                return LibGit2Repo.DescribeConfigReadFailure(message, GitConfigEnvironment.GetLevelsGitDoesNotRead(environment), environment);
+            }
+            finally
+            {
+                LibGit2Repo.Native.Shutdown();
+            }
         }
 
         private class MockConfigRepo : LibGit2Repo

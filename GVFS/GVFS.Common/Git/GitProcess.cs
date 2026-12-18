@@ -691,11 +691,12 @@ namespace GVFS.Common.Git
                         gitObjectsDirectory: null,
                         usePreCommandHook: false);
 
-                    // libgit2 ignores these variables. Without a repository, an inherited GIT_DIR
-                    // would make git.exe read that repository's local configuration.
-                    process.StartInfo.Environment.Remove("GIT_COMMON_DIR");
+                    // libgit2 honors GIT_COMMON_DIR for a repository (GIT_REPOSITORY_OPEN_FROM_ENV), as
+                    // git.exe does. Without a repository, libgit2 reads no repository config, but an
+                    // inherited GIT_DIR or GIT_COMMON_DIR would make git.exe read one.
                     if (!useRepository)
                     {
+                        process.StartInfo.Environment.Remove("GIT_COMMON_DIR");
                         process.StartInfo.Environment.Remove("GIT_DIR");
                         process.StartInfo.Environment.Remove("GIT_WORK_TREE");
                     }

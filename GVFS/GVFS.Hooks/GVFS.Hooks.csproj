@@ -26,6 +26,15 @@
     <Compile Include="..\GVFS.Common\Git\GitConfigReadRetry.cs">
       <Link>Common\Git\GitConfigReadRetry.cs</Link>
     </Compile>
+    <Compile Include="..\GVFS.Common\Git\GitConfigEnvironment.cs">
+      <Link>Common\Git\GitConfigEnvironment.cs</Link>
+    </Compile>
+    <Compile Include="..\GVFS.Common\Git\GitConfigHelper.cs">
+      <Link>Common\Git\GitConfigHelper.cs</Link>
+    </Compile>
+    <Compile Include="..\GVFS.Common\Git\GitConfigSetting.cs">
+      <Link>Common\Git\GitConfigSetting.cs</Link>
+    </Compile>
     <Compile Include="..\GVFS.Common\Git\LibGit2Repo.cs">
       <Link>Common\Git\LibGit2Repo.cs</Link>
     </Compile>

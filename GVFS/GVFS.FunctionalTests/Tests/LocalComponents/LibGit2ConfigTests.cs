@@ -268,7 +268,7 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             {
                 using IsolatedLibGit2Config configuration = new IsolatedLibGit2Config();
                 GVFSEnlistment enlistment = CreateConfigEnlistment(configuration.Directory);
-                Environment.SetEnvironmentVariable("GIT_CONFIG_NOSYSTEM", useGit ? "1" : null);
+                IsolatedLibGit2Config.SelectGitBackend(useGit);
 
                 File.WriteAllText(configuration.GlobalConfigPath, "[gvfs]\n\tblocked-processes\n\tblocked-processes = global.exe\n");
                 string local = Path.Combine(enlistment.WorkingDirectoryRoot, ".git", "config");
