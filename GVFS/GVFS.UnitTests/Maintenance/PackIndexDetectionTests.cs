@@ -612,7 +612,13 @@ namespace GVFS.UnitTests.Maintenance
         [TestCase(true, 1, false)]
         [TestCase(false, 1, false)]
         [TestCase(true, 0, false)]
-        public void MalformedPackRecoveryRequiresTheOriginalEntryAndRecoveryPolicy(bool recoveryEnabled, int exitCode, bool prefetch = true)
+        [TestCase(true, 1, true, 1)]
+        [TestCase(false, 1, true, 1)]
+        [TestCase(true, 1, true, 2)]
+        [TestCase(false, 1, true, 2)]
+        [TestCase(false, 1, true, 0, true)]
+        public void MalformedPackRecoveryRequiresTheOriginalEntryAndRecoveryPolicy(
+            bool recoveryEnabled, int exitCode, bool prefetch = true, int verificationPhase = 0, bool rewriteFails = false)
         {
             if (!prefetch)
             {
@@ -620,12 +626,24 @@ namespace GVFS.UnitTests.Maintenance
                 this.indexPath = this.AddPair("pack-ordinary");
                 this.files[Path.ChangeExtension(this.indexPath, ".keep")] = Array.Empty<byte>();
             }
-            this.files[Path.ChangeExtension(this.indexPath, ".pack")][0] ^= 1;
+            if (verificationPhase == 0) this.files[Path.ChangeExtension(this.indexPath, ".pack")][0] ^= 1;
             this.SetHealthyMaintenanceResults();
             int writes = 0;
             this.process.SetExpectedCommandResult("-c core.multiPackIndex=true multi-pack-index write ",
-                () => ++writes == 1 ? new GitProcess.Result("", "could not load pack 0", exitCode) : new GitProcess.Result("", "", 0),
+                () => ++writes == 1 && verificationPhase == 0
+                    ? new GitProcess.Result("", "could not load pack 0", exitCode)
+                    : writes > 1 && rewriteFails ? new GitProcess.Result("", "could not load pack 0", 1) : new GitProcess.Result("", "", 0),
                 matchPrefix: true);
+            int verifications = 0;
+            if (verificationPhase > 0)
+            {
+                this.process.SetExpectedCommandResult("-c core.multiPackIndex=true multi-pack-index verify ", () =>
+                {
+                    if (++verifications != verificationPhase) return new GitProcess.Result("", "", 0);
+                    this.files[Path.ChangeExtension(this.indexPath, ".pack")][0] ^= 1;
+                    return new GitProcess.Result("", $"could not load pack 0\npackfile {this.indexPath} does not match index", exitCode);
+                }, matchPrefix: true);
+            }
             this.process.SetExpectedCommandResult("verify-pack ", () => new GitProcess.Result("", "verification failed", 1), matchPrefix: true);
             int restores = 0;
             new DetectionMaintenanceStep(this.context, recoveryEnabled, () => restores++).Execute();
@@ -637,6 +655,10 @@ namespace GVFS.UnitTests.Maintenance
             Assert.That(report["FailureCategory"], Is.EqualTo("InvalidPack"));
             Assert.That(report["PackfileRecoveryEnabled"], Is.EqualTo(recoveryEnabled));
             Assert.That(report["OperationStopped"], Is.EqualTo(exitCode == 0));
+            if (verificationPhase == 0 && !recoveryEnabled && exitCode != 0)
+            {
+                Assert.That(this.process.CommandsRun.Any(command => command.StartsWith("multi-pack-index expire ")), Is.False);
+            }
             Assert.That(this.context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(this.context.Enlistment.GitPackRoot).Status,
                 Is.EqualTo(removed ? PrefetchCheckpointStatus.Empty : PrefetchCheckpointStatus.Blocked));
         }
@@ -654,8 +676,9 @@ namespace GVFS.UnitTests.Maintenance
             this.AssertNoMutation();
         }
 
-        [Test]
-        public void BulkRecoveryCannotDeleteAnyPairWhenAnotherFailureIsIndexOnly()
+        [TestCase(true)]
+        [TestCase(false)]
+        public void BulkRecoveryCannotDeleteAnyPairWhenAnotherFailureIsIndexOnly(bool fixStrongFirst)
         {
             this.files[Path.ChangeExtension(this.indexPath, ".pack")][0] ^= 1;
             string indexOnly = this.AddPair("prefetch-2000-bbb");
@@ -673,6 +696,42 @@ namespace GVFS.UnitTests.Maintenance
             Assert.That(this.files.ContainsKey(indexOnly), Is.True);
             Assert.That(restores, Is.Zero);
             this.AssertNoMutation();
+            this.AddPair(fixStrongFirst ? "prefetch-2000-bbb" : "prefetch-1000-aaa");
+            PrefetchCheckpointDiagnosis remaining = this.context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(this.context.Enlistment.GitPackRoot);
+            Assert.That(remaining.Status, Is.EqualTo(PrefetchCheckpointStatus.Blocked));
+            Assert.That(remaining.Failure.IndexPath, Is.EqualTo(fixStrongFirst ? this.indexPath : indexOnly));
+            this.AddPair(fixStrongFirst ? "prefetch-1000-aaa" : "prefetch-2000-bbb");
+            Assert.That(this.context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(this.context.Enlistment.GitPackRoot).Status,
+                Is.EqualTo(PrefetchCheckpointStatus.EnvelopeChecked));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SelectiveRecoveryCannotClearAnUnrelatedRetainedFailure(bool prefetchTarget)
+        {
+            string retained = this.AddPair("pack-retained");
+            string target = this.AddPair(prefetchTarget ? "prefetch-2000-bbb" : "pack-target");
+            this.files[Path.ChangeExtension(retained, ".pack")][0] ^= 1;
+            this.files[Path.ChangeExtension(target, ".pack")][0] ^= 1;
+            this.context.PackIndexDiagnostics.CheckCandidate(retained);
+            this.SetHealthyMaintenanceResults();
+            int writes = 0;
+            this.process.SetExpectedCommandResult("-c core.multiPackIndex=true multi-pack-index write ",
+                () => ++writes == 1 ? new GitProcess.Result("", $"could not load pack 0\npackfile {target} does not match index", 1)
+                    : new GitProcess.Result("", "", 0), matchPrefix: true);
+            this.process.SetExpectedCommandResult($"verify-pack \"{target}\"",
+                () => new GitProcess.Result("", "verification failed", 1));
+            int restores = 0;
+            new DetectionMaintenanceStep(this.context, true, () => restores++).Execute();
+            Assert.That(this.files.ContainsKey(target), Is.False);
+            Assert.That(this.files.ContainsKey(retained), Is.True);
+            Assert.That(restores, Is.Zero);
+            PrefetchCheckpointDiagnosis checkpoint = this.context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(this.context.Enlistment.GitPackRoot);
+            Assert.That(checkpoint.Status, Is.EqualTo(PrefetchCheckpointStatus.Blocked));
+            Assert.That(checkpoint.Failure.IndexPath, Is.EqualTo(retained));
+            this.AddPair("pack-retained");
+            Assert.That(this.context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(this.context.Enlistment.GitPackRoot).Status,
+                Is.EqualTo(PrefetchCheckpointStatus.EnvelopeChecked));
         }
 
         [TestCase(0)]

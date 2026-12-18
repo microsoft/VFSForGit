@@ -31,7 +31,7 @@ namespace GVFS.Common.Git
     }
 
     /// <summary>
-    /// Retains one negative diagnosis per context, never a positive acceptance record.
+    /// Keeps a primary diagnosis and a superseded weaker diagnosis in one bounded context record.
     /// Content failures require their original assurance. Other failures receive fresh envelope checks.
     /// </summary>
     public sealed class PackIndexDiagnostics
@@ -299,9 +299,8 @@ namespace GVFS.Common.Git
                 }
 
                 ExistingPackIndexDiagnosis original = this.knownFailure.Diagnosis;
-                bool contentFailure = original.Status == ExistingPackIndexStatus.InvalidIndex || original.Status == ExistingPackIndexStatus.PairMismatch;
                 ExistingPackIndexDiagnosis result = this.CheckWithBudget(original.IndexPath, budget,
-                    contentFailure ? original.Level : PackIndexValidationLevel.Envelope);
+                    RequiresStrongRecheck(original) ? original.Level : PackIndexValidationLevel.Envelope);
                 if (!result.IsValid)
                 {
                     if ((result.Status == ExistingPackIndexStatus.MissingIndex || result.Status == ExistingPackIndexStatus.MissingPack)
@@ -310,16 +309,14 @@ namespace GVFS.Common.Git
                         ExistingPackIndexDiagnosis probe = this.ProbeCandidate(original.IndexPath, out bool exists);
                         if (probe == null && !exists)
                         {
-                            this.knownFailure = null;
-                            return null;
+                            return this.ClearKnownAndRecheck(budget);
                         }
                     }
 
                     return result.WithSource(PackIndexDiagnosisSource.KnownFailure);
                 }
 
-                this.knownFailure = null;
-                return null;
+                return this.ClearKnownAndRecheck(budget);
             }
         }
 
@@ -364,8 +361,26 @@ namespace GVFS.Common.Git
                 }
             }
 
-            this.knownFailure = null;
-            return null;
+            string originalPath = this.knownFailure.Diagnosis.IndexPath;
+            long? originalTimestamp = PackfileMaintenanceStep.GetPrefetchTimestamp(Path.GetFileName(originalPath));
+            bool originalCovered = observation.TargetIndexPaths.Contains(originalPath, GVFSPlatform.Instance.Constants.PathComparer)
+                || (observation.MinimumPrefetchTimestamp.HasValue && originalTimestamp.HasValue
+                    && originalTimestamp.Value >= observation.MinimumPrefetchTimestamp.Value
+                    && GVFSPlatform.Instance.Constants.PathComparer.Equals(Path.GetDirectoryName(originalPath), observation.PackRoot));
+            this.knownFailure.Recovery = null;
+            return originalCovered ? this.ClearKnownAndRecheck(budget) : this.RecheckKnownFailure(budget);
+        }
+
+        private ExistingPackIndexDiagnosis ClearKnownAndRecheck(WorkBudget budget)
+        {
+            this.knownFailure = this.knownFailure.Previous;
+            return this.RecheckKnownFailure(budget);
+        }
+
+        private static bool RequiresStrongRecheck(ExistingPackIndexDiagnosis diagnosis)
+        {
+            return diagnosis.Level > PackIndexValidationLevel.Envelope
+                && (diagnosis.Status == ExistingPackIndexStatus.InvalidIndex || diagnosis.Status == ExistingPackIndexStatus.PairMismatch);
         }
 
         private ExistingPackIndexDiagnosis CheckWithBudget(
@@ -402,7 +417,17 @@ namespace GVFS.Common.Git
             {
                 lock (this.diagnosisLock)
                 {
-                    this.knownFailure ??= new NegativeDiagnosis(diagnosis);
+                    if (this.knownFailure == null)
+                    {
+                        this.knownFailure = new NegativeDiagnosis(diagnosis);
+                    }
+                    else if (this.knownFailure.Recovery == null && RequiresStrongRecheck(diagnosis)
+                        && !RequiresStrongRecheck(this.knownFailure.Diagnosis))
+                    {
+                        NegativeDiagnosis previous = GVFSPlatform.Instance.Constants.PathComparer.Equals(
+                            diagnosis.IndexPath, this.knownFailure.Diagnosis.IndexPath) ? this.knownFailure.Previous : this.knownFailure;
+                        this.knownFailure = new NegativeDiagnosis(diagnosis, previous);
+                    }
                 }
             }
         }
@@ -477,8 +502,13 @@ namespace GVFS.Common.Git
 
         private sealed class NegativeDiagnosis
         {
-            public NegativeDiagnosis(ExistingPackIndexDiagnosis diagnosis) => this.Diagnosis = diagnosis;
+            public NegativeDiagnosis(ExistingPackIndexDiagnosis diagnosis, NegativeDiagnosis previous = null)
+            {
+                this.Diagnosis = diagnosis;
+                this.Previous = previous;
+            }
             public ExistingPackIndexDiagnosis Diagnosis { get; }
+            public NegativeDiagnosis Previous { get; }
             public RecoveryObservation Recovery { get; set; }
         }
 
