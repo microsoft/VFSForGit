@@ -1039,6 +1039,7 @@ namespace GVFS.UnitTests.Git
             {
                 fileSystem.OnFileExists = (path) => false;
                 fileSystem.OnOpenFileStream = (path, mode, access) => downloadDestination;
+                fileSystem.OnFlushFileBuffers = _ => { };
 
                 GVFSGitObjects gitObjects = this.CreateTestableGVFSGitObjects(httpObjects, fileSystem);
 

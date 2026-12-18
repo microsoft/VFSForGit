@@ -1,3 +1,4 @@
+using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using Microsoft.Extensions.Options;
@@ -466,7 +467,8 @@ namespace GVFS.Common.Http
                         }
                         catch (Exception e)
                         {
-                            if (response.StreamReadFailed)
+                            FileWriteException.ThrowIfCanceled(e);
+                            if (FileWriteException.IsLocalFailure(e) || response.StreamReadFailed)
                             {
                                 return this.HandleProtocolException(
                                     requestId,
@@ -483,7 +485,9 @@ namespace GVFS.Common.Http
 
                         if (result.HasErrors)
                         {
-                            bool shouldFallBack = response.StreamReadFailed && hasFallbackEndPoint && !useFallbackEndPoint;
+                            FileWriteException.ThrowIfCanceled(result.Error);
+                            bool shouldFallBack = response.StreamReadFailed && hasFallbackEndPoint && !useFallbackEndPoint
+                                && !FileWriteException.IsLocalFailure(result.Error);
                             if (shouldFallBack)
                             {
                                 this.TraceCacheServerFallback(
@@ -519,6 +523,13 @@ namespace GVFS.Common.Http
             ref bool useFallbackEndPoint,
             bool retryOnFailure)
         {
+            FileWriteException.ThrowIfCanceled(error);
+            if (FileWriteException.IsLocalFailure(error))
+            {
+                return new RetryWrapper<GitObjectTaskResult>.CallbackResult(
+                    error, shouldRetry: false, new GitObjectTaskResult(success: false, requestEndPoint), shouldRecordFailure: false);
+            }
+
             bool shouldFallBack = hasFallbackEndPoint && !useFallbackEndPoint;
             if (shouldFallBack)
             {

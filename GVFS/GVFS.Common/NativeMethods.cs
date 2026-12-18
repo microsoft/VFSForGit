@@ -53,10 +53,18 @@ namespace GVFS.Common
                     ThrowLastWin32Exception($"Invalid handle for '{path}'");
                 }
 
-                if (!FlushFileBuffers(fileHandle))
+                if (!FlushFileBuffersNative(fileHandle))
                 {
                     ThrowLastWin32Exception($"Failed to flush buffers for '{path}'");
                 }
+            }
+        }
+
+        public static void FlushFileBuffers(SafeFileHandle fileHandle)
+        {
+            if (!FlushFileBuffersNative(fileHandle))
+            {
+                ThrowLastWin32Exception("Failed to flush file buffers");
             }
         }
 
@@ -208,8 +216,8 @@ namespace GVFS.Common
             string newFileName,
             uint flags);
 
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool FlushFileBuffers(SafeFileHandle hFile);
+        [DllImport("kernel32.dll", EntryPoint = "FlushFileBuffers", SetLastError = true)]
+        private static extern bool FlushFileBuffersNative(SafeFileHandle hFile);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool GetVolumeInformation(

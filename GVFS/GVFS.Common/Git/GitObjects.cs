@@ -12,6 +12,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.ExceptionServices;
 using System.Security;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,6 +33,9 @@ namespace GVFS.Common.Git
         private const string EtwArea = nameof(GitObjects);
         private const string TempPackFolder = "tempPacks";
         private const string TempIdxExtension = ".tempidx";
+        private const int MaxPendingFileCompletions = 4;
+
+        private static readonly SemaphoreSlim IndexCompletionSlots = new SemaphoreSlim(2, 2);
 
         private readonly PhysicalFileSystem fileSystem;
 
@@ -71,14 +75,15 @@ namespace GVFS.Common.Git
                     metadata.Add("Operation", "DownloadAndSaveObjects");
                     metadata.Add("WillRetry", eArgs.WillRetry);
                     eArgs.AddTelemetryMetadata(metadata, "DownloadAndSaveObjects");
+                    string errorMessage = FileWriteException.GetFailureDescription(eArgs.Error);
 
                     if (eArgs.WillRetry)
                     {
-                        this.Tracer.RelatedWarning(10082, metadata, eArgs.Error.ToString(), Keywords.Network | Keywords.Telemetry);
+                        this.Tracer.RelatedWarning(10082, metadata, errorMessage, Keywords.Network | Keywords.Telemetry);
                     }
                     else
                     {
-                        this.Tracer.RelatedError(10083, metadata, eArgs.Error.ToString(), Keywords.Network);
+                        this.Tracer.RelatedError(10083, metadata, errorMessage, Keywords.Network);
                     }
                 },
                 preferBatchedLooseObjects: PreferLooseObjects);
@@ -307,11 +312,16 @@ namespace GVFS.Common.Git
                 flushTask: out flushTask,
                 throwOnError: true);
 
-            flushTask?.Wait();
+            flushTask.GetAwaiter().GetResult();
 
             return fullPath;
         }
 
+        /// <summary>
+        /// Copies the source and transfers stream ownership to the completion task.
+        /// Observe flushTask on both outcomes. It includes flush, close, validation, and cleanup failures.
+        /// A false result means that the synchronous copy failed; FileWriteException identifies local I/O failures.
+        /// </summary>
         public virtual bool TryWriteTempFile(
             ITracer tracer,
             Stream source,
@@ -322,75 +332,107 @@ namespace GVFS.Common.Git
         {
             fileLength = 0;
             flushTask = null;
+            Stream fileStream = null;
             try
             {
-                Stream fileStream = null;
+                fileStream = this.fileSystem.OpenFileStream(
+                    tempFilePath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.Write,
+                    FileShare.Read,
+                    callFlushFileBuffers: false);
 
-                try
+                StreamUtil.CopyToWithBuffer(source, fileStream);
+                fileLength = fileStream.Length;
+                Task completion = this.fileSystem.CompleteFileAsync(fileStream, this.Enlistment.FlushFileBuffersForPacks);
+                fileStream = null;
+                flushTask = this.ValidateCompletedTempFileAsync(tracer, tempFilePath, completion);
+            }
+            catch (Exception ex)
+            {
+                Exception failure = ex is RetryableException || ex is OperationCanceledException
+                    ? ex
+                    : new FileWriteException($"Failed to write '{tempFilePath}'.", ex);
+                if (fileStream != null)
                 {
-                    fileStream = this.fileSystem.OpenFileStream(
-                        tempFilePath,
-                        FileMode.OpenOrCreate,
-                        FileAccess.Write,
-                        FileShare.Read,
-                        callFlushFileBuffers: false); // Any flushing to disk will be done asynchronously
-
-                    StreamUtil.CopyToWithBuffer(source, fileStream);
-                    fileLength = fileStream.Length;
-
-                    if (this.Enlistment.FlushFileBuffersForPacks)
-                    {
-                        // Flush any data buffered in FileStream to the file system
-                        fileStream.Flush();
-
-                        // FlushFileBuffers using FlushAsync
-                        // Do this last to ensure that the stream is not being accessed after it's been disposed
-                        flushTask = fileStream.FlushAsync().ContinueWith((result) => fileStream.Dispose());
-                    }
-                }
-                finally
-                {
-                    if (flushTask == null && fileStream != null)
+                    try
                     {
                         fileStream.Dispose();
                     }
+                    catch (Exception closeException)
+                    {
+                        failure = new AggregateException(failure, new FileWriteException("Failed to close the file.", closeException));
+                    }
                 }
 
+                failure = this.CleanupFailedTempFile(tempFilePath, failure);
+                this.TraceTempFileFailure(tracer, tempFilePath, failure);
+
+                if (throwOnError || ContainsCancellation(failure))
+                {
+                    ExceptionDispatchInfo.Throw(failure);
+                }
+
+                flushTask = Task.FromException(failure);
+                return false;
+            }
+
+            return true;
+        }
+
+        private async Task ValidateCompletedTempFileAsync(ITracer tracer, string tempFilePath, Task completion)
+        {
+            try
+            {
+                await completion.ConfigureAwait(false);
                 this.ValidateTempFile(tempFilePath, tempFilePath);
             }
             catch (Exception ex)
             {
-                if (flushTask != null)
+                Exception failure = ex is RetryableException || ex is FileWriteException || ex is AggregateException || ex is OperationCanceledException
+                    ? ex
+                    : new FileWriteException($"Failed to validate '{tempFilePath}'.", ex);
+                failure = this.CleanupFailedTempFile(tempFilePath, failure);
+                this.TraceTempFileFailure(tracer, tempFilePath, failure);
+                ExceptionDispatchInfo.Throw(failure);
+            }
+        }
+
+        private Exception CleanupFailedTempFile(string tempFilePath, Exception failure, EventMetadata metadata = null, string metadataKey = null)
+        {
+            if (!this.fileSystem.TryDeleteFile(tempFilePath, out Exception cleanupFailure))
+            {
+                if (metadata != null)
                 {
-                    flushTask.Wait();
-                    flushTask = null;
+                    metadata.Add($"{metadataKey}_DeleteFailed", "true");
+                    metadata.Add($"{metadataKey}_DeleteException", cleanupFailure.ToString());
                 }
 
-                this.CleanupTempFile(this.Tracer, tempFilePath);
-
-                if (ex is OperationCanceledException)
-                {
-                    throw;
-                }
-
-                if (tracer != null)
-                {
-                    EventMetadata metadata = CreateEventMetadata(ex);
-                    metadata.Add("tempFilePath", tempFilePath);
-                    tracer.RelatedWarning(10092, metadata, $"{nameof(this.TryWriteTempFile)}: Exception caught while writing temp file", Keywords.Telemetry);
-                }
-
-                if (throwOnError)
-                {
-                    throw;
-                }
-                else
-                {
-                    return false;
-                }
+                return new AggregateException(failure, new FileWriteException($"Failed to delete '{tempFilePath}'.", cleanupFailure));
             }
 
-            return true;
+            return failure;
+        }
+
+        private void TraceTempFileFailure(ITracer tracer, string tempFilePath, Exception failure)
+        {
+            if (tracer != null && (!ContainsCancellation(failure) || FileWriteException.IsLocalFailure(failure)))
+            {
+                EventMetadata metadata = CreateEventMetadata(failure);
+                metadata.Add("tempFilePath", tempFilePath);
+                tracer.RelatedWarning(10092, metadata, $"{nameof(this.TryWriteTempFile)}: Exception caught while writing temp file", Keywords.Telemetry);
+            }
+        }
+
+        private static bool ContainsCancellation(Exception failure)
+        {
+            return FileWriteException.GetCancellation(failure) != null;
+        }
+
+        private static GitProcess.Result WithFileFailure(GitProcess.Result result, Exception failure)
+        {
+            return new GitProcess.Result(
+                result.Output, result.Errors, result.ExitCode, result.OutputTruncated, result.ErrorsTruncated, failure);
         }
 
         public virtual GitProcess.Result IndexTempPackFile(string tempPackPath, GitProcess gitProcess = null)
@@ -441,6 +483,7 @@ namespace GVFS.Common.Git
             string idxPath = Path.ChangeExtension(packfilePath, ".idx");
 
             Exception indexPackException = null;
+            bool publicationAttempted = false;
             try
             {
                 if (gitProcess == null)
@@ -457,6 +500,9 @@ namespace GVFS.Common.Git
                         EventMetadata metadata = CreateEventMetadata(exception);
                         metadata.Add("tempIdxPath", tempIdxPath);
                         this.Tracer.RelatedWarning(10094, metadata, $"{nameof(this.IndexPackFile)}: Failed to cleanup temp idx file after index pack failure");
+                        Exception primaryFailure = result.FailureException ?? new InvalidDataException(result.Errors);
+                        result = WithFileFailure(result, new AggregateException(
+                            primaryFailure, new FileWriteException($"Failed to delete '{tempIdxPath}'.", exception)));
                     }
                 }
                 else
@@ -472,9 +518,11 @@ namespace GVFS.Common.Git
                             metadata.Add("tempIndexPath", tempIdxPath);
                             metadata.Add("error", error);
                             this.Tracer.RelatedWarning(10095, metadata, $"{nameof(this.IndexPackFile)}: Failed to flush temp idx file buffers");
+                            throw new FileWriteException($"{error}: {exception.Message}", exception);
                         }
                     }
 
+                    publicationAttempted = true;
                     this.fileSystem.MoveAndOverwriteFile(tempIdxPath, idxPath);
                 }
 
@@ -492,21 +540,31 @@ namespace GVFS.Common.Git
             {
                 indexPackException = e;
             }
+            catch (AggregateException e)
+            {
+                indexPackException = e;
+            }
 
             EventMetadata failureMetadata = CreateEventMetadata(indexPackException);
             failureMetadata.Add("packfilePath", packfilePath);
             failureMetadata.Add("tempIdxPath", tempIdxPath);
             failureMetadata.Add("idxPath", idxPath);
 
-            this.fileSystem.TryDeleteFile(tempIdxPath, metadataKey: nameof(tempIdxPath), metadata: failureMetadata);
-            this.fileSystem.TryDeleteFile(idxPath, metadataKey: nameof(idxPath), metadata: failureMetadata);
+            Exception failure = new FileWriteException("Failed to complete the pack index.", indexPackException);
+            failure = this.CleanupFailedTempFile(tempIdxPath, failure, failureMetadata, nameof(tempIdxPath));
+            if (publicationAttempted)
+            {
+                failure = this.CleanupFailedTempFile(idxPath, failure, failureMetadata, nameof(idxPath));
+            }
 
+            failureMetadata["Exception"] = failure.ToString();
             this.Tracer.RelatedWarning(10096, failureMetadata, $"{nameof(this.IndexPackFile): Exception caught while trying to index pack file}");
 
             return new GitProcess.Result(
                 string.Empty,
                 indexPackException != null ? indexPackException.Message : "Failed to index pack file",
-                GitProcess.Result.GenericFailureCode);
+                GitProcess.Result.GenericFailureCode,
+                failure);
         }
 
         public virtual string[] ReadPackFileNames(string packFolderPath, string prefixFilter = "")
@@ -586,10 +644,11 @@ namespace GVFS.Common.Git
                 metadata.Add("idxTempPath", sourceIdxPath);
 
                 /* Delete target idx first, to make sure target pack is inaccessible if present. */
-                this.fileSystem.TryDeleteFile(targetIdxPath, metadataKey: nameof(targetIdxPath), metadata: metadata);
-                this.fileSystem.TryDeleteFile(sourceIdxPath, metadataKey: nameof(sourceIdxPath), metadata: metadata);
-                this.fileSystem.TryDeleteFile(sourcePackPath, metadataKey: nameof(sourcePackPath), metadata: metadata);
-                this.fileSystem.TryDeleteFile(targetPackPath, metadataKey: nameof(targetPackPath), metadata: metadata);
+                exception = this.CleanupFailedTempFile(targetIdxPath, exception, metadata, nameof(targetIdxPath));
+                exception = this.CleanupFailedTempFile(sourceIdxPath, exception, metadata, nameof(sourceIdxPath));
+                exception = this.CleanupFailedTempFile(sourcePackPath, exception, metadata, nameof(sourcePackPath));
+                exception = this.CleanupFailedTempFile(targetPackPath, exception, metadata, nameof(targetPackPath));
+                metadata["Exception"] = exception.ToString();
 
                 this.Tracer.RelatedWarning(10098, metadata, $"{nameof(this.TryMovePackAndIdx): Failed to move pack and idx from temp folder}");
 
@@ -600,6 +659,19 @@ namespace GVFS.Common.Git
         }
 
         private bool TryFlushFileBuffers(string path, out Exception exception, out string error)
+        {
+            IndexCompletionSlots.Wait();
+            try
+            {
+                return this.TryCompleteIndexFile(path, out exception, out error);
+            }
+            finally
+            {
+                IndexCompletionSlots.Release();
+            }
+        }
+
+        private bool TryCompleteIndexFile(string path, out Exception exception, out string error)
         {
             error = null;
 
@@ -621,30 +693,30 @@ namespace GVFS.Common.Git
                 }
             }
 
-            bool flushedBuffers = false;
             try
             {
-                GVFSPlatform.Instance.FileSystem.FlushFileBuffers(path);
-                flushedBuffers = true;
+                Stream stream = this.fileSystem.OpenFileStream(
+                    path, FileMode.Open, FileAccess.Write, FileShare.Read, callFlushFileBuffers: false);
+                this.fileSystem.CompleteFileAsync(stream, flushToDisk: true).GetAwaiter().GetResult();
             }
-            catch (Win32Exception e)
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is Win32Exception || e is AggregateException)
             {
                 exception = e;
-                error = "Win32Exception while trying to flush file buffers";
+                error = "Failed to complete the index file";
             }
-
-            if (readOnly)
+            finally
             {
-                Exception setAttributesException;
-                if (!this.TrySetAttributes(path, originalAttributes, out setAttributesException))
+                if (readOnly && !this.TrySetAttributes(path, originalAttributes, out Exception setAttributesException))
                 {
                     EventMetadata metadata = CreateEventMetadata(setAttributesException);
                     metadata.Add("path", path);
                     this.Tracer.RelatedWarning(10099, metadata, $"{nameof(this.TryFlushFileBuffers)}: Failed to re-enable read-only bit");
+                    exception = exception == null ? setAttributesException : new AggregateException(exception, setAttributesException);
+                    error = "Failed to restore index file attributes";
                 }
             }
 
-            return flushedBuffers;
+            return exception == null;
         }
 
         private bool TryGetAttributes(string path, out FileAttributes attributes, out Exception exception)
@@ -740,9 +812,18 @@ namespace GVFS.Common.Git
                 PrefetchPacksDeserializer deserializer = new PrefetchPacksDeserializer(response.Stream);
 
                 string tempPackFolderPath = Path.Combine(this.Enlistment.GitPackRoot, TempPackFolder);
-                this.fileSystem.CreateDirectory(tempPackFolderPath);
+                try
+                {
+                    this.fileSystem.CreateDirectory(tempPackFolderPath);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception)
+                {
+                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(
+                        new FileWriteException("Failed to create the temporary pack directory.", ex), shouldRetry: false);
+                }
 
                 var tempPackOperations = new List<TempPrefetchPackAndIdx>();
+                Queue<(Task Completion, bool HasIndexFallback)> pendingFileCompletions = new Queue<(Task Completion, bool HasIndexFallback)>();
                 // Future: We could manage cancellation of index building tasks if one fails (to stop indexing of later
                 // files if an early one fails), but in practice the first pack file takes the majority of the time and
                 // all the others will finish long before it so there would be no benefit to doing so.
@@ -776,15 +857,17 @@ namespace GVFS.Common.Git
                         data["PackBytes"] = pack.PackStream.Length;
                         activity.RelatedEvent(10101, EventLevel.Informational, "Receiving Pack/Index", data, Keywords.Telemetry);
 
-                        // Write the pack
-                        // If it fails, TryWriteTempFile cleans up the file and we retry the prefetch
+                        // TryWriteTempFile cleans up failed writes. Local failures stop network retries.
                         Task packFlushTask;
+                        WaitForFileCompletionSlot(pendingFileCompletions);
                         if (!this.TryWriteTempFile(activity, pack.PackStream, packTempPath, out packLength, out packFlushTask))
                         {
                             bytesDownloaded += packLength;
+                            exception = GetTaskFailure(packFlushTask);
                             allSucceeded = false;
                             break;
                         }
+                        pendingFileCompletions.Enqueue((packFlushTask, HasIndexFallback: false));
                         var currentOperation = new TempPrefetchPackAndIdx(pack.Timestamp, packName, packTempPath, packFlushTask);
                         tempPackOperations.Add(currentOperation);
                         bytesDownloaded += packLength;
@@ -792,18 +875,29 @@ namespace GVFS.Common.Git
                         if (trustPackIndexes
                             && pack.IndexStream != null)
                         {
+                            WaitForFileCompletionSlot(pendingFileCompletions);
                             if (this.TryWriteTempFile(activity, pack.IndexStream, currentOperation.IndexTempPath, out var indexLength, out var indexFlushTask))
                             {
+                                pendingFileCompletions.Enqueue((indexFlushTask, HasIndexFallback: true));
                                 bytesDownloaded += indexLength;
-                                currentOperation.ReadyTask = Task.WhenAll(currentOperation.ReadyTask, indexFlushTask);
+                                Task indexReadyTask = this.CompleteSuppliedIndexAsync(activity, packTempPath, packFlushTask, indexFlushTask);
+                                currentOperation.ReadyTask = Task.WhenAll(currentOperation.ReadyTask, indexReadyTask);
                                 previousPackTask = AddFinalizationTasks(currentOperation, previousPackTask);
 
                             }
                             else
                             {
                                 bytesDownloaded += indexLength;
+                                exception = GetTaskFailure(indexFlushTask);
+                                if (FileWriteException.IsLocalFailure(exception))
+                                {
+                                    currentOperation.ReadyTask = Task.WhenAll(currentOperation.ReadyTask, indexFlushTask);
+                                    allSucceeded = false;
+                                    break;
+                                }
+
                                 // we can try to build the index ourself, and if it's successful then on the retry we can pick up from that point.
-                                var indexTask = StartPackIndexAsync(activity, packTempPath);
+                                Task indexTask = this.StartPackIndexAsync(activity, packTempPath, packFlushTask);
                                 currentOperation.ReadyTask = Task.WhenAll(currentOperation.ReadyTask, indexTask);
                                 previousPackTask = AddFinalizationTasks(currentOperation, previousPackTask);
 
@@ -817,7 +911,7 @@ namespace GVFS.Common.Git
 
                             // Either we can't trust the index file from the server, or the server didn't provide one, so we will build our own.
                             // For performance, we run the index build in the background while we continue downloading the next pack.
-                            var indexTask = StartPackIndexAsync(activity, packTempPath);
+                            Task indexTask = this.StartPackIndexAsync(activity, packTempPath, packFlushTask);
                             currentOperation.ReadyTask = Task.WhenAll(currentOperation.ReadyTask, indexTask);
                             previousPackTask = AddFinalizationTasks(currentOperation, previousPackTask);
 
@@ -841,6 +935,7 @@ namespace GVFS.Common.Git
                                 {
                                     EventMetadata metadata = CreateEventMetadata(e);
                                     activity.RelatedWarning(10102, metadata, "Failed to read to end of index stream");
+                                    exception = new RetryableException("Failed to read the supplied index.", e);
                                     allSucceeded = false;
                                     break;
                                 }
@@ -850,11 +945,18 @@ namespace GVFS.Common.Git
 
                     responseLoopExitedNormally = true;
                 }
+                catch (Exception ex) when (ex is RetryableException || ex is IOException || ex is UnauthorizedAccessException
+                    || ex is Win32Exception || ex is AggregateException || ex is OperationCanceledException)
+                {
+                    exception = ex;
+                    allSucceeded = false;
+                }
                 finally
                 {
-                    if (!this.WaitForPacks(tempPackOperations, ref latestTimestamp, out exception))
+                    if (!this.WaitForPacks(tempPackOperations, ref latestTimestamp, out Exception completionFailure))
                     {
                         allSucceeded = false;
+                        exception = exception == null ? completionFailure : new AggregateException(exception, completionFailure);
                         if (!responseLoopExitedNormally)
                         {
                             activity.RelatedWarning(10103,
@@ -870,8 +972,10 @@ namespace GVFS.Common.Git
                         }
                     }
 
+                    FileWriteException.ThrowIfCanceled(exception);
+
                     packIndexes.AddRange(tempPackOperations
-                        .Where(x => x.ReadyTask.Status == TaskStatus.RanToCompletion)
+                        .Where(x => x.FinalizationScheduled && x.ReadyTask.Status == TaskStatus.RanToCompletion)
                         .Select(x => x.IdxName));
                 }
 
@@ -885,7 +989,8 @@ namespace GVFS.Common.Git
                 }
                 else
                 {
-                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(exception, shouldRetry: true);
+                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(
+                        exception, shouldRetry: !FileWriteException.IsLocalFailure(exception));
                 }
             }
         }
@@ -893,12 +998,78 @@ namespace GVFS.Common.Git
         private Task AddFinalizationTasks(TempPrefetchPackAndIdx currentOperation, Task previousPackTask)
         {
             currentOperation.ReadyTask = FinalizePackFileAsync(currentOperation, previousPackTask);
+            currentOperation.FinalizationScheduled = true;
             return currentOperation.ReadyTask;
+        }
+
+        private static void WaitForFileCompletionSlot(Queue<(Task Completion, bool HasIndexFallback)> pendingCompletions)
+        {
+            while (true)
+            {
+                int count = pendingCompletions.Count;
+                for (int i = 0; i < count; ++i)
+                {
+                    (Task Completion, bool HasIndexFallback) pending = pendingCompletions.Dequeue();
+                    if (!pending.Completion.IsCompleted)
+                    {
+                        pendingCompletions.Enqueue(pending);
+                    }
+                    else if (GetTaskFailureOrNull(pending.Completion) is Exception failure)
+                    {
+                        AggregateException errors = pending.Completion.Exception;
+                        bool hasRecoveryOwner = pending.HasIndexFallback
+                            && errors?.InnerExceptions.Count == 1
+                            && IsRecoverableIndexFailure(errors.InnerException);
+                        if (!hasRecoveryOwner)
+                        {
+                            ExceptionDispatchInfo.Throw(failure);
+                        }
+                    }
+                }
+
+                if (pendingCompletions.Count < MaxPendingFileCompletions)
+                {
+                    return;
+                }
+
+                Task.WhenAny(pendingCompletions.Select(pending => pending.Completion)).GetAwaiter().GetResult();
+            }
+        }
+
+        private static bool IsRecoverableIndexFailure(Exception failure)
+        {
+            return failure is RetryableException;
+        }
+
+        private async Task CompleteSuppliedIndexAsync(ITracer activity, string packTempPath, Task packCompletion, Task indexCompletion)
+        {
+            try
+            {
+                await indexCompletion.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsRecoverableIndexFailure(ex))
+            {
+                await this.StartPackIndexAsync(activity, packTempPath, packCompletion).ConfigureAwait(false);
+            }
         }
 
         private async Task FinalizePackFileAsync(TempPrefetchPackAndIdx currentOperation, Task previousPackTask)
         {
-            await currentOperation.ReadyTask;
+            Task readyTask = currentOperation.ReadyTask;
+            try
+            {
+                await readyTask.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Await exposes only one failure from WhenAll. Retain all pack and index failures.
+                if (readyTask.Exception != null)
+                {
+                    throw readyTask.Exception;
+                }
+
+                throw;
+            }
             /* Before moving this pack and index from the temp folder to the live pack folder, create a marker
              * file. This file is when getting the latest good pack timestamp to ignore the file.
              * Delete it after the previous pack has finished.
@@ -909,36 +1080,71 @@ namespace GVFS.Common.Git
             string markerFilePath = Path.Combine(
                 this.Enlistment.GitPackRoot,
                 Path.ChangeExtension(currentOperation.PackName, GVFSConstants.InProgressPrefetchMarkerExtension));
-            this.fileSystem.OpenFileStream(markerFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, true)
-                .Dispose();
-            string packDestination = Path.Combine(this.Enlistment.GitPackRoot, currentOperation.PackName);
-            if (!TryMovePackAndIdx(currentOperation.PackTempPath, packDestination, out Exception ex))
+            try
             {
-                this.fileSystem.TryDeleteFile(markerFilePath);
-                throw ex;
+                this.fileSystem.OpenFileStream(markerFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, true)
+                    .Dispose();
+                string packDestination = Path.Combine(this.Enlistment.GitPackRoot, currentOperation.PackName);
+                if (!TryMovePackAndIdx(currentOperation.PackTempPath, packDestination, out Exception ex))
+                {
+                    throw this.CleanupFailedTempFile(markerFilePath, ex);
+                }
             }
-            await previousPackTask;
-            this.fileSystem.DeleteFile(markerFilePath);
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception || ex is AggregateException)
+            {
+                throw new FileWriteException("Failed to publish the pack and index.", ex);
+            }
+
+            await previousPackTask.ConfigureAwait(false);
+            try
+            {
+                this.fileSystem.DeleteFile(markerFilePath);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception)
+            {
+                throw new FileWriteException("Failed to remove the prefetch marker.", ex);
+            }
         }
 
-        private Task StartPackIndexAsync(ITracer activity, string packTempPath)
+        private async Task StartPackIndexAsync(ITracer activity, string packTempPath, Task packCompletion)
         {
-            var indexTask = Task.Run(() =>
+            await packCompletion.ConfigureAwait(false);
+            await Task.Run(() =>
             {
                 // GitProcess only permits one process per instance at a time, so we need to duplicate it to run the index build in parallel.
                 // This is safe because each process is only accessing the pack file we direct it to which is not yet part
                 // of the enlistment.
-                GitProcess gitProcessForIndex = new GitProcess(this.Enlistment);
-                if (this.TryBuildIndex(activity, packTempPath, out var _, gitProcessForIndex))
+                GitProcess gitProcessForIndex = this.Enlistment.CreateGitProcess();
+                if (!this.TryBuildIndex(activity, packTempPath, out GitProcess.Result result, gitProcessForIndex))
                 {
-                    return;
+                    if (result.FailureException != null)
+                    {
+                        ExceptionDispatchInfo.Throw(result.FailureException);
+                    }
+
+                    throw new InvalidDataException("Failed to build the pack index: " + result.Errors);
                 }
-                else
-                {
-                    throw new InvalidDataException();
-                }
-            });
-            return indexTask;
+            }).ConfigureAwait(false);
+        }
+
+        private static Exception GetTaskFailure(Task task)
+        {
+            return GetTaskFailureOrNull(task)
+                ?? throw new InvalidOperationException("A failed write must provide a failed completion task.");
+        }
+
+        private static Exception GetTaskFailureOrNull(Task task)
+        {
+            try
+            {
+                task.GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                return task.Exception ?? ex;
+            }
+
+            return null;
         }
 
         private bool WaitForPacks(List<TempPrefetchPackAndIdx> tempPacks, ref long latestTimestamp, out Exception exception)
@@ -962,6 +1168,11 @@ namespace GVFS.Common.Git
                     catch (Exception ex)
                     {
                         exceptions.Add(ex);
+                        anyFailed = true;
+                    }
+                    if (!tempPack.FinalizationScheduled && tempPack.ReadyTask.Status == TaskStatus.RanToCompletion)
+                    {
+                        exceptions.Add(new RetryableException("Pack finalization did not start."));
                         anyFailed = true;
                     }
                     if (!anyFailed)
@@ -1006,6 +1217,9 @@ namespace GVFS.Common.Git
                     }
 
                     errorMetadata.Add("deletedBadPack", "false");
+                    Exception primaryFailure = result.FailureException ?? new InvalidDataException(result.Errors);
+                    result = WithFileFailure(result, new AggregateException(
+                        primaryFailure, new FileWriteException($"Failed to delete '{packFullPath}'.", exception)));
                 }
 
                 errorMetadata.Add("Operation", nameof(this.TryBuildIndex));
@@ -1131,10 +1345,19 @@ namespace GVFS.Common.Git
             }
             else
             {
-                GitProcess.Result result = this.TryAddPackFile(responseData.Stream, unpackObjects, gitProcess);
+                GitProcess.Result result;
+                try
+                {
+                    result = this.TryAddPackFile(responseData.Stream, unpackObjects, gitProcess);
+                }
+                catch (Exception ex) when (FileWriteException.IsLocalFailure(ex) && !ContainsCancellation(ex))
+                {
+                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(ex, shouldRetry: false);
+                }
                 if (result.ExitCodeIsFailure)
                 {
-                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(new InvalidOperationException("Could not add pack file: " + result.Errors), shouldRetry: false);
+                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(
+                        result.FailureException ?? new InvalidOperationException("Could not add pack file: " + result.Errors), shouldRetry: false);
                 }
             }
 
@@ -1145,7 +1368,14 @@ namespace GVFS.Common.Git
         {
             GitProcess.Result result;
 
-            this.fileSystem.CreateDirectory(this.Enlistment.GitPackRoot);
+            try
+            {
+                this.fileSystem.CreateDirectory(this.Enlistment.GitPackRoot);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is Win32Exception)
+            {
+                throw new FileWriteException("Failed to create the pack directory.", ex);
+            }
 
             if (unpackObjects)
             {
@@ -1212,6 +1442,7 @@ namespace GVFS.Common.Git
             /// A task indicating the files at <see cref="PackTempPath"> and <see cref="IndexTempPath"/> are ready.
             /// </summary>
             public Task ReadyTask { get; set; }
+            public bool FinalizationScheduled { get; set; }
         }
     }
 }

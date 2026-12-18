@@ -1,5 +1,6 @@
 ﻿using GVFS.Common.FileSystem;
 using GVFS.Common.Tracing;
+using Microsoft.Win32.SafeHandles;
 using System;
 
 namespace GVFS.UnitTests.Mock.FileSystem
@@ -7,6 +8,7 @@ namespace GVFS.UnitTests.Mock.FileSystem
     public class MockPlatformFileSystem : IPlatformFileSystem
     {
         public bool SupportsFileMode { get; set; } = true;
+        public Action<SafeFileHandle> OnFlushFileBuffers { get; set; }
 
         public LogRetentionDirectory OpenLogRetentionDirectory(string path)
         {
@@ -16,6 +18,16 @@ namespace GVFS.UnitTests.Mock.FileSystem
         public void FlushFileBuffers(string path)
         {
             throw new NotSupportedException();
+        }
+
+        public void FlushFileBuffers(SafeFileHandle fileHandle)
+        {
+            if (this.OnFlushFileBuffers == null)
+            {
+                throw new NotSupportedException();
+            }
+
+            this.OnFlushFileBuffers(fileHandle);
         }
 
         public void MoveAndOverwriteFile(string sourceFileName, string destinationFilename)

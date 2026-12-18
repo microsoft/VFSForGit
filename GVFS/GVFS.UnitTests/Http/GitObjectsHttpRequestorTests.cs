@@ -1,4 +1,5 @@
 using GVFS.Common;
+using GVFS.Common.FileSystem;
 using GVFS.Common.Git;
 using GVFS.Common.Http;
 using GVFS.Common.Tracing;
@@ -308,6 +309,103 @@ namespace GVFS.UnitTests.Http
             requestor.RequestUris[0].AbsoluteUri.ShouldEqual(EndpointCacheServerUrl + "/gvfs/objects");
             requestor.RequestUris[1].AbsoluteUri.ShouldEqual(GlobalCacheServerUrl + "/gvfs/objects");
             RetryCircuitBreaker.ConsecutiveFailures.ShouldEqual(0);
+        }
+
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        [TestCase(true, false)]
+        [TestCase(true, true)]
+        public void LocalCompletionFailureDoesNotRetryOrFallBack(bool failRead, bool throwFailure)
+        {
+            TestGitObjectsHttpRequestor requestor = this.CreateRequestor(maxRetries: 1);
+            if (failRead)
+            {
+                requestor.EnqueueResponse(new ThrowingReadStream());
+            }
+            else
+            {
+                requestor.EnqueueResponse(HttpStatusCode.OK);
+            }
+            Exception expectedFailure = null;
+
+            RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.InvocationResult result = requestor.TryDownloadObjects(
+                new[] { "0123456789abcdef" },
+                onSuccess: (tryCount, response) =>
+                {
+                    Exception sourceFailure = null;
+                    if (failRead)
+                    {
+                        try
+                        {
+                            response.Stream.ReadByte();
+                        }
+                        catch (IOException ex)
+                        {
+                            sourceFailure = ex;
+                        }
+                    }
+
+                    FileWriteException localFailure = new FileWriteException("local completion failed", new IOException("quota exceeded"));
+                    expectedFailure = sourceFailure == null ? localFailure : new AggregateException(sourceFailure, localFailure);
+                    if (throwFailure)
+                    {
+                        throw expectedFailure;
+                    }
+
+                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(expectedFailure, shouldRetry: false);
+                },
+                onFailure: null,
+                preferBatchedLooseObjects: false);
+
+            Assert.That(result.Succeeded, Is.False);
+            Assert.That(result.Error, Is.SameAs(expectedFailure));
+            Assert.That(requestor.RequestUris, Has.Count.EqualTo(1));
+            Assert.That(requestor.TestTracer.RelatedEventNames, Does.Not.Contain("CacheServerFallback"));
+            Assert.That(RetryCircuitBreaker.ConsecutiveFailures, Is.Zero);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void MixedCancellationPreservesAllCausesWithoutFallback(bool throwFailure)
+        {
+            TestGitObjectsHttpRequestor requestor = this.CreateRequestor(maxRetries: 1);
+            requestor.EnqueueResponse(new ThrowingReadStream());
+            CancellationToken token = new CancellationToken(canceled: true);
+
+            OperationCanceledException failure = Assert.Catch<OperationCanceledException>(() => requestor.TryDownloadObjects(
+                new[] { "0123456789abcdef" },
+                onSuccess: (tryCount, response) =>
+                {
+                    Exception sourceFailure = null;
+                    try
+                    {
+                        response.Stream.ReadByte();
+                    }
+                    catch (IOException ex)
+                    {
+                        sourceFailure = ex;
+                    }
+
+                    AggregateException combined = new AggregateException(
+                        sourceFailure,
+                        new OperationCanceledException("download canceled", token),
+                        new FileWriteException("local cleanup failed", new IOException("device unavailable")));
+                    if (throwFailure)
+                    {
+                        throw combined;
+                    }
+
+                    return new RetryWrapper<GitObjectsHttpRequestor.GitObjectTaskResult>.CallbackResult(combined, shouldRetry: false);
+                },
+                onFailure: null,
+                preferBatchedLooseObjects: false));
+
+            Assert.That(failure.CancellationToken, Is.EqualTo(token));
+            Assert.That(failure.InnerException, Is.TypeOf<AggregateException>());
+            Assert.That(failure.ToString(), Does.Contain("download canceled").And.Contain("local cleanup failed").And.Contain("device unavailable"));
+            Assert.That(requestor.RequestUris, Has.Count.EqualTo(1));
+            Assert.That(requestor.TestTracer.RelatedEventNames, Does.Not.Contain("CacheServerFallback"));
+            Assert.That(RetryCircuitBreaker.ConsecutiveFailures, Is.Zero);
         }
 
         [TestCase]
