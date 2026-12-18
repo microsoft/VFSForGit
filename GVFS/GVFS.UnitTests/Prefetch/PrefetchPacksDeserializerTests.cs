@@ -73,6 +73,103 @@ namespace GVFS.UnitTests.Prefetch
             Assert.That(Consume(stream), Is.EqualTo(2));
         }
 
+        [TestCase(1, -1L)]
+        [TestCase(1, 0L)]
+        [TestCase(2, -1L)]
+        [TestCase(2, 0L)]
+        public void TerminalStreamingPackKeepsFinitePredecessorsAligned(int packCount, long absentLength)
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, Enumerable.Range(1, packCount).Select(value => (long)value).ToArray(), withIndexes: false);
+            byte[] bytes = response.ToArray();
+            int lastHeader = 8 + ((packCount - 1) * 124);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(lastHeader + 8), long.MaxValue);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(lastHeader + 16), absentLength);
+            using ShortReadStream stream = new ShortReadStream(bytes);
+            int received = 0;
+            foreach (PrefetchPacksDeserializer.PackAndIndex pair in new PrefetchPacksDeserializer(stream).EnumeratePacks())
+            {
+                Assert.That(pair.DeclaredPackLength, Is.EqualTo(received == packCount - 1 ? (long?)null : 100L));
+                Assert.That(pair.IndexStream, Is.Null);
+                using MemoryStream pack = new MemoryStream();
+                pair.PackStream.CopyTo(pack);
+                Assert.That(pack.ToArray(), Is.EqualTo(PackForTimestamp(pair.Timestamp)));
+                pair.VerifyPayloadsConsumed();
+                received++;
+            }
+            Assert.That(received, Is.EqualTo(packCount));
+        }
+
+        [TestCase(2, -1L)]
+        [TestCase(2, 0L)]
+        [TestCase(1, 1L)]
+        public void RejectsStreamingLengthWithoutATerminalAbsentIndex(int packCount, long indexLength)
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, Enumerable.Range(1, packCount).Select(value => (long)value).ToArray(), withIndexes: false);
+            byte[] bytes = response.ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(16), long.MaxValue);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(24), indexLength);
+            using MemoryStream stream = new MemoryStream(bytes);
+            Assert.Throws<PrefetchFramingException>(() => Consume(stream));
+            Assert.That(stream.Position, Is.EqualTo(32L));
+        }
+
+        [TestCase(long.MaxValue - 1, -1L, 32L)]
+        [TestCase(long.MaxValue - 1, 0L, 32L)]
+        [TestCase(long.MaxValue - 64, -1L, 132L)]
+        [TestCase(long.MaxValue - 64, 0L, 132L)]
+        public void NearSentinelFiniteLengthsDoNotUseStreamingMode(long packLength, long indexLength, long positionAtFailure)
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, new long[] { 1 }, withIndexes: false);
+            byte[] bytes = response.ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(16), packLength);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(24), indexLength);
+            using MemoryStream stream = new MemoryStream(bytes);
+            Assert.Throws<PrefetchFramingException>(() => Consume(stream));
+            Assert.That(stream.Position, Is.EqualTo(positionAtFailure));
+        }
+
+        [Test]
+        public void StreamingConsumptionRequiresAPositiveCountTransportEofRead()
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, new long[] { 1 }, withIndexes: false);
+            byte[] bytes = response.ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(16), long.MaxValue);
+            using MemoryStream stream = new MemoryStream(bytes);
+            using IEnumerator<PrefetchPacksDeserializer.PackAndIndex> packs = new PrefetchPacksDeserializer(stream).EnumeratePacks().GetEnumerator();
+            Assert.That(packs.MoveNext(), Is.True);
+            PrefetchPacksDeserializer.PackAndIndex pair = packs.Current;
+            Assert.That(pair.PackStream.CanSeek, Is.False);
+            Assert.Throws<NotSupportedException>(() => pair.PackStream.Seek(0, SeekOrigin.End));
+            Assert.Throws<NotSupportedException>(() => pair.PackStream.Position = 100);
+            Assert.That(pair.PackStream.Read(Array.Empty<byte>(), 0, 0), Is.Zero);
+            Assert.Throws<PrefetchFramingException>(() => pair.VerifyPayloadsConsumed());
+
+            pair.PackStream.ReadExactly(new byte[100]);
+            Assert.That(pair.PackStream.Read(Array.Empty<byte>(), 0, 0), Is.Zero);
+            Assert.Throws<PrefetchFramingException>(() => pair.VerifyPayloadsConsumed());
+            Assert.That(pair.PackStream.Read(new byte[1], 0, 1), Is.Zero);
+            pair.VerifyPayloadsConsumed();
+            Assert.That(packs.MoveNext(), Is.False);
+        }
+
+        [Test]
+        public void StreamingTransportFailureDoesNotEstablishEof()
+        {
+            using MemoryStream response = new MemoryStream();
+            this.WriteToSpecs(response, new long[] { 1 }, withIndexes: false);
+            byte[] bytes = response.ToArray();
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(16), long.MaxValue);
+            using FailedEofReadStream stream = new FailedEofReadStream(bytes);
+            using IEnumerator<PrefetchPacksDeserializer.PackAndIndex> packs = new PrefetchPacksDeserializer(stream).EnumeratePacks().GetEnumerator();
+            Assert.That(packs.MoveNext(), Is.True);
+            Assert.Throws<IOException>(() => packs.Current.PackStream.CopyTo(Stream.Null));
+            Assert.Throws<PrefetchFramingException>(() => packs.Current.VerifyPayloadsConsumed());
+        }
+
         [TestCase(1L)]
         [TestCase(0L)]
         public void RejectsDuplicateAndDecreasingTimestamps(long secondTimestamp)
@@ -175,6 +272,14 @@ namespace GVFS.UnitTests.Prefetch
         {
             public ShortReadStream(byte[] data) : base(data) { }
             public override int Read(byte[] buffer, int offset, int count) => base.Read(buffer, offset, Math.Min(count, 1));
+        }
+
+        private sealed class FailedEofReadStream : MemoryStream
+        {
+            public FailedEofReadStream(byte[] data) : base(data) { }
+            public override int Read(byte[] buffer, int offset, int count) => count > 0 && this.Position == this.Length
+                ? throw new IOException("Transport failed before EOF.")
+                : base.Read(buffer, offset, count);
         }
 
         private static readonly byte[] PrefetchPackExpectedHeader

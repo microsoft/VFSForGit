@@ -890,7 +890,8 @@ namespace GVFS.Common.Git
                         data["uniqueId"] = pack.UniqueId;
                         data["ResponseId"] = response.ResponseId;
                         data["RequestId"] = requestId;
-                        data["PackBytes"] = pack.PackStream.Length;
+                        data["PackBytes"] = pack.DeclaredPackLength ?? -1;
+                        data["PackLengthKnown"] = pack.DeclaredPackLength.HasValue;
                         activity.RelatedEvent(10101, EventLevel.Informational, "Receiving Pack/Index", data, Keywords.Telemetry);
 
                         // TryWriteTempFile cleans up failed writes. Local failures stop network retries.

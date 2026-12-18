@@ -56,9 +56,15 @@ namespace GVFS.Common.NetworkStreams
                     throw new PrefetchFramingException("Invalid prefetch pack or index length.");
                 }
 
+                bool readPackToEnd = packLength == long.MaxValue;
+                if (readPackToEnd && i != packCount - 1)
+                {
+                    throw new PrefetchFramingException("An EOF-delimited prefetch pack must be last.");
+                }
+
                 try
                 {
-                    declaredLength = checked(declaredLength + NumPackHeaderBytes + packLength + Math.Max(indexLength, 0));
+                    declaredLength = checked(declaredLength + NumPackHeaderBytes + (readPackToEnd ? 0 : packLength) + Math.Max(indexLength, 0));
                 }
                 catch (OverflowException)
                 {
@@ -74,12 +80,14 @@ namespace GVFS.Common.NetworkStreams
 
                 previousTimestamp = timestamp;
 
-                using (Stream packData = new RestrictedStream(this.source, packLength, requireExactLength: true))
+                using (Stream packData = readPackToEnd
+                    ? new EndOfResponseStream(this.source)
+                    : new RestrictedStream(this.source, packLength, requireExactLength: true))
                 using (Stream indexData = indexLength > 0 ? new RestrictedStream(this.source, indexLength, requireExactLength: true) : null)
                 {
                     PackAndIndex pair = new PackAndIndex(packData, indexData, timestamp)
                     {
-                        ValidateEndOfResponse = i == packCount - 1 ? this.ValidateEndOfResponse : null,
+                        ValidateEndOfResponse = i == packCount - 1 && !readPackToEnd ? this.ValidateEndOfResponse : null,
                     };
                     yield return pair;
                     pair.VerifyPayloadsConsumed();
@@ -143,6 +151,36 @@ namespace GVFS.Common.NetworkStreams
             }
         }
 
+        private sealed class EndOfResponseStream : RestrictedStream
+        {
+            public EndOfResponseStream(Stream source)
+                : base(source, long.MaxValue)
+            {
+            }
+
+            public bool ReachedEndOfResponse { get; private set; }
+            public override bool CanSeek => false;
+            public override long Length => throw new NotSupportedException();
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                if (count > 0 && this.Position == long.MaxValue)
+                {
+                    throw new PrefetchFramingException("The EOF-delimited prefetch pack exceeds the supported range.");
+                }
+
+                int received = base.Read(buffer, offset, count);
+                if (count > 0 && received == 0)
+                {
+                    this.ReachedEndOfResponse = true;
+                }
+
+                return received;
+            }
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        }
+
         public class PackAndIndex
         {
             private bool payloadsVerified;
@@ -156,6 +194,7 @@ namespace GVFS.Common.NetworkStreams
             }
 
             public Stream PackStream { get; }
+            public long? DeclaredPackLength => this.PackStream is EndOfResponseStream ? null : this.PackStream.Length;
             public Stream IndexStream { get; }
             public long Timestamp { get; }
             public string UniqueId { get; }
@@ -168,7 +207,10 @@ namespace GVFS.Common.NetworkStreams
                     return;
                 }
 
-                if (this.PackStream.Position != this.PackStream.Length
+                bool packConsumed = this.PackStream is EndOfResponseStream responseStream
+                    ? responseStream.ReachedEndOfResponse
+                    : this.PackStream.Position == this.PackStream.Length;
+                if (!packConsumed
                     || (this.IndexStream != null && this.IndexStream.Position != this.IndexStream.Length))
                 {
                     throw new PrefetchFramingException("The declared pack and index payloads must be fully consumed.");
