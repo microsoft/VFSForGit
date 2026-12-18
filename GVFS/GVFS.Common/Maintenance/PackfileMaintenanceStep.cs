@@ -129,7 +129,7 @@ namespace GVFS.Common.Maintenance
                 string multiPackIndexLockPath = Path.Combine(this.Context.Enlistment.GitPackRoot, MultiPackIndexLock);
                 this.Context.FileSystem.TryDeleteFile(multiPackIndexLockPath);
 
-                // Read the recovery kill switch while the repo is open. When disabled, we still detect and
+                // Read the recovery kill switch before the first step. When disabled, we still detect and
                 // report corrupt packs but do not delete anything.
                 bool recoveryEnabled = this.IsPackfileRecoveryEnabled();
 
@@ -197,17 +197,17 @@ namespace GVFS.Common.Maintenance
 
         /// <summary>
         /// Reads the <c>gvfs.enable-packfile-recovery</c> kill switch. Virtual so unit tests can
-        /// override it; the LibGit2 invoker is null in tests, in which case recovery defaults to enabled.
+        /// override it; the config reader is null in tests, in which case recovery defaults to enabled.
         /// </summary>
         protected virtual bool IsPackfileRecoveryEnabled()
         {
-            LibGit2RepoInvoker repoInvoker = this.Context.Repository.LibGit2RepoInvoker;
-            if (repoInvoker == null)
+            GitRepo repository = this.Context.Repository;
+            if (repository.ConfigReader == null)
             {
                 return GVFSConstants.GitConfig.EnablePackfileRecoveryDefault;
             }
 
-            return repoInvoker.GetConfigBoolOrDefault(
+            return repository.GetConfigBoolOrDefault(
                 GVFSConstants.GitConfig.EnablePackfileRecovery,
                 GVFSConstants.GitConfig.EnablePackfileRecoveryDefault);
         }

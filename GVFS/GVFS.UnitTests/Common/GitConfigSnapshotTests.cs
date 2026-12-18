@@ -5,6 +5,7 @@ using GVFS.Tests.Should;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 
 namespace GVFS.UnitTests.Common
 {
@@ -59,6 +60,62 @@ namespace GVFS.UnitTests.Common
             value.ShouldBeNull();
             Assert.That(snapshot.GetValues("gvfs.test-bare"), Is.EqualTo(new string?[] { null }));
             snapshot.TryGetValue("gvfs.absent", out value).ShouldBeFalse();
+        }
+
+        [TestCase]
+        public void SubsectionKeysKeepTheirCaseAndOtherPartsIgnoreIt()
+        {
+            GitConfigSnapshot snapshot = GitConfigSnapshot.FromEntries(new Dictionary<string, List<string>>
+            {
+                { "probe.MiXed Sub.key", new List<string> { "mixed" } },
+                { "probe.oldsub.key", new List<string> { "old" } },
+                { "probe.\u00fc.k", new List<string> { "non-ascii" } },
+            });
+
+            snapshot.TryGetValue("PROBE.MiXed Sub.KEY", out string? mixed).ShouldBeTrue();
+            mixed.ShouldEqual("mixed");
+            snapshot.TryGetValue("probe.mixed sub.key", out _).ShouldBeFalse();
+            snapshot.TryGetValue("probe.OldSub.key", out _).ShouldBeFalse();
+            snapshot.TryGetValue("Probe.\u00fc.K", out string? nonAscii).ShouldBeTrue();
+            nonAscii.ShouldEqual("non-ascii");
+        }
+
+        [TestCase("gvfs.a.b.c.key", "gvfs.a.b.c.key")]
+        [TestCase("GVFS.Sub.KEY", "gvfs.Sub.key")]
+        [TestCase("url.https://example.com/.insteadOf", "url.https://example.com/.insteadof")]
+        [TestCase("Probe..Key", "probe..key")]
+        [TestCase("probe.a\rb.k", "probe.a\rb.k")]
+        public void NamesNormalizeTheSectionAndKeyOnly(string name, string expected)
+        {
+            GitConfigSnapshot.NormalizeName(name).ShouldEqual(expected);
+        }
+
+        [TestCase(".key")]
+        [TestCase("section.")]
+        [TestCase("section")]
+        [TestCase("sec_tion.key")]
+        [TestCase("section.1key")]
+        [TestCase("section.ke_y")]
+        [TestCase("section.sub\nline.key")]
+        [TestCase("section.sub\0nul.key")]
+        public void InvalidNamesAreRejectedAndReadAsUnset(string name)
+        {
+            Assert.Throws<ArgumentException>(() => GitConfigSnapshot.NormalizeName(name));
+            GitConfigSnapshot.Empty.TryGetValue(name, out _).ShouldBeFalse();
+            GitConfigSnapshot.Empty.GetValues(name).Count.ShouldEqual(0);
+        }
+
+        [TestCase]
+        public void GitPatternsMatchOnlyTheRequestedNamesIncludingRegexCharacters()
+        {
+            const string Subsection = "a.b*c+(d)|[e]{f}?^$\\ g\u00fc";
+            Regex pattern = new Regex(GitConfigSnapshot.CreateGitPattern(new[] { "Probe." + Subsection + ".Key", "gvfs.test" }));
+
+            pattern.IsMatch("probe." + Subsection + ".key").ShouldBeTrue();
+            pattern.IsMatch("gvfs.test").ShouldBeTrue();
+            pattern.IsMatch("probe.aXb*c+(d)|[e]{f}?^$\\ g\u00fc.key").ShouldBeFalse();
+            pattern.IsMatch("probe.abbbc.key").ShouldBeFalse();
+            pattern.IsMatch("gvfs.test.extra").ShouldBeFalse();
         }
     }
 }

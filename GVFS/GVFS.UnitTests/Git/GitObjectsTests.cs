@@ -115,7 +115,11 @@ namespace GVFS.UnitTests.Git
 
             requestor.Streams.Enqueue(new MemoryStream(new byte[] { 0 }));
             requestor.Streams.Enqueue(new MemoryStream(new byte[] { 0 }));
-            using GitRepo repository = new GitRepo(tracer, enlistment, fileSystem, () => new DisabledPrefetchConfigRepo(tracer));
+            using GitRepo repository = new GitRepo(tracer, TestGitConfigReader.FromValues(tracer, new Dictionary<string, string>
+            {
+                { GVFSConstants.GitConfig.TrustPackIndexes, "false" },
+                { GVFSConstants.GitConfig.ValidatePrefetchPacks, "false" },
+            }));
             PrefetchStep step = new PrefetchStep(new GVFSContext(tracer, fileSystem, repository, enlistment), objects, requireCacheLock: false);
             Assert.That(step.TryPrefetchCommitsAndTrees(out string _, process), Is.False);
             Assert.That(objects.IndexCalls, Is.Zero);
@@ -359,7 +363,11 @@ namespace GVFS.UnitTests.Git
 
             requestor.Streams.Enqueue(new MemoryStream(new byte[] { 0 }));
             requestor.Streams.Enqueue(new MemoryStream(new byte[] { 0 }));
-            using GitRepo repository = new GitRepo(tracer, enlistment, fileSystem, () => new DisabledPrefetchConfigRepo(tracer));
+            using GitRepo repository = new GitRepo(tracer, TestGitConfigReader.FromValues(tracer, new Dictionary<string, string>
+            {
+                { GVFSConstants.GitConfig.TrustPackIndexes, "false" },
+                { GVFSConstants.GitConfig.ValidatePrefetchPacks, "false" },
+            }));
             PrefetchStep step = new PrefetchStep(new GVFSContext(tracer, fileSystem, repository, enlistment), objects, requireCacheLock: false);
             Assert.That(step.TryPrefetchCommitsAndTrees(out string _, enlistment.CreateGitProcess()), Is.False);
             Assert.That(requestor.Requests.Skip(2).All(uri => uri.Query == "?lastPackTimestamp=5"), Is.True);
@@ -2163,12 +2171,6 @@ namespace GVFS.UnitTests.Git
                 }
                 return await base.ReadAsync(buffer, cancellationToken);
             }
-        }
-
-        private sealed class DisabledPrefetchConfigRepo : MockLibGit2Repo
-        {
-            public DisabledPrefetchConfigRepo(ITracer tracer) : base(tracer) { }
-            public override bool? GetConfigBool(string key) => false;
         }
 
         private sealed class IndexFailureStream : MemoryStream

@@ -34,28 +34,58 @@ namespace GVFS.UnitTests.Maintenance
         [TestCase(false, false)]
         [TestCase(true, true)]
         [TestCase(true, false)]
-        public void PrefetchForwardsTheConfiguredContentGate(bool? enabled, bool trustIndexes)
+        [TestCase(null, null)]
+        [TestCase(false, null)]
+        [TestCase(true, null)]
+        public void PrefetchForwardsTheConfiguredContentGate(bool? enabled, bool? trustIndexes)
         {
             using MockTracer tracer = new MockTracer();
             MockGitProcess process = new MockGitProcess();
-            process.SetExpectedCommandResult(LibGit2Repo.GetConfigBoolArguments("gvfs.validate-prefetch-packs"),
-                () => new GitProcess.Result(enabled?.ToString().ToLowerInvariant() ?? "", "", enabled.HasValue ? 0 : 1));
-            process.SetExpectedCommandResult(LibGit2Repo.GetConfigBoolArguments("gvfs.trust-pack-indexes"),
-                () => new GitProcess.Result(trustIndexes.ToString().ToLowerInvariant(), "", 0));
             MockGVFSEnlistment enlistment = new MockGVFSEnlistment(process);
             Mock<PhysicalFileSystem> fileSystem = new Mock<PhysicalFileSystem>();
-            using GitRepo repository = new GitRepo(tracer, enlistment, fileSystem.Object, () => new PrefetchConfigRepo(tracer, enabled, trustIndexes));
+            Dictionary<string, string> values = new Dictionary<string, string>();
+            if (enabled.HasValue) values.Add(GVFSConstants.GitConfig.ValidatePrefetchPacks, enabled.Value.ToString());
+            if (trustIndexes.HasValue) values.Add(GVFSConstants.GitConfig.TrustPackIndexes, trustIndexes.Value.ToString());
+            using GitRepo repository = new GitRepo(tracer, TestGitConfigReader.FromValues(tracer, values));
+            bool expectedTrust = trustIndexes ?? GVFSConstants.GitConfig.TrustPackIndexesDefault;
             Mock<GitObjects> objects = new Mock<GitObjects>(tracer, enlistment, null, fileSystem.Object);
             objects.Setup(value => value.ReadPackFileNames(It.IsAny<string>(), It.IsAny<string>())).Returns(Array.Empty<string>());
             List<string> indexes = new List<string>();
             objects.Setup(value => value.TryDownloadPrefetchPacks(
-                process, -1, trustIndexes, out indexes, enabled ?? false)).Returns(false);
+                process, -1, expectedTrust, out indexes, enabled ?? false)).Returns(false);
             GVFSContext context = new GVFSContext(tracer, fileSystem.Object, repository, enlistment);
             PrefetchStep step = new PrefetchStep(context, objects.Object, requireCacheLock: false);
 
             Assert.That(step.TryPrefetchCommitsAndTrees(out string _, process), Is.False);
             objects.Verify(value => value.TryDownloadPrefetchPacks(
-                process, -1, trustIndexes, out indexes, enabled ?? false), Times.Once);
+                process, -1, expectedTrust, out indexes, enabled ?? false), Times.Once);
+        }
+
+        [TestCase(GVFSConstants.GitConfig.TrustPackIndexes)]
+        [TestCase(GVFSConstants.GitConfig.ValidatePrefetchPacks)]
+        [Category(CategoryConstants.ExceptionExpected)]
+        public void PrefetchRejectsInvalidConfigurationInsteadOfUsingDefaults(string key)
+        {
+            using MockTracer tracer = new MockTracer();
+            MockGitProcess process = new MockGitProcess();
+            MockGVFSEnlistment enlistment = new MockGVFSEnlistment(process);
+            Mock<PhysicalFileSystem> fileSystem = new Mock<PhysicalFileSystem>();
+            Dictionary<string, string> values = new Dictionary<string, string>
+            {
+                { GVFSConstants.GitConfig.TrustPackIndexes, "true" },
+                { GVFSConstants.GitConfig.ValidatePrefetchPacks, "false" },
+            };
+            values[key] = "invalid";
+            using GitRepo repository = new GitRepo(tracer, TestGitConfigReader.FromValues(tracer, values));
+            Mock<GitObjects> objects = new Mock<GitObjects>(tracer, enlistment, null, fileSystem.Object);
+            objects.Setup(value => value.ReadPackFileNames(It.IsAny<string>(), It.IsAny<string>())).Returns(Array.Empty<string>());
+            PrefetchStep step = new PrefetchStep(
+                new GVFSContext(tracer, fileSystem.Object, repository, enlistment), objects.Object, requireCacheLock: false);
+            List<string> indexes = null;
+
+            Assert.Throws<InvalidDataException>(() => step.TryPrefetchCommitsAndTrees(out string _, process));
+            objects.Verify(value => value.TryDownloadPrefetchPacks(
+                It.IsAny<GitProcess>(), It.IsAny<long>(), It.IsAny<bool>(), out indexes, It.IsAny<bool>()), Times.Never);
         }
 
         [Test]
@@ -76,24 +106,6 @@ namespace GVFS.UnitTests.Maintenance
         {
             public TestPrefetchStep(GVFSContext context, GitObjects objects) : base(context, objects, requireCacheLock: false) { }
             public void RunMaintenance() => base.PerformMaintenance();
-        }
-
-        private sealed class PrefetchConfigRepo : MockLibGit2Repo
-        {
-            private readonly bool? enabled;
-            private readonly bool trustIndexes;
-
-            public PrefetchConfigRepo(ITracer tracer, bool? enabled, bool trustIndexes) : base(tracer)
-            {
-                this.enabled = enabled;
-                this.trustIndexes = trustIndexes;
-            }
-
-            public override bool? GetConfigBool(string key)
-            {
-                return key == "gvfs.validate-prefetch-packs" ? this.enabled
-                    : key == "gvfs.trust-pack-indexes" ? this.trustIndexes : null;
-            }
         }
 
         [TestCase]
