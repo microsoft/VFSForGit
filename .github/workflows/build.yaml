@@ -347,7 +347,6 @@ jobs:
     needs: validate
     uses: ./.github/workflows/upgrade-tests.yaml
     with:
-      skip: ${{ needs.validate.outputs.skip }}
       broker_only: true
       git_version: ${{ needs.validate.outputs.git_version }}
 

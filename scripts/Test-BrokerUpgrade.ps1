@@ -512,10 +512,194 @@ function Assert-ExpectedFailure([scriptblock]$Action, [string]$Context) {
     if (-not $rejected) { throw "The negative self-test passed: $Context" }
 }
 
+function Remove-WorkflowComment([string]$Line) {
+    $single = $false
+    $double = $false
+    for ($index = 0; $index -lt $Line.Length; ++$index) {
+        $character = $Line[$index]
+        if ($double -and $character -eq '\') { ++$index; continue }
+        if (-not $double -and $character -eq "'") {
+            if ($single -and $index + 1 -lt $Line.Length -and $Line[$index + 1] -eq "'") { ++$index; continue }
+            $single = -not $single
+        } elseif (-not $single -and $character -eq '"') {
+            $double = -not $double
+        } elseif (-not $single -and -not $double -and $character -eq '#' -and
+            ($index -eq 0 -or [char]::IsWhiteSpace($Line[$index - 1]))) {
+            return $Line.Substring(0, $index).TrimEnd()
+        }
+    }
+    if ($single -or $double) { throw 'Unsupported multiline or unterminated workflow scalar.' }
+    return $Line.TrimEnd()
+}
+
+function Read-RepositoryWorkflowJob([string]$Yaml, [string]$Name, [bool]$ParseSteps = $false) {
+    $pattern = '(?ms)^  ' + [regex]::Escape($Name) + ':[ \t]*(?:#[^\r\n]*)?\r?\n(?<body>.*?)(?=^  [A-Za-z0-9_-]+:|\z)'
+    $jobs = [regex]::Matches($Yaml, $pattern)
+    if ($jobs.Count -ne 1) { throw "Missing, duplicate, or unsupported workflow job: $Name" }
+    $job = @{ Properties = @{}; With = @{}; Steps = [Collections.Generic.List[object]]::new() }
+    $section = $null
+    $step = $null
+    $nested = $false
+    $literalIndent = -1
+    foreach ($raw in ($jobs[0].Groups['body'].Value -split '\r?\n')) {
+        $indent = $raw.Length - $raw.TrimStart(' ').Length
+        if ($literalIndent -ge 0 -and ($indent -gt $literalIndent -or -not $raw.Trim())) {
+            if ($ParseSteps -and $step -and $step.ContainsKey('run') -and $step.run -eq '|' -and
+                $raw -match '(Build-BrokerUpgradeTests|Test-BrokerUpgrade)\.ps1') {
+                throw 'Required broker commands must use the supported single-line run form.'
+            }
+            continue
+        }
+        $literalIndent = -1
+        $line = Remove-WorkflowComment $raw
+        if (-not $line.Trim()) { continue }
+        if ($line.Contains("`t")) { throw 'Tabs are unsupported in workflow mappings.' }
+        if ($line -match '^    (?<key>[A-Za-z][A-Za-z0-9_-]*):[ ]*(?<value>.*)$') {
+            if ($section -eq 'steps') { throw 'Job fields after steps are unsupported.' }
+            $key = $Matches.key
+            $value = $Matches.value.Trim()
+            if ($job.Properties.ContainsKey($key)) { throw "Duplicate job property: $key" }
+            $job.Properties[$key] = $value
+            $section = $key
+            if ($key -eq 'steps' -and $value) { throw 'Inline workflow step collections are unsupported.' }
+        } elseif ($section -eq 'steps') {
+            if (-not $ParseSteps) { continue }
+            if ($line -match '^    - (?<key>[A-Za-z][A-Za-z0-9_-]*):[ ]*(?<value>.*)$') {
+                $step = @{}
+                $job.Steps.Add($step)
+            } elseif ($line -notmatch '^      (?<key>[A-Za-z][A-Za-z0-9_-]*):[ ]*(?<value>.*)$') {
+                if ($nested -and $line -match '^        [A-Za-z][A-Za-z0-9_-]*:[ ]*[^|>&*].*$') { continue }
+                throw 'Unsupported broker step mapping or indentation.'
+            }
+            if (-not $step) { throw 'A broker step property has no step.' }
+            $key = $Matches.key
+            $value = $Matches.value.Trim()
+            if ($step.ContainsKey($key)) { throw "Duplicate step property: $key" }
+            if ($value -match '^[>&*]') { throw 'Folded, tagged, or aliased step values are unsupported.' }
+            $step[$key] = $value
+            $nested = $key -in @('with', 'env') -and -not $value
+            if ($value -eq '|') { $literalIndent = 6 }
+        } elseif ($section -eq 'with' -and $line -match '^      (?<key>[A-Za-z][A-Za-z0-9_-]*):[ ]*(?<value>.*)$') {
+            if ($job.With.ContainsKey($Matches.key)) { throw 'Duplicate reusable workflow input.' }
+            $job.With[$Matches.key] = $Matches.value.Trim()
+        } elseif ($line -notmatch '^      [ A-Za-z0-9_-]+:[ ]*.*$') {
+            throw 'Unsupported job mapping or indentation.'
+        }
+    }
+    return $job
+}
+
+function Assert-BrokerWorkflowContract([string]$CallerYaml, [string]$ReusableYaml) {
+    $caller = Read-RepositoryWorkflowJob $CallerYaml 'broker_upgrade_tests'
+    $broker = Read-RepositoryWorkflowJob $ReusableYaml 'broker_upgrade_test' $true
+    $result = Read-RepositoryWorkflowJob $CallerYaml 'result'
+    if ($caller.Properties.needs -ne 'validate' -or $caller.With.broker_only -ne 'true' -or
+        $caller.Properties.uses -ne './.github/workflows/upgrade-tests.yaml' -or
+        $caller.With.ContainsKey('skip') -or $caller.Properties.ContainsKey('if') -or
+        $caller.Properties.ContainsKey('continue-on-error')) {
+        throw 'The broker caller must select an unconditional, independent broker execution.'
+    }
+    if ($broker.Properties.if -ne 'inputs.broker_only' -or $broker.Properties.ContainsKey('continue-on-error')) {
+        throw 'The only broker job selector must be the caller-proven broker_only input.'
+    }
+    if ($result.Properties.needs -notmatch '^\[[A-Za-z0-9_, ]+\]$' -or
+        'broker_upgrade_tests' -notin @($result.Properties.needs.Trim('[', ']') -split ',' | ForEach-Object Trim)) {
+        throw 'The final result job must require broker execution.'
+    }
+    $build = [Collections.Generic.List[object]]::new()
+    $selfTest = [Collections.Generic.List[object]]::new()
+    $scenario = [Collections.Generic.List[object]]::new()
+    foreach ($step in $broker.Steps) {
+        if (-not $step.ContainsKey('run')) { continue }
+        $command = $step.run
+        $required = $null
+        if ($command -eq 'src\scripts\Build-BrokerUpgradeTests.ps1') {
+            $required = $build
+        } elseif ($command -eq 'src\scripts\Test-BrokerUpgrade.ps1 -SelfTest') {
+            $required = $selfTest
+        } elseif ($command -match '^src\\scripts\\Test-BrokerUpgrade\.ps1(?: |$)' -and
+            $command -notmatch '(?i)(?:^| )-(CollectLogsOnly|SelfTest)(?:[: ]|$)') {
+            if ($command -ne 'src\scripts\Test-BrokerUpgrade.ps1 -BuildDirectory out\BrokerUpgrade -Scenario ${{ matrix.scenario }}') {
+                throw 'Unsupported broker scenario command.'
+            }
+            $required = $scenario
+        }
+        if ($null -ne $required) {
+            if ($step.ContainsKey('if') -or $step.ContainsKey('continue-on-error')) {
+                throw 'A required broker step is conditional or allows failure.'
+            }
+            $required.Add($step)
+        }
+    }
+    if ($build.Count -ne 1 -or $selfTest.Count -ne 1 -or $scenario.Count -ne 1) {
+        throw 'Require exactly one installer build, one self-test, and one real scenario step.'
+    }
+}
+
 function Invoke-PureGateSelfTests {
     $root = Join-Path (Split-Path $PSScriptRoot -Parent) ('.broker-pure-tests-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $root | Out-Null
     try {
+        $sourceRoot = Split-Path $PSScriptRoot -Parent
+        $callerYaml = [IO.File]::ReadAllText((Join-Path $sourceRoot '.github\workflows\build.yaml'))
+        $reusableYaml = [IO.File]::ReadAllText((Join-Path $sourceRoot '.github\workflows\upgrade-tests.yaml'))
+        Assert-BrokerWorkflowContract $callerYaml $reusableYaml
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract ($callerYaml.Replace('      broker_only: true',
+                "      skip: stale-release-result`n      broker_only: true")) $reusableYaml
+        } 'Release cache forwarded to broker'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace(
+                '    if: inputs.broker_only', "    if: inputs.broker_only && inputs.skip == ''"))
+        } 'prior-run broker reuse'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace(
+                '      run: src\scripts\Build-BrokerUpgradeTests.ps1',
+                "      if: false`n      run: src\scripts\Build-BrokerUpgradeTests.ps1"))
+        } 'conditionally skipped broker installer build'
+        $scenarioCommand = 'src\scripts\Test-BrokerUpgrade.ps1 -BuildDirectory out\BrokerUpgrade -Scenario ${{ matrix.scenario }}'
+        $scenarioLine = '      run: ' + $scenarioCommand
+        $scenarioName = '    - name: Run real standard-user broker upgrade'
+        $scenarioPattern = '(?ms)^    - name: Run real standard-user broker upgrade\r?\n.*?(?=^    - |\z)'
+        $withoutScenario = [regex]::Replace($reusableYaml, $scenarioPattern, '')
+        if ($withoutScenario -eq $reusableYaml) { throw 'The scenario regression fixture did not match.' }
+        Assert-ExpectedFailure { Assert-BrokerWorkflowContract $callerYaml $withoutScenario } 'removed scenario with collection intact'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace($scenarioLine, "$scenarioLine -CollectLogsOnly"))
+        } 'collection-only scenario'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace($scenarioLine, "      # run: $scenarioCommand"))
+        } 'commented scenario run'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace($scenarioName,
+                "    - if: false # a real inline step gate`n      name: Run real standard-user broker upgrade"))
+        } 'inline if before required scenario'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace($scenarioName,
+                "    - continue-on-error: true`n      name: Run real standard-user broker upgrade"))
+        } 'required scenario allows failure'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract ($callerYaml.Replace(', broker_upgrade_tests]', ']')) $reusableYaml
+        } 'result drops broker dependency'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ([regex]::Replace($reusableYaml,
+                '(?ms)^    - name: Run safe broker script gate tests\r?\n.*?(?=^    - |\z)', ''))
+        } 'required self-test removed'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace(
+                '      run: src\scripts\Build-BrokerUpgradeTests.ps1', '      # run: src\scripts\Build-BrokerUpgradeTests.ps1'))
+        } 'commented installer build'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract ($callerYaml.Replace('  broker_upgrade_tests:',
+                "  broker_upgrade_tests:`n    if: false")) $reusableYaml
+        } 'conditional broker caller job'
+        Assert-ExpectedFailure {
+            Assert-BrokerWorkflowContract $callerYaml ($reusableYaml.Replace('    if: inputs.broker_only',
+                "    if: inputs.broker_only`n    continue-on-error: true"))
+        } 'broker job allows failure'
+        Assert-BrokerWorkflowContract $callerYaml ([regex]::Replace($reusableYaml,
+            '(?m)^' + [regex]::Escape($scenarioLine) + '\r?$', "$scenarioLine # legitimate trailing comment"))
+
         $fixtureSid = 'S-1-5-21-1-2-3-1003'
         $protected = New-TestAcl $fixtureSid $true
         Assert-TestAcl $protected (New-TestAcl $fixtureSid $true)
@@ -728,7 +912,7 @@ function Invoke-PureGateSelfTests {
             throw 'The diagnostic artifact boundary or live-writer copy failed.'
         }
         & (Join-Path $PSScriptRoot 'Build-BrokerUpgradeTests.ps1') -SelfTest
-        Write-Host 'PASS: protected ACLs/owners/inheritance, client hashes, task/nonce gates, SCM stop, warning paths, archives, and artifact boundaries.'
+        Write-Host 'PASS: broker execution graph, protected ACLs/owners/inheritance, client hashes, task/nonce gates, SCM stop, warnings, archives, and artifacts.'
     } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 }
 

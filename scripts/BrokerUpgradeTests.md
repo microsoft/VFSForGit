@@ -4,6 +4,9 @@ The `Broker Upgrade Tests` caller depends only on validation.
 It does not use installers or test artifacts from the Release build.
 The existing Release upgrade scenarios remain separate.
 The release pipeline still builds Release only.
+Broker jobs never reuse previous runs.
+The Release/FT skip value does not gate broker steps, even when it names a successful run.
+A successful broker job must build both installers and execute its real-logon scenario.
 
 Each broker scenario uses its own disposable `windows-2025` VM.
 `Build-BrokerUpgradeTests.ps1` builds two unsigned Debug installers from the same source.

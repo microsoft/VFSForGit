@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       skip:
-        description: 'URL of a previous successful run; if non-empty, all steps are skipped'
+        description: 'Previous successful Release run; applies only to the Release installer scenarios'
         required: false
         type: string
         default: ''
@@ -457,33 +457,20 @@ jobs:
         scenario: [unmounted, mounted]
 
     steps:
-    - name: Skip this job if there is a previous successful run
-      if: inputs.skip != ''
-      id: skip
-      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-      with:
-        script: |
-          core.info(`Skipping: There already is a successful run: ${{ inputs.skip }}`)
-          return true
-
     - name: Checkout source
-      if: steps.skip.outputs.result != 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: src
 
     - name: Install .NET SDK
-      if: steps.skip.outputs.result != 'true'
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         global-json-file: src/global.json
 
     - name: Add MSBuild to PATH
-      if: steps.skip.outputs.result != 'true'
       uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
 
     - name: Download and install Microsoft Git independently
-      if: steps.skip.outputs.result != 'true'
       shell: pwsh
       env:
         GITHUB_TOKEN: ${{ github.token }}
@@ -504,27 +491,24 @@ jobs:
         if ($process.ExitCode -ne 0) { throw "Git installation failed: $($process.ExitCode)" }
 
     - name: Run safe broker script gate tests
-      if: steps.skip.outputs.result != 'true'
       shell: pwsh
       run: src\scripts\Test-BrokerUpgrade.ps1 -SelfTest
 
     - name: Build two distinct Debug installers and the test-only client
-      if: steps.skip.outputs.result != 'true'
       shell: pwsh
       run: src\scripts\Build-BrokerUpgradeTests.ps1
 
     - name: Run real standard-user broker upgrade
-      if: steps.skip.outputs.result != 'true'
       shell: pwsh
       run: src\scripts\Test-BrokerUpgrade.ps1 -BuildDirectory out\BrokerUpgrade -Scenario ${{ matrix.scenario }}
 
     - name: Collect broker diagnostics into the workspace
-      if: always() && steps.skip.outputs.result != 'true'
+      if: always()
       shell: pwsh
       run: src\scripts\Test-BrokerUpgrade.ps1 -BuildDirectory out\BrokerUpgrade -Scenario ${{ matrix.scenario }} -CollectLogsOnly -LogDirectory broker-logs
 
     - name: Upload broker test logs
-      if: always() && steps.skip.outputs.result != 'true'
+      if: always()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: BrokerUpgradeTest_Logs_${{ matrix.scenario }}
