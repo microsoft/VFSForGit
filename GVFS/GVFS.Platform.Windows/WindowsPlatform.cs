@@ -443,6 +443,11 @@ namespace GVFS.Platform.Windows
                 return false;
             }
 
+            return this.TryUpdateGitCommandHookConfig(context, hookName, commandHookPath, out errorMessage);
+        }
+
+        public override bool TryUpdateGitCommandHookConfig(GVFSContext context, string hookName, string commandHookPath, out string errorMessage)
+        {
             if (!HooksInstaller.TryHooksInstallationAction(
                 () => WindowsGitHooksInstaller.CreateHookCommandConfig(context, hookName, commandHookPath),
                 out errorMessage))
