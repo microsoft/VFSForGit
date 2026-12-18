@@ -187,9 +187,11 @@ namespace GVFS.Virtualization.Projection
 
         public void BuildProjectionFromPath(ITracer tracer, string indexPath)
         {
+            long generation = this.ProjectionGeneration;
             using (FileStream indexStream = new FileStream(indexPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, IndexFileStreamBufferSize))
             {
                 this.indexParser.RebuildProjection(tracer, indexStream);
+                this.builtProjectionGeneration = generation;
             }
         }
 
@@ -1977,12 +1979,14 @@ namespace GVFS.Virtualization.Projection
 
         private void CopyIndexFileAndBuildProjection()
         {
+            long generation = this.ProjectionGeneration;
             this.context.FileSystem.CopyFile(this.indexPath, this.projectionIndexBackupPath, overwrite: true);
-            this.BuildProjection();
+            this.BuildProjection(generation);
         }
 
-        private void BuildProjection()
+        private void BuildProjection(long? requestedGeneration = null)
         {
+            long generation = requestedGeneration ?? this.ProjectionGeneration;
             this.SetProjectionInvalid(false);
 
             using (ITracer tracer = this.context.Tracer.StartActivity(10693, "ParseGitIndex", EventLevel.Informational))
@@ -1992,6 +1996,7 @@ namespace GVFS.Virtualization.Projection
                     try
                     {
                         this.indexParser.RebuildProjection(tracer, indexStream);
+                        this.builtProjectionGeneration = generation;
                     }
                     catch (Exception e)
                     {

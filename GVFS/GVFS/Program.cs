@@ -89,6 +89,7 @@ namespace GVFS
             rootCommand.Add(DehydrateVerb.CreateCommand());
             rootCommand.Add(DiagnoseVerb.CreateCommand());
             rootCommand.Add(HealthVerb.CreateCommand());
+            rootCommand.Add(InspectVerb.CreateCommand());
             rootCommand.Add(LogVerb.CreateCommand());
             rootCommand.Add(MountVerb.CreateCommand());
             rootCommand.Add(PrefetchVerb.CreateCommand());
