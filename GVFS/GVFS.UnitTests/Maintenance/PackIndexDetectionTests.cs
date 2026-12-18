@@ -678,9 +678,13 @@ namespace GVFS.UnitTests.Maintenance
 
         [TestCase(true)]
         [TestCase(false)]
-        public void BulkRecoveryCannotDeleteAnyPairWhenAnotherFailureIsIndexOnly(bool fixStrongFirst)
+        [TestCase(true, true)]
+        [TestCase(false, true)]
+        public void BulkRecoveryCannotDeleteAnyPairWhenAnotherFailureIsIndexOnly(bool fixStrongFirst, bool ordinaryWeak = false)
         {
-            this.files[Path.ChangeExtension(this.indexPath, ".pack")][0] ^= 1;
+            string weakName = ordinaryWeak ? "pack-ordinary-weak" : "prefetch-1000-aaa";
+            string weakIndex = ordinaryWeak ? this.AddPair(weakName) : this.indexPath;
+            this.files[Path.ChangeExtension(weakIndex, ".pack")][0] ^= 1;
             string indexOnly = this.AddPair("prefetch-2000-bbb");
             this.files[indexOnly][^1] ^= 1;
             this.SetHealthyMaintenanceResults();
@@ -688,19 +692,24 @@ namespace GVFS.UnitTests.Maintenance
             this.process.SetExpectedCommandResult("-c core.multiPackIndex=true multi-pack-index write ",
                 () => ++writes == 1 ? new GitProcess.Result("", "could not load pack 0", 1) : new GitProcess.Result("", "", 0),
                 matchPrefix: true);
-            this.process.SetExpectedCommandResult("verify-pack ", () => new GitProcess.Result("", "verification failed", 1), matchPrefix: true);
+            this.process.SetExpectedCommandResult("verify-pack ", () => new GitProcess.Result("", "", 0), matchPrefix: true);
+            this.process.SetExpectedCommandResult($"verify-pack \"{weakIndex}\"",
+                () => new GitProcess.Result("", "verification failed", 1));
+            this.process.SetExpectedCommandResult($"verify-pack \"{indexOnly}\"",
+                () => new GitProcess.Result("", "verification failed", 1));
             int restores = 0;
             new DetectionMaintenanceStep(this.context, true, () => restores++).Execute();
             Assert.That(this.files.ContainsKey(this.indexPath), Is.True);
             Assert.That(this.files.ContainsKey(Path.ChangeExtension(this.indexPath, ".pack")), Is.True);
             Assert.That(this.files.ContainsKey(indexOnly), Is.True);
+            Assert.That(this.files.ContainsKey(weakIndex), Is.True);
             Assert.That(restores, Is.Zero);
             this.AssertNoMutation();
-            this.AddPair(fixStrongFirst ? "prefetch-2000-bbb" : "prefetch-1000-aaa");
+            this.AddPair(fixStrongFirst ? "prefetch-2000-bbb" : weakName);
             PrefetchCheckpointDiagnosis remaining = this.context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(this.context.Enlistment.GitPackRoot);
             Assert.That(remaining.Status, Is.EqualTo(PrefetchCheckpointStatus.Blocked));
-            Assert.That(remaining.Failure.IndexPath, Is.EqualTo(fixStrongFirst ? this.indexPath : indexOnly));
-            this.AddPair(fixStrongFirst ? "prefetch-1000-aaa" : "prefetch-2000-bbb");
+            Assert.That(remaining.Failure.IndexPath, Is.EqualTo(fixStrongFirst ? weakIndex : indexOnly));
+            this.AddPair(fixStrongFirst ? weakName : "prefetch-2000-bbb");
             Assert.That(this.context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(this.context.Enlistment.GitPackRoot).Status,
                 Is.EqualTo(PrefetchCheckpointStatus.EnvelopeChecked));
         }
