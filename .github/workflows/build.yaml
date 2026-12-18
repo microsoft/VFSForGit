@@ -32,10 +32,17 @@ jobs:
     runs-on: windows-2025
     name: Validation
     outputs:
-      skip: ${{ steps.check.outputs.result }}
+      skip: ${{ steps.reuse.outputs.url }}
       coverage: ${{ env.AotMsCodeCoverageInstrumentation }}
 
     steps:
+    - name: Checkout source
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Test validation skip logic
+      shell: pwsh
+      run: node --test .github\workflows\scripts\validation-skip.test.cjs
+
     - name: Look for prior successful runs
       id: check
       if: github.event_name == 'push'
@@ -69,20 +76,33 @@ jobs:
             const workflow_id = run.workflow_id;
             const head_sha = run.head_sha;
             const tree_id = run.head_commit.tree_id;
+            if (!Number.isSafeInteger(workflow_id) || workflow_id <= 0 ||
+                typeof head_sha !== 'string' || !head_sha ||
+                typeof tree_id !== 'string' || !tree_id) {
+              core.warning('Prior run lookup returned incomplete source metadata; build and tests will run.')
+              return ''
+            }
 
             /*
              * If the given workflow run was itself a "skip" run that references another
              * run, follow the chain to find the deepest *actual* successful, non-skipped
              * run, so we don't end up pointing at a chain of skip-runs.
              */
-            const SKIP_NOTICE_RE = /^Skipping: There already is a successful run: (.+)$/
-            const RUN_URL_RE = /\/actions\/runs\/(\d+)/
+            const SKIP_NOTICE_RE = /^Skipping: There already is a successful run: ([\s\S]*)$/
+            const runUrlPrefix = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/`
+            const isRunUrl = (url) => typeof url === 'string' &&
+              url === url.trim() && url.startsWith(runUrlPrefix) &&
+              /^[1-9]\d*$/.test(url.slice(runUrlPrefix.length))
             const MAX_CHAIN_LENGTH = 10
             async function resolveSkipChain(initialRunId, initialRunUrl) {
               let currentRunId = initialRunId
               let currentRunUrl = initialRunUrl
               console.log(`Resolving skip chain starting at ${currentRunUrl}`)
               for (let i = 0; i < MAX_CHAIN_LENGTH; i++) {
+                if (!isRunUrl(currentRunUrl)) {
+                  core.warning('Prior run lookup returned an invalid run URL; build and tests will run.')
+                  return ''
+                }
                 let referencedUrl = null
                 try {
                   const { data: jobsData } = await github.rest.actions.listJobsForWorkflowRun({
@@ -109,24 +129,23 @@ jobs:
                     }
                   }
                 } catch (e) {
-                  console.log(`Failed to inspect ${currentRunUrl}: ${e.message}; cannot verify reuse`)
+                  core.warning(`Prior-run lookup failed for ${currentRunUrl}: ${e?.message ?? String(e)}; build and tests will run`)
                   return ''
                 }
 
-                if (!referencedUrl) {
+                if (referencedUrl === null) {
                   console.log(`${currentRunUrl} is not a skip-run; using it as the resolved run`)
                   return currentRunUrl
                 }
 
                 console.log(`${currentRunUrl} is a skip-run referencing ${referencedUrl}; following the chain`)
 
-                const idMatch = referencedUrl.match(RUN_URL_RE)
-                if (!idMatch) {
-                  console.log(`Could not parse a run ID from ${referencedUrl}; stopping chain resolution`)
+                if (!isRunUrl(referencedUrl)) {
+                  core.warning(`Invalid prior-run URL: ${referencedUrl}; build and tests will run`)
                   return ''
                 }
 
-                const referencedId = Number(idMatch[1])
+                const referencedId = referencedUrl.slice(runUrlPrefix.length)
                 let referencedRun
                 try {
                   const response = await github.rest.actions.getWorkflowRun({
@@ -136,11 +155,13 @@ jobs:
                   })
                   referencedRun = response.data
                 } catch (e) {
-                  console.log(`Could not fetch referenced run ${referencedUrl}: ${e.message}; stopping chain resolution`)
+                  core.warning(`Prior-run lookup failed for ${referencedUrl}: ${e?.message ?? String(e)}; build and tests will run`)
                   return ''
                 }
 
-                if (referencedRun.status !== 'completed' || referencedRun.conclusion !== 'success') {
+                if (referencedRun.status !== 'completed' || referencedRun.conclusion !== 'success' ||
+                    !isRunUrl(referencedRun.html_url) ||
+                    referencedRun.html_url !== referencedUrl || String(referencedRun.id) !== referencedId) {
                   console.log(`Referenced run ${referencedUrl} is no longer usable (status=${referencedRun.status}, conclusion=${referencedRun.conclusion}); stopping chain resolution`)
                   return ''
                 }
@@ -190,25 +211,42 @@ jobs:
               }
 
               if (run.status === 'completed' && run.conclusion === 'success') {
+                if (!isRunUrl(run.html_url) || run.html_url !== `${runUrlPrefix}${run.id}`) {
+                  core.warning(`Invalid prior-run URL: ${run.html_url}; build and tests will run`)
+                  return ''
+                }
                 console.log(`Found previous successful run at ${run.html_url} (head_sha=${run.head_sha}, tree_id=${run.head_commit?.tree_id})`)
                 const resolvedUrl = await resolveSkipChain(run.id, run.html_url)
-                if (!resolvedUrl) continue
+                if (!isRunUrl(resolvedUrl)) return ''
                 core.notice(`Skipping: There already is a successful run: ${resolvedUrl}`)
                 return resolvedUrl
               }
             }
+            core.info('No earlier successful run is available; build and tests will run.')
             return ''
           } catch (e) {
-            core.error(e)
-            core.warning(e)
+            core.warning(`Prior-run lookup failed: ${e?.message ?? String(e)}; build and tests will run`)
+            return ''
           }
 
-    - name: Checkout source
-      if: steps.check.outputs.result == ''
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Validate prior successful run
+      id: reuse
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        PRIOR_SUCCESS_URL: ${{ steps.check.outputs.result }}
+      with:
+        script: |
+          const url = process.env.PRIOR_SUCCESS_URL
+          const prefix = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/`
+          const valid = typeof url === 'string' && url === url.trim() && url.startsWith(prefix) &&
+            /^[1-9]\d*$/.test(url.slice(prefix.length))
+          core.setOutput('url', valid ? url : '')
+          if (valid) core.info(`Skipping: There already is a successful run: ${url}`)
+          else if (url) core.warning('Invalid prior-run URL; build and tests will run')
+          return valid
 
     - name: Validate Microsoft Git version
-      if: steps.check.outputs.result == ''
+      if: steps.reuse.outputs.result != 'true'
       shell: pwsh
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -219,7 +257,7 @@ jobs:
         Write-Host ::notice title=Validation::Using microsoft/git version $env:GIT_VERSION
 
     - name: Download microsoft/git installers
-      if: steps.check.outputs.result == ''
+      if: steps.reuse.outputs.result != 'true'
       shell: cmd
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -227,7 +265,7 @@ jobs:
         gh release download %GIT_VERSION% --repo microsoft/git --pattern "Git*.exe" --dir MicrosoftGit
 
     - name: Create Git install script
-      if: steps.check.outputs.result == ''
+      if: steps.reuse.outputs.result != 'true'
       shell: cmd
       run: |
         >MicrosoftGit\install.bat (
@@ -254,7 +292,7 @@ jobs:
         )
 
     - name: Upload microsoft/git installers
-      if: steps.check.outputs.result == ''
+      if: steps.reuse.outputs.result != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: MicrosoftGit
@@ -275,13 +313,19 @@ jobs:
 
     steps:
     - name: Skip this job if there is a previous successful run
-      if: needs.validate.outputs.skip != ''
       id: skip
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        PRIOR_SUCCESS_URL: ${{ needs.validate.outputs.skip }}
       with:
         script: |
-          core.info(`Skipping: There already is a successful run: ${{ needs.validate.outputs.skip }}`)
-          return true
+          const url = process.env.PRIOR_SUCCESS_URL
+          const prefix = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/`
+          const valid = typeof url === 'string' && url === url.trim() && url.startsWith(prefix) &&
+            /^[1-9]\d*$/.test(url.slice(prefix.length))
+          if (valid) core.info(`Skipping: There already is a successful run: ${url}`)
+          else if (url) core.warning('Invalid prior-run URL; build and tests will run')
+          return valid
 
     - name: Checkout source
       if: steps.skip.outputs.result != 'true'

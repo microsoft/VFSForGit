@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       skip:
-        description: 'URL of a previous successful run; if non-empty, all steps are skipped'
+        description: 'URL of a previous successful run in this repository; a valid URL skips the steps'
         required: false
         type: string
         default: ''
@@ -38,13 +38,19 @@ jobs:
 
     steps:
     - name: Skip this job if there is a previous successful run
-      if: inputs.skip != ''
       id: skip
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        PRIOR_SUCCESS_URL: ${{ inputs.skip }}
       with:
         script: |
-          core.info(`Skipping: There already is a successful run: ${{ inputs.skip }}`)
-          return true
+          const url = process.env.PRIOR_SUCCESS_URL
+          const prefix = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/`
+          const valid = typeof url === 'string' && url === url.trim() && url.startsWith(prefix) &&
+            /^[1-9]\d*$/.test(url.slice(prefix.length))
+          if (valid) core.info(`Skipping: There already is a successful run: ${url}`)
+          else if (url) core.warning('Invalid prior-run URL; build and tests will run')
+          return valid
 
     # -- Artifacts --
 
