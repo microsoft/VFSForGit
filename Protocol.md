@@ -146,11 +146,24 @@ client to keep the packs it received successfully and "resume" by sending the hi
 
 ### Client acceptance
 
-The client requires complete headers and the exact declared payload lengths.
+The client requires complete headers and the exact finite payload lengths.
 It rejects duplicate or decreasing timestamps, unsupported negative lengths, arithmetic overflow, and bytes after the declared packs.
 Timestamps must fit the UTC range from 1970-01-01 through 9999-12-31.
 The client accepts both `-1` and the legacy value `0` for an absent index.
 An absent index consumes no payload bytes.
+
+For compatibility with existing responses, the client also accepts an EOF-delimited final pack.
+This mode requires `packLength=9223372036854775807` and an absent index (`-1` or `0`).
+The client rejects this length for a nonterminal pack or a pack with a supplied index.
+A positive-count transport read must return zero before the client accepts the payload boundary.
+EOF establishes only this boundary, not pack completeness or content integrity.
+The client always requires successful local `git index-pack` and file completion before it publishes this pack.
+This requirement applies in both trust modes and with content checks disabled.
+Local `git index-pack` rejects truncated packs, checksum errors, and bytes after the pack trailer.
+The receive event reports `PackBytes=-1` and `PackLengthKnown=false` for an EOF-delimited pack.
+`BytesDownloaded` counts bytes from completed copies, not the sentinel value.
+These rules describe client compatibility, not a normative producer specification.
+
 Each download uses fresh staging files.
 The client defers publication until it establishes the response disposition.
 A disordered response publishes no pair and cannot advance an accepted checkpoint.
@@ -166,7 +179,7 @@ An abrupt process stop during response parsing can require a new download of com
 
 The configuration `gvfs.validate-prefetch-packs` defaults to `false`.
 This soak gate controls new pack and supplied-index content checks, not the framing requirements.
-Disabled mode does not establish content integrity.
+Disabled mode does not check pack integrity when the client trusts a supplied index.
 The configuration `gvfs.trust-pack-indexes` retains its existing default of `true`.
 
 With content checks enabled, the client accepts SHA-1 packs with version 2 or 3 headers.
