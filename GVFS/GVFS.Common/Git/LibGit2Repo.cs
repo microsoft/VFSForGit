@@ -700,6 +700,18 @@ namespace GVFS.Common.Git
             out Dictionary<string, List<string>> values,
             out string error)
         {
+            return TryGetConfigEntries(tracer, repoPath, names, GitConfigReadRetry.MaxAttempts, out values, out error);
+        }
+
+        /// <param name="maxAttempts">The retry budget for opening the repository and for reading the config.</param>
+        internal static bool TryGetConfigEntries(
+            ITracer tracer,
+            string repoPath,
+            string[] names,
+            int maxAttempts,
+            out Dictionary<string, List<string>> values,
+            out string error)
+        {
             values = null;
             error = null;
             Native.Init();
@@ -709,7 +721,7 @@ namespace GVFS.Common.Git
             {
                 using (LibGit2Repo repo = repoPath == null
                     ? null
-                    : new LibGit2Repo(tracer, repoPath, GitConfigReadRetry.Delay, GitConfigReadRetry.MaxAttempts, openFromEnvironment: true))
+                    : new LibGit2Repo(tracer, repoPath, GitConfigReadRetry.Delay, maxAttempts, openFromEnvironment: true))
                 {
                     values = GitConfigReadRetry.InvokeCatching(
                         string.Join(", ", names),
@@ -744,7 +756,8 @@ namespace GVFS.Common.Git
                         },
                         GitConfigReadRetry.IsTransientLibGit2Error,
                         tracer,
-                        GitConfigReadRetry.Delay);
+                        GitConfigReadRetry.Delay,
+                        maxAttempts);
                 }
 
                 return true;

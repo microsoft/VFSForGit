@@ -254,6 +254,26 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        public void LibGit2GroupReadStopsAfterTheGivenAttempts()
+        {
+            using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 2\n");
+            using MockTracer tracer = new MockTracer();
+            using (new FileStream(Path.Combine(repo.WorkingDirectory, ".git", "config"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                LibGit2Repo.TryGetConfigEntries(tracer, repo.WorkingDirectory, new[] { "gvfs.max-retries" }, maxAttempts: 2,
+                    out Dictionary<string, List<string>> values, out string error).ShouldBeFalse();
+                values.ShouldBeNull();
+                error.ShouldContain("being used by another process");
+            }
+
+            List<EventMetadata> retries = tracer.TelemetryWarnings.FindAll(metadata => metadata.ContainsKey("ConfigName"));
+            List<int> budgets = retries.FindAll(metadata => metadata.ContainsKey("MaxAttempts")).ConvertAll(metadata => (int)metadata["MaxAttempts"]);
+            (budgets.Count > 0).ShouldBeTrue("The read did not retry.");
+            budgets.TrueForAll(budget => budget == 2).ShouldBeTrue("The read used another retry budget.");
+            retries.Find(metadata => metadata.ContainsKey("Attempts"))["Attempts"].ShouldEqual(2);
+        }
+
+        [TestCase]
         public void LibGit2GroupPreservesPresenceForBareEmptyAndAbsentKeys()
         {
             using RetryConfigTestRepository repo = new RetryConfigTestRepository(

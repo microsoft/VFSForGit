@@ -1,5 +1,7 @@
 using GVFS.Common;
+using GVFS.Common.Git;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -14,9 +16,17 @@ namespace GVFS.Hooks
         public const string UnableToAccess = "unable to access '";
 
         private const uint FileAttributeDirectory = 0x10;
+        private const string AliasSection = "alias.";
 
         // Git builds each PATH candidate in a char[MAX_PATH] buffer.
         private const int GitMaxPath = 260;
+
+        /// <summary>
+        /// Reads the alias keys that can name <paramref name="command"/>. The keys can include
+        /// others, because <see cref="TryIsAlias"/> selects the keys that name the command.
+        /// On failure, <paramref name="error"/> is the complete message.
+        /// </summary>
+        public delegate bool TryReadAliasKeys(string command, out IEnumerable<string> keys, out string error);
 
         /// <summary>
         /// Determines whether Git will expand <paramref name="hookCommand"/> as an alias. Returns
@@ -26,7 +36,7 @@ namespace GVFS.Hooks
         /// </summary>
         public static bool TryIsAlias(
             string hookCommand,
-            Func<ProcessResult> readAliasKeys,
+            TryReadAliasKeys readAliasKeys,
             string searchPath,
             Func<string, uint> getFileAttributes,
             out bool isAlias,
@@ -60,10 +70,13 @@ namespace GVFS.Hooks
                 return true;
             }
 
-            ProcessResult result;
+            IEnumerable<string> keys;
             try
             {
-                result = readAliasKeys();
+                if (!readAliasKeys(command, out keys, out error))
+                {
+                    return false;
+                }
             }
             catch (Exception ex) when (ex is Win32Exception || ex is InvalidOperationException ||
                 ex is ArgumentException || ex is IOException || ex is UnauthorizedAccessException)
@@ -72,8 +85,56 @@ namespace GVFS.Hooks
                 return false;
             }
 
-            // git config exits with 1 when no key matches. It exits with 128 when it cannot read a
-            // config file, after warnings that name the file.
+            foreach (string key in keys)
+            {
+                if (IsAliasKeyFor(key, command))
+                {
+                    isAlias = true;
+                    return true;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Returns the config names that can define an alias for <paramref name="command"/>, so
+        /// that a reader can look them up by name: "alias.&lt;command&gt;.command", and for a command
+        /// that is a valid variable name, "alias.&lt;command&gt;" and "alias..&lt;command&gt;".
+        /// Returns null for a command with a dot. Its alias can be "alias.&lt;x&gt;.&lt;y&gt;" with a
+        /// subsection that matches in any ASCII case, so only a list of all alias keys can find it.
+        /// </summary>
+        public static string[] GetAliasKeyNames(string command)
+        {
+            if (command.IndexOf('.') >= 0)
+            {
+                return null;
+            }
+
+            // A subsection cannot contain a line feed or NUL, and a variable name is not empty.
+            if (command.Length == 0 || command.IndexOfAny(new[] { '\n', '\0' }) >= 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            string commandKey = AliasSection + command + ".command";
+            if (!GitConfigSnapshot.IsKeyName(command))
+            {
+                return new[] { commandKey };
+            }
+
+            return new[] { AliasSection + command, AliasSection + "." + command, commandKey };
+        }
+
+        /// <summary>
+        /// Parses the output of <see cref="CreateAliasKeyQuery"/>. git config exits with 1 when no
+        /// key matches. It exits with 128 when it cannot read a config file, after warnings that name
+        /// the file.
+        /// </summary>
+        public static bool TryParseAliasKeyOutput(ProcessResult result, out IEnumerable<string> keys, out string error)
+        {
+            keys = Array.Empty<string>();
+            error = null;
             bool noAliases = result.ExitCode == 1 && string.IsNullOrEmpty(result.Output) &&
                 (result.Errors ?? string.Empty).IndexOf(UnableToAccess, StringComparison.Ordinal) < 0;
             if (result.ExitCode != 0 && !noAliases)
@@ -82,13 +143,50 @@ namespace GVFS.Hooks
                 return false;
             }
 
-            foreach (string key in (result.Output ?? string.Empty).Split('\n'))
+            keys = (result.Output ?? string.Empty).Split('\n');
+            return true;
+        }
+
+        /// <summary>
+        /// Parses the output of <see cref="CreateConfigEntriesQuery"/>. Each entry ends with NUL and
+        /// is "key" for a key without a value, or "key\nvalue". git config exits with 1 when no key matches.
+        /// </summary>
+        public static bool TryParseConfigEntries(ProcessResult result, out Dictionary<string, List<string>> entries, out string error)
+        {
+            entries = null;
+            error = null;
+            string output = result.Output ?? string.Empty;
+            string errors = result.Errors ?? string.Empty;
+            if (result.ExitCode == 1 && output.Length == 0 && errors.IndexOf(UnableToAccess, StringComparison.Ordinal) < 0)
             {
-                if (IsAliasKeyFor(key, command))
+                entries = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+                return true;
+            }
+
+            if (result.ExitCode != 0)
+            {
+                error = $"Git configuration query failed with exit code {result.ExitCode}: {errors}".TrimEnd();
+                return false;
+            }
+
+            if (output.Length == 0 || output[output.Length - 1] != '\0')
+            {
+                error = "Git configuration output contains an incomplete entry.";
+                return false;
+            }
+
+            entries = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (string entry in output.Substring(0, output.Length - 1).Split('\0'))
+            {
+                int separator = entry.IndexOf('\n');
+                string key = separator < 0 ? entry : entry.Substring(0, separator);
+                if (!entries.TryGetValue(key, out List<string> values))
                 {
-                    isAlias = true;
-                    return true;
+                    values = new List<string>();
+                    entries.Add(key, values);
                 }
+
+                values.Add(separator < 0 ? null : entry.Substring(separator + 1));
             }
 
             return true;
@@ -120,9 +218,13 @@ namespace GVFS.Hooks
             return CreateConfigQuery(gitPath, "--name-only", "--get-regexp", @"^alias\.");
         }
 
-        public static ProcessStartInfo CreateConfigBoolQuery(string gitPath, string key)
+        /// <summary>
+        /// Reads every value of the keys that match <paramref name="pattern"/>, with includes, in
+        /// the format that <see cref="TryParseConfigEntries"/> parses.
+        /// </summary>
+        public static ProcessStartInfo CreateConfigEntriesQuery(string gitPath, string pattern)
         {
-            return CreateConfigQuery(gitPath, "--type=bool", key);
+            return CreateConfigQuery(gitPath, "--includes", "--null", "--get-regexp", "--", pattern);
         }
 
         public static uint GetFileAttributes(string path)

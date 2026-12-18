@@ -248,7 +248,7 @@ namespace GVFS.UnitTests.Hooks
             string[] args = CreatePreCommandArgs(command);
             List<string> candidates = new List<string>();
 
-            GVFS.Hooks.Program.TryShouldLock(
+            TryShouldLock(
                 args,
                 () => throw new AssertionException("A program must not query aliases."),
                 @"mock:\tools",
@@ -270,7 +270,7 @@ namespace GVFS.UnitTests.Hooks
         public void AliasesWithoutAProgramSkipTheOuterLock(string hookCommand)
         {
             int queries = 0;
-            GVFS.Hooks.Program.TryShouldLock(
+            TryShouldLock(
                 CreatePreCommandArgs(hookCommand),
                 () =>
                 {
@@ -290,7 +290,7 @@ namespace GVFS.UnitTests.Hooks
         [TestCase]
         public void AliasQueryFailuresAreReturnedToTheHook()
         {
-            GVFS.Hooks.Program.TryShouldLock(
+            TryShouldLock(
                 CreatePreCommandArgs("git-MiXeD"),
                 () => new ProcessResult(string.Empty, "fatal: bad config", 128),
                 @"mock:\tools",
@@ -305,6 +305,18 @@ namespace GVFS.UnitTests.Hooks
         private static string[] CreatePreCommandArgs(string command)
         {
             return new[] { "pre-command" }.Concat(command.Split(' ')).Concat(new[] { "--git-pid=456" }).ToArray();
+        }
+
+        private static bool TryShouldLock(
+            string[] args,
+            System.Func<ProcessResult> readGitAliasKeys,
+            string searchPath,
+            System.Func<string, uint> getFileAttributes,
+            out bool shouldLock,
+            out string error)
+        {
+            return GVFS.Hooks.Program.TryShouldLock(
+                args, GitCommandResolverTests.ReadFromGitOutput(readGitAliasKeys), searchPath, getFileAttributes, out shouldLock, out error);
         }
 
         private static void AssertLockPolicy(string command, bool shouldLock, bool includeHookMetadata = true)
@@ -324,7 +336,7 @@ namespace GVFS.UnitTests.Hooks
                         : new[] { "--git-pid=456" })
                     .ToArray();
 
-                GVFS.Hooks.Program.TryShouldLock(
+                TryShouldLock(
                     args,
                     () => throw new AssertionException("Unexpected Git alias list for " + string.Join(" ", args)),
                     @"mock:\tools",

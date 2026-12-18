@@ -169,78 +169,6 @@ namespace GVFS.Hooks
             return arg.StartsWith("-") && !arg.StartsWith("--") && arg.Substring(1).Contains(flag);
         }
 
-        private static bool ConfigurationAllowsHydrationStatus(string[] args)
-        {
-            // Hooks read with git.exe when the environment changes Git config, and with libgit2
-            // otherwise. Either read failure selects the default.
-            const string Key = GVFSConstants.GitConfig.ShowHydrationStatus;
-            const bool DefaultValue = GVFSConstants.GitConfig.ShowHydrationStatusDefault;
-            if (EnvironmentChangesGitConfig())
-            {
-                try
-                {
-                    return TryReadBoolConfigWithGit(args, Key, out bool? value, out _) ? value ?? DefaultValue : DefaultValue;
-                }
-                catch (Exception)
-                {
-                    return DefaultValue;
-                }
-            }
-
-            try
-            {
-                // See ConfigReadMaxAttempts for why the retry budget is small here.
-                using (LibGit2Repo repo = new LibGit2Repo(NullTracer.Instance, normalizedCurrentDirectory, GitConfigReadRetry.Delay, ConfigReadMaxAttempts))
-                {
-                    return repo.GetConfigBoolOrDefault(Key, DefaultValue);
-                }
-            }
-            catch (Exception)
-            {
-                return DefaultValue;
-            }
-        }
-
-        /// <summary>
-        /// True when the environment supplies or selects Git config. The libgit2 read below ignores
-        /// all of these variables.
-        /// </summary>
-        private static bool EnvironmentChangesGitConfig()
-        {
-            string[] variables =
-            {
-                "GIT_CONFIG",
-                "GIT_CONFIG_COUNT",
-                "GIT_CONFIG_GLOBAL",
-                "GIT_CONFIG_NOSYSTEM",
-                "GIT_CONFIG_PARAMETERS",
-                "GIT_CONFIG_SYSTEM",
-            };
-
-            foreach (string name in Environment.GetEnvironmentVariables().Keys)
-            {
-                if (Array.Exists(variables, variable => string.Equals(name, variable, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool TryReadBoolConfigWithGit(string[] args, string key, out bool? value, out string error)
-        {
-            if (!TryGetParentPid(args, out int parentPid))
-            {
-                value = null;
-                error = "Git did not supply the process Id.";
-                return false;
-            }
-
-            ProcessResult result = ReadGitConfig(parentPid, key, gitPath => GitCommandResolver.CreateConfigBoolQuery(gitPath, key));
-            return LibGit2Repo.TryParseConfigBoolOutput(key, result.ExitCode, result.Output, result.Errors, out value, out error);
-        }
-
         /// <summary>
         /// Query the mount process for the cached hydration summary via named pipe.
         /// The entire operation (connect + send + receive + parse) is bounded to
@@ -324,7 +252,7 @@ namespace GVFS.Hooks
                 }
                 else if (!TryShouldLock(
                     args,
-                    () => ReadGitAliasKeys(parentPid.Value),
+                    (string command, out IEnumerable<string> keys, out string error) => TryReadAliasKeys(parentPid, command, out keys, out error),
                     Environment.GetEnvironmentVariable("PATH"),
                     GitCommandResolver.GetFileAttributes,
                     out shouldLock,

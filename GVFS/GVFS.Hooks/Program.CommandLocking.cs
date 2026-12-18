@@ -18,7 +18,7 @@ namespace GVFS.Hooks
         // Excluded readers can observe concurrent working-tree changes. They do not receive snapshot isolation.
         internal static bool TryShouldLock(
             string[] args,
-            Func<ProcessResult> readGitAliasKeys,
+            GitCommandResolver.TryReadAliasKeys readAliasKeys,
             string searchPath,
             Func<string, uint> getFileAttributes,
             out bool shouldLock,
@@ -36,7 +36,7 @@ namespace GVFS.Hooks
                 gitCommand != "web--browse")
             {
                 shouldLock = true;
-                if (!GitCommandResolver.TryIsAlias(args[1], readGitAliasKeys, searchPath, getFileAttributes, out bool isAlias, out error))
+                if (!GitCommandResolver.TryIsAlias(args[1], readAliasKeys, searchPath, getFileAttributes, out bool isAlias, out error))
                 {
                     return false;
                 }

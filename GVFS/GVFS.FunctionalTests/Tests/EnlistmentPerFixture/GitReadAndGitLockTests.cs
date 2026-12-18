@@ -599,6 +599,46 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             }
         }
 
+        [TestCase("-c alias.gvfs-in-process-alias=version", null)]
+        [TestCase(null, "alias.gvfs-in-process-alias")]
+        [Order(24)]
+        public void ConfigOverrideAliasIsResolvedWithoutStartingGitConfig(string configArgument, string countKey)
+        {
+            // GIT_TRACE2 records every Git process, including any "git config" that the hook starts.
+            string tracePath = Path.Combine(this.Enlistment.EnlistmentRoot, nameof(this.ConfigOverrideAliasIsResolvedWithoutStartingGitConfig) + ".trace2");
+            Dictionary<string, string> environment = new Dictionary<string, string>();
+            environment["GIT_TRACE2"] = tracePath;
+
+            // The machine's global config can have an include that libgit2 does not evaluate, such as
+            // includeIf.hasconfig. Such an include makes the hook read with git.exe.
+            environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
+            if (countKey != null)
+            {
+                int.TryParse(Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT"), out int count);
+                environment["GIT_CONFIG_COUNT"] = (count + 1).ToString();
+                environment["GIT_CONFIG_KEY_" + count] = countKey;
+                environment["GIT_CONFIG_VALUE_" + count] = "version";
+            }
+
+            try
+            {
+                ProcessResult result = this.RunWithLockHolder(
+                    (configArgument == null ? string.Empty : configArgument + " ") + "gvfs-in-process-alias",
+                    environment,
+                    shouldWait: false);
+                result.ExitCode.ShouldEqual(0, result.Output + result.Errors);
+                result.Output.ShouldContain("git version");
+
+                string trace = File.ReadAllText(tracePath);
+                trace.ShouldContain("cmd_name version");
+                trace.Contains("cmd_name config").ShouldBeFalse(trace);
+            }
+            finally
+            {
+                File.Delete(tracePath);
+            }
+        }
+
         [TestCase("\"C:\\invalid quoted path\"")]
         [TestCase("C:\\invalid|path")]
         [Order(17)]
@@ -658,9 +698,10 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
         {
             string hooksExecutable = Path.Combine(Path.GetDirectoryName(Properties.Settings.Default.PathToGVFS), "GVFS.Hooks.exe");
             string configPath = Path.Combine(this.Enlistment.EnlistmentRoot, nameof(this.UnreadableAliasConfigStopsTheCommandBeforeTheLock) + ".gitconfig");
+            string tracePath = Path.ChangeExtension(configPath, ".trace2");
             File.WriteAllText(configPath, "[alias]\n\tgvfs-unreadable = status\n");
 
-            // The hook reads aliases with the parent Git's executable, so keep a Git process alive.
+            // The git.exe backend of the hook uses the parent Git's executable, so keep a Git process alive.
             using (Process git = new Process())
             {
                 git.StartInfo = this.CreateGitStartInfo("hash-object --stdin");
@@ -670,8 +711,11 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 {
                     started = git.Start();
                     started.ShouldBeTrue();
+
+                    // GIT_TRACE2 records any "git config" that the hook starts.
                     Dictionary<string, string> environment = new Dictionary<string, string>();
                     environment["GIT_CONFIG_GLOBAL"] = configPath;
+                    environment["GIT_TRACE2"] = tracePath;
                     ProcessStartInfo hook = this.CreateGitStartInfo("pre-command git-gvfs-unreadable --git-pid=" + git.Id, environment);
                     hook.FileName = hooksExecutable;
 
@@ -682,9 +726,13 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     }
 
                     preCommand.ExitCode.ShouldEqual(1, preCommand.Output + preCommand.Errors);
+
+                    // libgit2 reports the sharing violation, and the reader does not run git.exe after it.
                     preCommand.Output.ShouldContain(
-                        "Unable to read Git aliases (exit code 128).",
+                        "Unable to read Git aliases: Error while reading Git configuration:",
+                        "being used by another process",
                         "GVFS cannot tell if 'git gvfs-unreadable' runs an alias or a program, so it stopped the command.");
+                    (File.Exists(tracePath) && File.ReadAllText(tracePath).Contains("cmd_name config")).ShouldBeFalse("The hook started git config.");
                     this.Enlistment.Status().ShouldContain("GVFS Lock: Free");
                 }
                 finally
@@ -700,6 +748,7 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                     }
 
                     File.Delete(configPath);
+                    File.Delete(tracePath);
                 }
             }
         }

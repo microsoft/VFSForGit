@@ -374,6 +374,71 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             this.WaitForHydrationCacheStateAfterReload("FeatureDisabled");
         }
 
+        [TestCase("command line"), Order(10)]
+        [TestCase("environment")]
+        [TestCase("git.exe")]
+        public void StatusHookHonorsAConfigOverrideWithoutStartingGitConfig(string source)
+        {
+            this.RemountWithHydrationStatus(true);
+            this.WaitForHydrationCacheState("Available", out _, out _);
+
+            // The test selects its own global file, because the machine's global file can have an
+            // include that libgit2 does not evaluate. The "git.exe" case adds such an include, so that
+            // the hook reads with git.exe.
+            string globalPath = Path.Combine(this.Enlistment.EnlistmentRoot, nameof(this.StatusHookHonorsAConfigOverrideWithoutStartingGitConfig) + ".gitconfig");
+            string tracePath = Path.ChangeExtension(globalPath, ".trace2");
+            bool readsWithGit = source == "git.exe";
+            File.WriteAllText(
+                globalPath,
+                readsWithGit ? "[includeIf \"hasconfig:remote.*.url:https://example.invalid/**\"]\n\tpath = never.gitconfig\n" : string.Empty);
+            Dictionary<string, string> environment = new Dictionary<string, string> { { "GIT_CONFIG_GLOBAL", globalPath } };
+
+            try
+            {
+                // Without the override, the summary shows in the same environment. The hook shows the
+                // cached summary within 100 ms, so a slow machine can need more attempts.
+                Stopwatch deadline = Stopwatch.StartNew();
+                string output;
+                do
+                {
+                    ProcessResult status = GitProcess.InvokeProcess(this.Enlistment.RepoRoot, "status", environment);
+                    status.ExitCode.ShouldEqual(0, status.Errors);
+                    output = status.Output + status.Errors;
+                }
+                while (!output.Contains("Estimated hydration: ") && deadline.Elapsed < TimeSpan.FromSeconds(30));
+
+                output.ShouldContain("Estimated hydration: ");
+
+                string command = "-c gvfs.show-hydration-status=false status";
+                if (source == "environment")
+                {
+                    command = "status";
+                    int.TryParse(Environment.GetEnvironmentVariable("GIT_CONFIG_COUNT"), out int count);
+                    environment["GIT_CONFIG_COUNT"] = (count + 1).ToString();
+                    environment["GIT_CONFIG_KEY_" + count] = "GVFS.Show-Hydration-Status";
+                    environment["GIT_CONFIG_VALUE_" + count] = "off";
+                }
+
+                // GIT_TRACE2 records every Git process, including any "git config" that the hook starts.
+                environment["GIT_TRACE2"] = tracePath;
+                for (int i = 0; i < 3; i++)
+                {
+                    ProcessResult status = GitProcess.InvokeProcess(this.Enlistment.RepoRoot, command, environment);
+                    status.ExitCode.ShouldEqual(0, status.Errors);
+                    (status.Output + status.Errors).Contains("Estimated hydration: ").ShouldBeFalse(status.Output + status.Errors);
+                }
+
+                string trace = File.ReadAllText(tracePath);
+                trace.ShouldContain("cmd_name status");
+                trace.Contains("cmd_name config").ShouldEqual(readsWithGit, trace);
+            }
+            finally
+            {
+                File.Delete(globalPath);
+                File.Delete(tracePath);
+            }
+        }
+
         private int CountMountHydrationCalculations()
         {
             return Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "gvfs_mount_*.log")
