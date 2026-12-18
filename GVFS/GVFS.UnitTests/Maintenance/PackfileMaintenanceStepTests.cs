@@ -278,6 +278,32 @@ namespace GVFS.UnitTests.Maintenance
             this.WarningsContain("DeletedCorruptPack").ShouldBeFalse();
         }
 
+        [TestCase(true, false)]
+        [TestCase(false, false)]
+        [TestCase(false, true)]
+        public void PackfileMaintenanceTakesTheRecoverySettingFromTheLiveOptions(bool enabled, bool invalid)
+        {
+            this.TestSetup(DateTime.UtcNow);
+            this.SetupVerifyFailsOnceWithPackLoadError();
+            this.gitProcess.SetExpectedCommandResult(
+                "verify-pack ",
+                () => new GitProcess.Result(string.Empty, string.Empty, GitProcess.Result.SuccessCode),
+                matchPrefix: true);
+            this.gitProcess.SetExpectedCommandResult(
+                this.VerifyPackCommand("pack-2.idx"),
+                () => new GitProcess.Result(string.Empty, "error: could not load pack\n", GitProcess.Result.GenericFailureCode));
+            Mock<Microsoft.Extensions.Options.IOptionsMonitor<PackfileRecoveryConfig>> recoveryOptions =
+                new Mock<Microsoft.Extensions.Options.IOptionsMonitor<PackfileRecoveryConfig>>();
+            recoveryOptions.SetupGet(options => options.CurrentValue).Returns(
+                new PackfileRecoveryConfig(enabled, invalid ? "Invalid boolean value for 'gvfs.enable-packfile-recovery'." : null));
+
+            new PackfileMaintenanceStep(this.context, requireObjectCacheLock: false, forceRun: true, recoveryOptions: recoveryOptions.Object)
+                .Execute();
+
+            this.context.FileSystem.FileExists(Path.Combine(this.context.Enlistment.GitPackRoot, "pack-2.pack")).ShouldEqual(!enabled);
+            this.WarningsContain("CorruptPackRecoverySkipped").ShouldEqual(!enabled);
+        }
+
         [TestCase]
         public void PackfileMaintenanceRemovesLaterPrefetchPacksAndRequestsPrefetch()
         {

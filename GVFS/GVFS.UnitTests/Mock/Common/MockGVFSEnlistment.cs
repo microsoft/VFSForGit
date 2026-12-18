@@ -2,6 +2,7 @@
 using GVFS.Common.Git;
 using GVFS.Common.Tracing;
 using GVFS.UnitTests.Mock.Git;
+using System.Collections.Generic;
 using System.IO;
 
 namespace GVFS.UnitTests.Mock.Common
@@ -45,6 +46,19 @@ namespace GVFS.UnitTests.Mock.Common
         public override GitProcess CreateGitProcess(ITracer tracer)
         {
             return this.CreateGitProcess();
+        }
+
+        /// <summary>The merged Git configuration that <see cref="CreateConfigReader"/> returns.</summary>
+        public Dictionary<string, string> ConfigValues { get; } = new Dictionary<string, string>();
+
+        /// <summary>When set, every read of <see cref="CreateConfigReader"/> fails with this error.</summary>
+        public string ConfigReadError { get; set; }
+
+        public override GitConfigReader CreateConfigReader(ITracer tracer, bool requiresRepository = true)
+        {
+            return this.ConfigReadError == null
+                ? TestGitConfigReader.FromValues(tracer, this.ConfigValues)
+                : TestGitConfigReader.Failing(tracer, this.ConfigReadError);
         }
     }
 }

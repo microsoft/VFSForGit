@@ -71,6 +71,64 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        public void ALibGit2ErrorDoesNotTraceAKeyThatContainsCredentials()
+        {
+            const string Key = "gvfs.user:token@example.com.repo.cache-server-url";
+            using MockTracer tracer = new MockTracer();
+            FakeBackend git = FakeBackend.Returning(Key, "https://cache");
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                FakeBackend.Failing($"Error while reading Git configuration: Failed to get multivar config for '{Key.ToUpperInvariant()}': invalid").Read,
+                git.Read,
+                new Hashtable());
+
+            reader.TryGetString(Key, out string? value, out string? error).ShouldBeTrue(error);
+
+            value.ShouldEqual("https://cache");
+            EventMetadata metadata = SingleFallback(tracer);
+            metadata["ConfigName"].ShouldEqual("<redacted>");
+            metadata["LibGit2Error"].ShouldEqual(
+                "Error while reading Git configuration: Failed to get multivar config for '<redacted>': invalid");
+        }
+
+        [TestCase]
+        public void ALibGit2ErrorDoesNotTraceUserInformationOfAUrl()
+        {
+            using MockTracer tracer = new MockTracer();
+            FakeBackend git = FakeBackend.Returning("gvfs.test", "git");
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                FakeBackend.Failing(
+                    "Error while reading Git configuration: Config has an include that libgit2 does not evaluate like git: " +
+                    "includeif.hasconfig:remote.*.url:https://user:token@example.com/**.path = C:/a.gitconfig").Read,
+                git.Read,
+                new Hashtable());
+
+            reader.TryGetString("gvfs.test", out _, out string? error).ShouldBeTrue(error);
+
+            ((string)SingleFallback(tracer)["LibGit2Error"]).ShouldEqual(
+                "Error while reading Git configuration: Config has an include that libgit2 does not evaluate like git: " +
+                "includeif.hasconfig:remote.*.url:https://<redacted>@example.com/**.path = C:/a.gitconfig");
+        }
+
+        [TestCase]
+        public void ALibGit2ErrorRedactsALongerKeyThatContainsAShorterKey()
+        {
+            const string ShortKey = "gvfs.a@b.k";
+            const string LongKey = "gvfs.a@b.k.user:token@c.k";
+            using MockTracer tracer = new MockTracer();
+            GitConfigReader reader = new GitConfigReader(
+                tracer,
+                FakeBackend.Failing($"Failed to get multivar config for '{LongKey}' and '{ShortKey}'").Read,
+                FakeBackend.Returning(ShortKey, "git").Read,
+                new Hashtable());
+
+            reader.TryRead(new[] { ShortKey, LongKey }, CancellationToken.None, out _, out string? error).ShouldBeTrue(error);
+
+            SingleFallback(tracer)["LibGit2Error"].ShouldEqual("Failed to get multivar config for '<redacted>' and '<redacted>'");
+        }
+
+        [TestCase]
         public void ATransientLibGit2FailureIsNotReadAgainWithGit()
         {
             using MockTracer tracer = new MockTracer();

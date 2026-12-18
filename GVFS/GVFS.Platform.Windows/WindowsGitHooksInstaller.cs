@@ -39,12 +39,16 @@ namespace GVFS.Platform.Windows
 
         private static string MergeHooks(GVFSContext context, string configSettingName, string hookName)
         {
-            GitProcess configProcess = new GitProcess(context.Enlistment);
             string filename;
             string[] defaultHooksLines = { };
 
-            // Pass false for forceOutsideEnlistment to allow hooks to be configured at the per-repo level
-            if (configProcess.TryGetFromConfig(configSettingName, forceOutsideEnlistment: false, value: out filename) && filename != null)
+            // Read the merged configuration so that hooks can be configured at the per-repo level
+            if (!context.Enlistment.CreateConfigReader(context.Tracer).TryGetString(configSettingName, out filename, out string error))
+            {
+                throw new RetryableException(error);
+            }
+
+            if (filename != null)
             {
                 filename = filename.Trim(' ', '\n');
                 defaultHooksLines = File.ReadAllLines(filename);

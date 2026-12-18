@@ -1,4 +1,5 @@
 ﻿using GVFS.Common.Git;
+using Microsoft.Extensions.Options;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -19,11 +20,21 @@ namespace GVFS.Common.Maintenance
         private GVFSContext context;
         private GitObjects gitObjects;
         private GitMaintenanceQueue queue;
+        private IOptionsMonitor<TrustPackIndexesConfig> trustPackIndexesOptions;
+        private IOptionsMonitor<PackfileRecoveryConfig> packfileRecoveryOptions;
 
-        public GitMaintenanceScheduler(GVFSContext context, GitObjects gitObjects)
+        public GitMaintenanceScheduler(
+            GVFSContext context,
+            GitObjects gitObjects,
+            IOptionsMonitor<TrustPackIndexesConfig> trustPackIndexesOptions,
+            IOptionsMonitor<PackfileRecoveryConfig> packfileRecoveryOptions)
         {
+            ArgumentNullException.ThrowIfNull(trustPackIndexesOptions);
+            ArgumentNullException.ThrowIfNull(packfileRecoveryOptions);
             this.context = context;
             this.gitObjects = gitObjects;
+            this.trustPackIndexesOptions = trustPackIndexesOptions;
+            this.packfileRecoveryOptions = packfileRecoveryOptions;
             this.stepTimers = new List<Timer>();
             this.queue = new GitMaintenanceQueue(context);
 
@@ -60,7 +71,7 @@ namespace GVFS.Common.Maintenance
             {
                 TimeSpan prefetchPeriod = TimeSpan.FromMinutes(15);
                 this.stepTimers.Add(new Timer(
-                    (state) => this.queue.TryEnqueue(new PrefetchStep(this.context, this.gitObjects)),
+                    (state) => this.queue.TryEnqueue(this.CreatePrefetchStep()),
                     state: null,
                     dueTime: this.prefetchPeriod,
                     period: this.prefetchPeriod));
@@ -77,14 +88,25 @@ namespace GVFS.Common.Maintenance
             // commit-graph. This is only meaningful when a cache server is in use; otherwise the objects
             // are restored on demand.
             Action requestPrefetch = usingCacheServer
-                ? () => this.queue.TryEnqueue(new PrefetchStep(this.context, this.gitObjects))
+                ? () => this.queue.TryEnqueue(this.CreatePrefetchStep())
                 : (Action)null;
 
             this.stepTimers.Add(new Timer(
-                (state) => this.queue.TryEnqueue(new PackfileMaintenanceStep(this.context, requestPrefetch: requestPrefetch)),
+                (state) => this.queue.TryEnqueue(new PackfileMaintenanceStep(
+                    this.context, requestPrefetch: requestPrefetch, recoveryOptions: this.packfileRecoveryOptions)),
                 state: null,
                 dueTime: this.packfileDueTime,
                 period: this.packfilePeriod));
+        }
+
+        private PrefetchStep CreatePrefetchStep()
+        {
+            return new PrefetchStep(
+                this.context,
+                this.gitObjects,
+                requireCacheLock: true,
+                postFetchCallback: null,
+                trustPackIndexesOptions: this.trustPackIndexesOptions);
         }
     }
 }

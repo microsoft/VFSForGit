@@ -175,6 +175,12 @@ namespace GVFS.Common.Git
 
         public IOptionsMonitor<LogRetentionOptions> GetLogRetentionOptions() => this.GetOptions<LogRetentionOptions>();
 
+        public IOptionsMonitor<HydrationStatusConfig> GetHydrationStatusOptions() => this.GetOptions<HydrationStatusConfig>();
+
+        public IOptionsMonitor<TrustPackIndexesConfig> GetTrustPackIndexesOptions() => this.GetOptions<TrustPackIndexesConfig>();
+
+        public IOptionsMonitor<PackfileRecoveryConfig> GetPackfileRecoveryOptions() => this.GetOptions<PackfileRecoveryConfig>();
+
         internal static GitConfigOptionsRegistration[] CreateRegistrations(ITracer tracer) =>
             new GitConfigOptionsRegistration[]
             {
@@ -184,6 +190,9 @@ namespace GVFS.Common.Git
                 BlockedProcessConfig.CreateOptionsRegistration(tracer),
                 LogRotationOptions.CreateOptionsRegistration(),
                 LogRetentionOptions.CreateOptionsRegistration(),
+                HydrationStatusConfig.CreateOptionsRegistration(),
+                TrustPackIndexesConfig.CreateOptionsRegistration(),
+                PackfileRecoveryConfig.CreateOptionsRegistration(),
             };
 
         internal IOptionsMonitor<TOptions> GetOptions<
@@ -245,9 +254,30 @@ namespace GVFS.Common.Git
                     return;
                 }
 
-                if (!this.TryReadWithDeadline(out GitConfigSnapshot snapshot, out string? error))
+                GitConfigSnapshot snapshot;
+                string? error;
+                try
                 {
-                    this.ReportFailure(typeof(GitConfigOptionsProvider), "Read", error ?? "The Git configuration read failed.");
+                    if (!this.TryReadWithDeadline(out snapshot, out error))
+                    {
+                        error = error ?? "The Git configuration read failed.";
+                        this.ReportFailure(typeof(GitConfigOptionsProvider), "Read", error);
+                        this.PublishReadFailure(error);
+                        return;
+                    }
+                }
+                catch (OperationCanceledException) when (Volatile.Read(ref this._disposed) == 0)
+                {
+                    const string TimeoutError = "The Git configuration read timed out.";
+                    this.ReportFailure(typeof(GitConfigOptionsProvider), "ReadTimeout", TimeoutError);
+                    this.PublishReadFailure(TimeoutError);
+                    return;
+                }
+                catch (Exception e) when (!(e is OperationCanceledException))
+                {
+                    string detail = DescribeException(e);
+                    this.ReportFailure(typeof(GitConfigOptionsProvider), "Refresh", detail);
+                    this.PublishReadFailure(detail);
                     return;
                 }
 
@@ -257,42 +287,10 @@ namespace GVFS.Common.Git
                     registration.Prepare(snapshot);
                 }
 
-                List<GitConfigOptionsRegistration> changed = new List<GitConfigOptionsRegistration>();
-                foreach (GitConfigOptionsRegistration registration in this._registrations)
-                {
-                    if (Volatile.Read(ref this._disposed) != 0)
-                    {
-                        return;
-                    }
-
-                    if (registration.Commit())
-                    {
-                        changed.Add(registration);
-                    }
-                }
-
-                foreach (GitConfigOptionsRegistration registration in changed)
-                {
-                    registration.NotifyChanges();
-                    try
-                    {
-                        this._tracer.RelatedEvent(11300,
-                            EventLevel.Informational,
-                            "GitConfigOptionsReloaded",
-                            new EventMetadata { { "OptionsType", registration.OptionsType.Name } });
-                    }
-                    catch (Exception e)
-                    {
-                        this.ReportFailure(registration.OptionsType, "Diagnostics", DescribeException(e));
-                    }
-                }
+                this.PublishPrepared();
             }
             catch (OperationCanceledException) when (Volatile.Read(ref this._disposed) != 0)
             {
-            }
-            catch (OperationCanceledException)
-            {
-                this.ReportFailure(typeof(GitConfigOptionsProvider), "ReadTimeout", "The Git configuration read timed out.");
             }
             catch (Exception e)
             {
@@ -301,6 +299,60 @@ namespace GVFS.Common.Git
             finally
             {
                 Volatile.Write(ref this._refreshing, 0);
+            }
+        }
+
+        /// <summary>
+        /// Publishes the failure value of each registration that defines one, such as the safe
+        /// value of a <see cref="GitConfigFlag"/>. Other registrations keep their last value.
+        /// </summary>
+        private void PublishReadFailure(string error)
+        {
+            try
+            {
+                foreach (GitConfigOptionsRegistration registration in this._registrations)
+                {
+                    registration.PrepareReadFailure(error);
+                }
+
+                this.PublishPrepared();
+            }
+            catch (Exception e)
+            {
+                this.ReportFailure(typeof(GitConfigOptionsProvider), "Refresh", DescribeException(e));
+            }
+        }
+
+        private void PublishPrepared()
+        {
+            List<GitConfigOptionsRegistration> changed = new List<GitConfigOptionsRegistration>();
+            foreach (GitConfigOptionsRegistration registration in this._registrations)
+            {
+                if (Volatile.Read(ref this._disposed) != 0)
+                {
+                    return;
+                }
+
+                if (registration.Commit())
+                {
+                    changed.Add(registration);
+                }
+            }
+
+            foreach (GitConfigOptionsRegistration registration in changed)
+            {
+                registration.NotifyChanges();
+                try
+                {
+                    this._tracer.RelatedEvent(11300,
+                        EventLevel.Informational,
+                        "GitConfigOptionsReloaded",
+                        new EventMetadata { { "OptionsType", registration.OptionsType.Name } });
+                }
+                catch (Exception e)
+                {
+                    this.ReportFailure(registration.OptionsType, "Diagnostics", DescribeException(e));
+                }
             }
         }
 

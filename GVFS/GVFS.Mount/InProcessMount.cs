@@ -1400,7 +1400,8 @@ namespace GVFS.Mount
                         this.context,
                         this.gitObjects,
                         requireCacheLock: false,
-                        postFetchCallback: packIndexes => postFetchPackIndexes = packIndexes);
+                        postFetchCallback: packIndexes => postFetchPackIndexes = packIndexes,
+                        trustPackIndexesOptions: this.optionsProvider.GetTrustPackIndexesOptions());
 
                     bool success = prefetchStep.TryPrefetchCommitsAndTreesForOffload(out string error, out bool offloadDeclined);
                     if (offloadDeclined)
@@ -1655,7 +1656,7 @@ namespace GVFS.Mount
 
             IOptionsMonitor<GitStatusCacheConfig> statusCacheOptions = this.optionsProvider.GetStatusCacheOptions();
             GitStatusCache gitStatusCache = (!this.context.Unattended && GVFSPlatform.Instance.IsGitStatusCacheSupported())
-                ? new GitStatusCache(this.context, statusCacheOptions)
+                ? new GitStatusCache(this.context, statusCacheOptions, this.optionsProvider.GetHydrationStatusOptions())
                 : null;
             if (gitStatusCache != null)
             {
@@ -1685,7 +1686,13 @@ namespace GVFS.Mount
                         gitStatusCache: gitStatusCache,
                         blockedProcessOptions: this.optionsProvider.GetBlockedProcessOptions());
                 }, "Failed to create src folder callback listener");
-            this.maintenanceScheduler = this.CreateOrReportAndExit(() => new GitMaintenanceScheduler(this.context, this.gitObjects), "Failed to start maintenance scheduler");
+            this.maintenanceScheduler = this.CreateOrReportAndExit(
+                () => new GitMaintenanceScheduler(
+                    this.context,
+                    this.gitObjects,
+                    this.optionsProvider.GetTrustPackIndexesOptions(),
+                    this.optionsProvider.GetPackfileRecoveryOptions()),
+                "Failed to start maintenance scheduler");
 
             if (!alreadyInitialized)
             {

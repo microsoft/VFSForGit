@@ -571,8 +571,8 @@ namespace GVFS.CommandLine
 
             // Read cache size from git config
             prefetchCacheSize = BlobPrefetcher.DefaultPrefetchCacheSize;
-            GitProcess gitProcess = new GitProcess(enlistment);
-            if (gitProcess.TryGetFromConfig(BlobPrefetcher.PrefetchCacheSizeConfigKey, forceOutsideEnlistment: false, out string cacheSizeValue))
+            if (enlistment.CreateConfigReader(tracer).TryGetString(BlobPrefetcher.PrefetchCacheSizeConfigKey, out string cacheSizeValue, out _) &&
+                cacheSizeValue != null)
             {
                 if (int.TryParse(cacheSizeValue, out int parsedSize))
                 {
@@ -611,7 +611,7 @@ namespace GVFS.CommandLine
                 this.ReportErrorAndExit(tracer, error);
             }
 
-            GitProcess.Result result = gitProcess.RevParse(GVFSConstants.DotGit.HeadName);
+            GitProcess.Result result = new GitProcess(enlistment).RevParse(GVFSConstants.DotGit.HeadName);
             if (result.ExitCodeIsFailure)
             {
                 this.ReportErrorAndExit(tracer, result.Errors);

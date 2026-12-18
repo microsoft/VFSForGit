@@ -528,10 +528,9 @@ namespace GVFS.Common.Http
         {
             try
             {
-                GitProcess.ConfigResult result = enlistment.CreateGitProcess().GetFromConfig(GVFSConstants.GitConfig.MaxHttpConnectionsConfig);
-                string error;
-                int configuredLimit;
-                if (!result.TryParseAsInt(0, 1, out configuredLimit, out error))
+                // The first requestor can start before clone creates the repository.
+                if (!enlistment.CreateConfigReader(tracer, requiresRepository: false).TryGetString(GVFSConstants.GitConfig.MaxHttpConnectionsConfig, out string valueString, out string error) ||
+                    !GitConfigHelper.TryParseIntSetting(GVFSConstants.GitConfig.MaxHttpConnectionsConfig, valueString, 0, 1, out int configuredLimit, out error))
                 {
                     EventMetadata metadata = new EventMetadata();
                     metadata.Add("error", error);

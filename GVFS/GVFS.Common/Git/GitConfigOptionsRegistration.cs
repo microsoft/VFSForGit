@@ -17,6 +17,15 @@ namespace GVFS.Common.Git
             Action<Type> clearFailure);
 
         internal abstract void Prepare(GitConfigSnapshot snapshot);
+
+        /// <summary>
+        /// Prepares the value to publish when a refresh cannot read the configuration.
+        /// By default, the last accepted value remains.
+        /// </summary>
+        internal virtual void PrepareReadFailure(string error)
+        {
+        }
+
         internal abstract bool Commit();
         internal abstract void NotifyChanges();
         public abstract void Dispose();

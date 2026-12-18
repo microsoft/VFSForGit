@@ -129,5 +129,19 @@ namespace GVFS.Common
         {
             return new GitProcess(this, tracer);
         }
+
+        /// <summary>
+        /// Creates a reader for the merged Git configuration of this enlistment.
+        /// </summary>
+        /// <param name="requiresRepository">
+        /// When false and the working directory does not exist, read only the global and system
+        /// configuration instead of failing. Pass false only for callers that can run before clone
+        /// creates the repository.
+        /// </param>
+        public virtual GitConfigReader CreateConfigReader(ITracer tracer, bool requiresRepository = true)
+        {
+            tracer = tracer ?? NullTracer.Instance;
+            return new GitConfigReader(tracer, this, tracer, requiresRepository: requiresRepository);
+        }
     }
 }

@@ -373,8 +373,6 @@ namespace GVFS.FunctionalTests.Tests.LocalComponents
             MockGitProcess git = new MockGitProcess();
             git.SetExpectedCommandResult("config --get-urlmatch http " + endpoint,
                 () => new GitProcess.Result(string.Empty, string.Empty, 0));
-            git.SetExpectedCommandResult("config gvfs.max-http-connections",
-                () => new GitProcess.Result(string.Empty, string.Empty, 1));
             const string Prefix = "-c credential.\"https://dev.azure.com\".useHttpPath=true credential ";
             git.SetExpectedCommandResult(Prefix + "fill",
                 () => new GitProcess.Result("username=test-user\npassword=test-password\n", string.Empty, 0));

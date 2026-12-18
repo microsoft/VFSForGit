@@ -361,6 +361,19 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
             }
         }
 
+        [TestCase, Order(9)]
+        public void HydrationStatusFollowsAConfigChangeWithoutARemount()
+        {
+            this.RemountWithHydrationStatus(false, backoffSeconds: 0);
+            this.WaitForHydrationCacheState("FeatureDisabled", out _, out _);
+
+            this.RunGit("config --local gvfs.show-hydration-status true");
+            this.WaitForHydrationCacheStateAfterReload("Available");
+
+            this.RunGit("config --local gvfs.show-hydration-status false");
+            this.WaitForHydrationCacheStateAfterReload("FeatureDisabled");
+        }
+
         private int CountMountHydrationCalculations()
         {
             return Directory.GetFiles(this.Enlistment.GVFSLogsRoot, "gvfs_mount_*.log")
@@ -437,6 +450,26 @@ namespace GVFS.FunctionalTests.Tests.EnlistmentPerFixture
                 .LastOrDefault(line => line.Contains("HydrationSummaryDuration "));
             throw new AssertionException("The hydration cache did not reach " + expectedState + ". Last completion: " + lastCompletion
                 + ". Last mount calculation: " + lastCalculation);
+        }
+
+        /// <summary>
+        /// Waits for the mount to reload its options and rebuild the status cache. The test does not
+        /// change any file, so only the option change can cause the rebuild.
+        /// </summary>
+        private void WaitForHydrationCacheStateAfterReload(string expectedState)
+        {
+            Stopwatch deadline = Stopwatch.StartNew();
+            while (true)
+            {
+                try
+                {
+                    this.WaitForHydrationCacheState(expectedState, out _, out _);
+                    return;
+                }
+                catch (AssertionException) when (deadline.Elapsed < TimeSpan.FromSeconds(90))
+                {
+                }
+            }
         }
 
         private void RemountWithHydrationStatus(bool enabled, int backoffSeconds = 2)
