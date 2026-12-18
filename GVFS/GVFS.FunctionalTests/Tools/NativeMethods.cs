@@ -7,8 +7,16 @@ namespace GVFS.FunctionalTests.Tools
 {
     public class NativeMethods
     {
+        public const uint LoadLibraryAsImageResource = 0x20;
+
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool MoveFile(string lpExistingFileName, string lpNewFileName);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr LoadLibraryEx(string lpLibFileName, IntPtr hFile, uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool FreeLibrary(IntPtr hLibModule);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         public static extern SafeFileHandle CreateFile(

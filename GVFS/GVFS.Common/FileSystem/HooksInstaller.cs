@@ -11,7 +11,7 @@ namespace GVFS.Common.FileSystem
 {
     public static class HooksInstaller
     {
-        private static readonly string ExecutingDirectory;
+        internal static readonly string ExecutingDirectory;
         private static readonly HookData[] NativeHooks = new[]
         {
             new HookData(GVFSConstants.DotGit.Hooks.ReadObjectName, GVFSConstants.DotGit.Hooks.ReadObjectPath, GVFSPlatform.Instance.Constants.GVFSReadObjectHookExecutableName),
@@ -132,15 +132,19 @@ namespace GVFS.Common.FileSystem
             // on every git invocation that fires a hook - making the
             // enlistment unrecoverable through normal mount. Refreshing on
             // every mount makes us self-healing against install-location
-            // drift, and is a no-op when paths are already current.
+            // drift, and leaves the content unchanged when paths are already current.
+            //
+            // Write only the .hooks files here. The TryUpdateHook calls above replace
+            // the loader executables when their versions differ. Replacing a current
+            // executable can fail while another process holds it open.
             string precommandBasePath = Path.Combine(context.Enlistment.WorkingDirectoryBackingRoot, GVFSConstants.DotGit.Hooks.PreCommandPath);
-            if (!GVFSPlatform.Instance.TryInstallGitCommandHooks(context, ExecutingDirectory, GVFSConstants.DotGit.Hooks.PreCommandHookName, precommandBasePath, out errorMessage))
+            if (!GVFSPlatform.Instance.TryUpdateGitCommandHookConfig(context, GVFSConstants.DotGit.Hooks.PreCommandHookName, precommandBasePath, out errorMessage))
             {
                 return false;
             }
 
             string postcommandBasePath = Path.Combine(context.Enlistment.WorkingDirectoryBackingRoot, GVFSConstants.DotGit.Hooks.PostCommandPath);
-            if (!GVFSPlatform.Instance.TryInstallGitCommandHooks(context, ExecutingDirectory, GVFSConstants.DotGit.Hooks.PostCommandHookName, postcommandBasePath, out errorMessage))
+            if (!GVFSPlatform.Instance.TryUpdateGitCommandHookConfig(context, GVFSConstants.DotGit.Hooks.PostCommandHookName, postcommandBasePath, out errorMessage))
             {
                 return false;
             }
