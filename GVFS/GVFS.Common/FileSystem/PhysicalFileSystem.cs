@@ -97,6 +97,11 @@ namespace GVFS.Common.FileSystem
             return Directory.Exists(path);
         }
 
+        public virtual IEnumerable<string> EnumerateFiles(string path)
+        {
+            return Directory.EnumerateFiles(path);
+        }
+
         public virtual void CopyFile(string sourcePath, string destinationPath, bool overwrite)
         {
             File.Copy(sourcePath, destinationPath, overwrite);

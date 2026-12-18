@@ -8,6 +8,7 @@ namespace GVFS.Common
     public class GVFSContext : IDisposable
     {
         private bool disposedValue = false;
+        private readonly Lazy<PackIndexDiagnostics> packIndexDiagnostics;
 
         public GVFSContext(ITracer tracer, PhysicalFileSystem fileSystem, GitRepo repository, GVFSEnlistment enlistment)
         {
@@ -15,6 +16,7 @@ namespace GVFS.Common
             this.FileSystem = fileSystem;
             this.Enlistment = enlistment;
             this.Repository = repository;
+            this.packIndexDiagnostics = new Lazy<PackIndexDiagnostics>(() => new PackIndexDiagnostics(fileSystem));
 
             this.Unattended = GVFSEnlistment.IsUnattended(this.Tracer);
         }
@@ -24,6 +26,7 @@ namespace GVFS.Common
         public GitRepo Repository { get; private set; }
         public GVFSEnlistment Enlistment { get; private set; }
         public bool Unattended { get; private set; }
+        public PackIndexDiagnostics PackIndexDiagnostics => this.packIndexDiagnostics.Value;
 
         public void Dispose()
         {

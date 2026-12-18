@@ -70,7 +70,7 @@ namespace GVFS.Common.FileSystem
             return string.Join(";", signatureCounts.Select(kvp => $"{kvp.Key}={kvp.Value}"));
         }
 
-        private static int? TryGetWin32ErrorCode(int hresult)
+        internal static int? TryGetWin32ErrorCode(int hresult)
         {
             if ((hresult & FacilityMask) == FacilityWin32HResult)
             {

@@ -115,6 +115,8 @@ namespace GVFS.Common.Maintenance
             }
 
             List<string> packIndexes;
+            bool detectInvalidIndexes = this.IsPackIndexDetectionEnabled();
+            bool? recoveryEnabled = detectInvalidIndexes ? this.IsPackfileRecoveryEnabled() : null;
 
             // We take our own lock here to keep background and foreground prefetches
             // from running at the same time.
@@ -126,7 +128,7 @@ namespace GVFS.Common.Maintenance
                 if (offloaded)
                 {
                     if (!prefetchLock.TryAcquireLock() ||
-                        !HasCompletedPrefetchPacks(this.Context.Tracer, this.Context.FileSystem, this.Context.Enlistment.GitPackRoot, requireOldestPackIndex: true))
+                        (!detectInvalidIndexes && !HasCompletedPrefetchPacks(this.Context.Tracer, this.Context.FileSystem, this.Context.Enlistment.GitPackRoot, requireOldestPackIndex: true)))
                     {
                         offloadDeclined = true;
                         return false;
@@ -139,10 +141,13 @@ namespace GVFS.Common.Maintenance
 
                 long maxGoodTimeStamp;
 
-                this.GitObjects.DeleteStaleTempPrefetchPackAndIdxs();
-                this.GitObjects.DeleteTemporaryFiles();
+                if (!detectInvalidIndexes)
+                {
+                    this.GitObjects.DeleteStaleTempPrefetchPackAndIdxs();
+                    this.GitObjects.DeleteTemporaryFiles();
+                }
 
-                if (!this.TryGetMaxGoodPrefetchTimestamp(out maxGoodTimeStamp, out error))
+                if (!this.TryGetMaxGoodPrefetchTimestamp(out maxGoodTimeStamp, out error, detectInvalidIndexes, recoveryEnabled))
                 {
                     return false;
                 }
@@ -151,6 +156,12 @@ namespace GVFS.Common.Maintenance
                 {
                     offloadDeclined = true;
                     return false;
+                }
+
+                if (detectInvalidIndexes)
+                {
+                    this.GitObjects.DeleteStaleTempPrefetchPackAndIdxs();
+                    this.GitObjects.DeleteTemporaryFiles();
                 }
 
                 bool trustPackIndexes = this.Context.Repository.GetConfigBoolOrDefault(
@@ -189,10 +200,14 @@ namespace GVFS.Common.Maintenance
         {
             long last;
             string error = null;
+            bool detectInvalidIndexes = this.IsPackIndexDetectionEnabled();
 
-            if (!this.TryGetMaxGoodPrefetchTimestamp(out last, out error))
+            if (!this.TryGetMaxGoodPrefetchTimestamp(out last, out error, detectInvalidIndexes))
             {
-                this.Context.Tracer.RelatedError(10257, error);
+                if (!detectInvalidIndexes)
+                {
+                    this.Context.Tracer.RelatedError(10257, error);
+                }
                 return;
             }
 
@@ -249,9 +264,15 @@ namespace GVFS.Common.Maintenance
             }
         }
 
-        private bool TryGetMaxGoodPrefetchTimestamp(out long maxGoodTimestamp, out string error)
+        private bool TryGetMaxGoodPrefetchTimestamp(
+            out long maxGoodTimestamp, out string error, bool? detectInvalidIndexes = null, bool? recoveryEnabled = null)
         {
             this.Context.FileSystem.CreateDirectory(this.Context.Enlistment.GitPackRoot);
+
+            if (detectInvalidIndexes ?? this.IsPackIndexDetectionEnabled())
+            {
+                return this.TryGetDetectedPrefetchTimestamp(out maxGoodTimestamp, out error, recoveryEnabled ?? this.IsPackfileRecoveryEnabled());
+            }
 
             string[] packs = this.GitObjects.ReadPackFileNames(this.Context.Enlistment.GitPackRoot, GVFSConstants.PrefetchPackPrefix);
             List<PrefetchPackInfo> orderedPacks = packs
@@ -374,6 +395,27 @@ namespace GVFS.Common.Maintenance
                 }
 
                 this.Context.Repository.OpenRepo();
+            }
+
+            error = null;
+            return true;
+        }
+
+        private bool TryGetDetectedPrefetchTimestamp(out long maxGoodTimestamp, out string error, bool recoveryEnabled)
+        {
+            PrefetchCheckpointDiagnosis checkpoint = this.Context.PackIndexDiagnostics.DiagnosePrefetchCheckpoint(
+                this.Context.Enlistment.GitPackRoot, this.PackIndexDetectionToken);
+            maxGoodTimestamp = checkpoint.Timestamp;
+            if (this.Stopping)
+            {
+                throw new StoppingException();
+            }
+
+            if (checkpoint.Status == PrefetchCheckpointStatus.Blocked)
+            {
+                checkpoint.Failure.Report(this.Context.Tracer, PackIndexDiagnosisSource.PrefetchCheckpoint, recoveryEnabled: recoveryEnabled);
+                error = checkpoint.Failure.Description;
+                return false;
             }
 
             error = null;

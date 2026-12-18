@@ -12,6 +12,7 @@ namespace GVFS.Common.Maintenance
     {
         public const string ObjectCacheLock = "git-maintenance-step.lock";
         private readonly Lock gitProcessLock = new Lock();
+        private readonly CancellationTokenSource packIndexDetectionCancellation = new CancellationTokenSource();
 
         public GitMaintenanceStep(GVFSContext context, bool requireObjectCacheLock, GitProcessChecker gitProcessChecker = null)
         {
@@ -28,6 +29,7 @@ namespace GVFS.Common.Maintenance
         protected bool Stopping { get; private set; }
         protected bool RequireObjectCacheLock { get; }
         protected GitProcessChecker GitProcessChecker { get; }
+        protected CancellationToken PackIndexDetectionToken => this.packIndexDetectionCancellation.Token;
 
         public static bool EnlistmentRootReady(GVFSContext context)
         {
@@ -104,6 +106,7 @@ namespace GVFS.Common.Maintenance
 
         public void Stop()
         {
+            this.packIndexDetectionCancellation.Cancel();
             lock (this.gitProcessLock)
             {
                 this.Stopping = true;
@@ -169,6 +172,30 @@ namespace GVFS.Common.Maintenance
         /// hold the lock.
         /// </summary>
         protected abstract void PerformMaintenance();
+
+        protected virtual bool IsPackIndexDetectionEnabled()
+        {
+            GitRepo repository = this.Context.Repository;
+            if (repository?.ConfigReader == null)
+            {
+                return GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault;
+            }
+
+            return repository.GetConfigBoolOrDefault(
+                GVFSConstants.GitConfig.DetectInvalidPackIndexes, GVFSConstants.GitConfig.DetectInvalidPackIndexesDefault);
+        }
+
+        protected virtual bool IsPackfileRecoveryEnabled()
+        {
+            GitRepo repository = this.Context.Repository;
+            if (repository?.ConfigReader == null)
+            {
+                return GVFSConstants.GitConfig.EnablePackfileRecoveryDefault;
+            }
+
+            return repository.GetConfigBoolOrDefault(
+                GVFSConstants.GitConfig.EnablePackfileRecovery, GVFSConstants.GitConfig.EnablePackfileRecoveryDefault);
+        }
 
         protected GitProcess.Result RunGitCommand(Func<GitProcess, GitProcess.Result> work, string gitCommand)
         {
@@ -270,7 +297,7 @@ namespace GVFS.Common.Maintenance
             }
         }
 
-        protected void LogErrorAndRewriteMultiPackIndex(ITracer activity)
+        protected GitProcess.Result LogErrorAndRewriteMultiPackIndex(ITracer activity)
         {
             EventMetadata errorMetadata = this.CreateEventMetadata();
             string multiPackIndexPath = Path.Combine(this.Context.Enlistment.GitPackRoot, "multi-pack-index");
@@ -280,6 +307,7 @@ namespace GVFS.Common.Maintenance
             errorMetadata["RewriteResultExitCode"] = rewriteResult.ExitCode;
 
             activity.RelatedWarning(10235, errorMetadata, "multi-pack-index is corrupt after write. Deleting and rewriting.", Keywords.Telemetry);
+            return rewriteResult;
         }
 
         protected void LogErrorAndRewriteCommitGraph(ITracer activity, List<string> packs)
@@ -322,6 +350,10 @@ namespace GVFS.Common.Maintenance
             catch (StoppingException)
             {
                 // Part of shutdown, skipped commands have already been logged
+            }
+            catch (OperationCanceledException) when (this.PackIndexDetectionToken.IsCancellationRequested)
+            {
+                this.Context.Tracer.RelatedInfo(11502, "Pack index diagnosis canceled because maintenance stopped.");
             }
         }
 
