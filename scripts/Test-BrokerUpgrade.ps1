@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Scenario')]
     [ValidateSet('unmounted', 'mounted')]
     [string]$Scenario,
-    [string]$TestRoot = 'C:\BrokerUpgradeTest',
+    [string]$TestRoot = 'C:\Program Files\GVFS Broker Upgrade Test',
     [string]$LogDirectory = 'broker-logs',
     [Parameter(ParameterSetName = 'Scenario')]
     [switch]$CollectLogsOnly,
@@ -27,12 +27,156 @@ function Copy-Diagnostics([string]$Source, [string]$Destination, [string[]]$Exte
         }
 }
 
-function Invoke-Checked([string]$File, [string[]]$Arguments, [int]$TimeoutSeconds = 120) {
+function New-TestAcl([string]$FixtureSid, [bool]$Directory, [bool]$Mutable = $false) {
+    $acl = if ($Directory) { [Security.AccessControl.DirectorySecurity]::new() } else { [Security.AccessControl.FileSecurity]::new() }
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    $inherit = if ($Directory) {
+        [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    } else { [Security.AccessControl.InheritanceFlags]::None }
+    foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($sid), [Security.AccessControl.FileSystemRights]::FullControl,
+            $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow))
+    }
+    if ($FixtureSid) {
+        if ($FixtureSid -notmatch '^S-1-5-21-\d+-\d+-\d+-\d+$' -or [uint32]$FixtureSid.Split('-')[-1] -lt 1000) {
+            throw 'The test ACL requires a non-built-in account SID.'
+        }
+        $rights = if ($Mutable) { [Security.AccessControl.FileSystemRights]::Modify } else { [Security.AccessControl.FileSystemRights]::ReadAndExecute }
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new($FixtureSid), $rights,
+            $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow))
+    }
+    return $acl
+}
+
+function Assert-TestAcl($Actual, $Expected) {
+    $sidType = [Security.Principal.SecurityIdentifier]
+    if (-not $Actual.AreAccessRulesProtected -or
+        $Actual.GetOwner($sidType).Value -ne $Expected.GetOwner($sidType).Value) {
+        throw 'The test object has inherited access or an unexpected owner.'
+    }
+    $actualRules = @($Actual.GetAccessRules($true, $true, $sidType))
+    $expectedRules = @($Expected.GetAccessRules($true, $true, $sidType))
+    if ($actualRules.Count -ne $expectedRules.Count) { throw 'The test object contains unexpected ACL entries.' }
+    foreach ($expectedRule in $expectedRules) {
+        $matches = @($actualRules | Where-Object { $_.IdentityReference.Value -eq $expectedRule.IdentityReference.Value })
+        if ($matches.Count -ne 1 -or $matches[0].IsInherited -or
+            $matches[0].AccessControlType -ne $expectedRule.AccessControlType -or
+            $matches[0].FileSystemRights -ne $expectedRule.FileSystemRights -or
+            $matches[0].InheritanceFlags -ne $expectedRule.InheritanceFlags -or
+            $matches[0].PropagationFlags -ne $expectedRule.PropagationFlags) {
+            throw 'The test object does not have the exact protected ACL.'
+        }
+    }
+}
+
+function Set-TestTreeAcl([string]$Path, [string]$FixtureSid) {
+    $items = @((Get-Item -LiteralPath $Path -Force)) + @(Get-ChildItem -LiteralPath $Path -Recurse -Force)
+    foreach ($item in $items) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "A test payload object is a reparse point: $($item.FullName)" }
+        $expected = New-TestAcl $FixtureSid $item.PSIsContainer
+        Set-Acl -LiteralPath $item.FullName -AclObject $expected
+        Assert-TestAcl (Get-Acl -LiteralPath $item.FullName) $expected
+    }
+}
+
+function Copy-ProtectedTree([string]$Source, [string]$Destination) {
+    if (Test-Path -LiteralPath $Destination) { throw "The protected copy target already exists: $Destination" }
+    if ((Get-Item -LiteralPath $Source -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'The protected payload source is a reparse point.'
+    }
+    $directoryAcl = New-TestAcl $null $true
+    $fileAcl = New-TestAcl $null $false
+    $null = [IO.FileSystemAclExtensions]::CreateDirectory($directoryAcl, $Destination)
+    foreach ($item in Get-ChildItem -LiteralPath $Source -Force) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "A source payload object is a reparse point: $($item.FullName)" }
+        $target = Join-Path $Destination $item.Name
+        if ($item.PSIsContainer) {
+            Copy-ProtectedTree $item.FullName $target
+        } else {
+            $inputStream = [IO.File]::OpenRead($item.FullName)
+            try {
+                $outputStream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($target), [IO.FileMode]::CreateNew,
+                    [Security.AccessControl.FileSystemRights]::FullControl, [IO.FileShare]::None, 81920,
+                    [IO.FileOptions]::SequentialScan, $fileAcl)
+                try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+            } finally { $inputStream.Dispose() }
+        }
+    }
+    Set-TestTreeAcl $Destination $null
+}
+
+function Assert-ProtectedParent($Acl) {
+    $trusted = @('S-1-5-18', 'S-1-5-32-544',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    if ($Acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) {
+        throw 'The protected test parent has an untrusted owner.'
+    }
+    $writes = [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+    foreach ($rule in $Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and
+            -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
+            $rule.IdentityReference.Value -notin $trusted -and ($rule.FileSystemRights -band $writes)) {
+            throw 'A non-administrator can change the protected test parent.'
+        }
+    }
+}
+
+function Get-ClientHashes([string]$Directory) {
+    $hashes = @{}
+    foreach ($file in Get-ChildItem -LiteralPath $Directory -Recurse -File -Force) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The client contains a reparse point.' }
+        $hashes[[IO.Path]::GetRelativePath($Directory, $file.FullName)] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    }
+    if (-not $hashes.ContainsKey('BrokerUpgradeClient.exe') -or -not $hashes.ContainsKey('BrokerUpgradeClient.dll')) {
+        throw 'The protected client executable or managed assembly is absent.'
+    }
+    return $hashes
+}
+
+function Assert-ClientHashManifest([Collections.IDictionary]$Expected, [Collections.IDictionary]$Actual) {
+    if ($Expected.Count -ne $Actual.Count) { throw 'The protected client file set changed.' }
+    foreach ($name in $Expected.Keys) {
+        if (-not $Actual.Contains($name) -or $Actual[$name] -ne $Expected[$name]) {
+            throw "A protected client file changed: $name"
+        }
+    }
+}
+
+function Assert-ProtectedClient {
+    Assert-TestAcl (Get-Acl -LiteralPath $TestRoot) (New-TestAcl $userSid $true)
+    Assert-TestAcl (Get-Acl -LiteralPath $logs) (New-TestAcl $null $true)
+    $clientDirectory = Split-Path $client
+    foreach ($item in @((Get-Item -LiteralPath $clientDirectory)) + @(Get-ChildItem -LiteralPath $clientDirectory -Recurse -Force)) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The client contains a reparse point.' }
+        Assert-TestAcl (Get-Acl -LiteralPath $item.FullName) (New-TestAcl $userSid $item.PSIsContainer)
+    }
+    $actual = Get-ClientHashes $clientDirectory
+    Assert-ClientHashManifest $clientHashes $actual
+    return $actual
+}
+
+function Invoke-AdminBatchRight([string]$Operation, [string]$Evidence, [string]$GrantEvidence) {
+    $actual = Assert-ProtectedClient
+    @{ Operation = $Operation; Utc = [DateTime]::UtcNow; Hashes = $actual; ProtectedAcl = $true } |
+        ConvertTo-Json -Depth 4 | Set-Content (Join-Path $logs "client-integrity-$Operation.json")
+    $arguments = @('--batch-logon-right', $Operation, '--user-sid', $userSid, '--evidence', $Evidence)
+    if ($GrantEvidence) { $arguments += @('--grant-evidence', $GrantEvidence) }
+    Invoke-Checked $client $arguments -TimeoutSeconds 30 -WorkingDirectory (Split-Path $client)
+    $expected = New-TestAcl $null $false
+    Set-Acl -LiteralPath $Evidence -AclObject $expected
+    Assert-TestAcl (Get-Acl -LiteralPath $Evidence) $expected
+}
+
+function Invoke-Checked([string]$File, [string[]]$Arguments, [int]$TimeoutSeconds = 120, [string]$WorkingDirectory) {
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $File
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    if ($WorkingDirectory) { $start.WorkingDirectory = $WorkingDirectory }
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     $process = [Diagnostics.Process]::Start($start)
     $null = $process.SafeHandle
@@ -52,6 +196,7 @@ function Invoke-Checked([string]$File, [string[]]$Arguments, [int]$TimeoutSecond
         File = $File; Arguments = $Arguments; ProcessId = $process.Id
         ProcessStartUtc = $process.StartTime.ToUniversalTime().ToString('O')
         TimeoutSeconds = $TimeoutSeconds; Completed = $completed
+        WorkingDirectory = $start.WorkingDirectory
         StdoutLog = $stdoutPath; StderrLog = $stderrPath
         ExitCode = $(if ($completed) { $process.ExitCode } else { $null })
     }
@@ -177,6 +322,77 @@ function Assert-RegisteredPrincipal($Principal) {
     }
 }
 
+function Start-TaskInstance($RegisteredTask) {
+    if (-not $RegisteredTask.Enabled -or -not $RegisteredTask.Definition.Settings.AllowDemandStart) {
+        throw 'The registered task does not permit an on-demand start.'
+    }
+    $instance = $RegisteredTask.Run($null)
+    $instanceId = [guid]::Empty
+    if (-not $instance -or -not [guid]::TryParse([string]$instance.InstanceGuid, [ref]$instanceId) -or
+        $instanceId -eq [guid]::Empty) {
+        throw 'Task Scheduler did not acknowledge a new task instance.'
+    }
+    return $instance
+}
+
+function Assert-TaskStartupProgress([bool]$HasStarted, $Info, [string]$State, [TimeSpan]$Elapsed) {
+    if ($HasStarted) { return }
+    $result = [long]$Info.LastTaskResult
+    if ($State -eq 'Disabled' -or
+        ($State -notin @('Running', 'Queued') -and $result -notin @(0, 0x41300, 0x41301, 0x41303, 0x41325))) {
+        throw ('Task Scheduler rejected client startup: state={0}, result=0x{1:X8}, lastRun={2:O}.' -f
+            $State, $result, $Info.LastRunTime)
+    }
+    if ($Elapsed -ge [TimeSpan]::FromSeconds(60)) {
+        throw ('The client did not publish its startup marker within 60 seconds: state={0}, result=0x{1:X8}, lastRun={2:O}.' -f
+            $State, $result, $Info.LastRunTime)
+    }
+}
+
+function Save-TaskLaunchDiagnostics($RegisteredTask, $Instance,
+    [ValidateSet('task-launch.json', 'task-launch-failure.json')][string]$FileName = 'task-launch.json') {
+    $evidence = @{ TaskName = $taskName; RequestedUtc = $taskStartUtc }
+    try {
+        if ($RegisteredTask) {
+            $evidence.Enabled = $RegisteredTask.Enabled
+            $evidence.AllowDemandStart = $RegisteredTask.Definition.Settings.AllowDemandStart
+            $evidence.State = [int]$RegisteredTask.State
+            $evidence.LastRunTime = $RegisteredTask.LastRunTime
+            $evidence.LastTaskResult = $RegisteredTask.LastTaskResult
+        }
+    } catch { $evidence.TaskQueryError = $_.Exception.ToString() }
+    try {
+        if ($Instance) {
+            $evidence.InstanceGuid = $Instance.InstanceGuid
+            $Instance.Refresh()
+            $evidence.InstanceState = [int]$Instance.State
+            $evidence.EnginePID = $Instance.EnginePID
+            $evidence.CurrentAction = $Instance.CurrentAction
+        }
+    } catch { $evidence.InstanceQueryError = $_.Exception.ToString() }
+    try {
+        $evidence | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $logs $FileName)
+    } catch { Write-Warning "Task launch snapshot is incomplete: $($_.Exception)" -WarningAction Continue }
+    try {
+        $query = "*[EventData[Data[@Name='TaskName']='\$taskName']]"
+        Invoke-Checked (Join-Path $env:SystemRoot 'System32\wevtutil.exe') @(
+            'qe', 'Microsoft-Windows-TaskScheduler/Operational', "/q:$query", '/f:xml', '/c:40', '/rd:true') -TimeoutSeconds 15
+    } catch { Write-Warning "Task launch diagnostics are incomplete: $($_.Exception)" -WarningAction Continue }
+}
+
+function Read-BatchRightEvidence([string]$Path, [string]$Sid, [string]$Operation) {
+    $evidence = Get-Content $Path -Raw | ConvertFrom-Json
+    if (-not $evidence.Completed -or $evidence.Error -or $evidence.AccountSid -ne $Sid -or
+        $evidence.Operation -ne $Operation -or $evidence.Right -ne 'SeBatchLogonRight' -or
+        $null -eq $evidence.BeforeRights -or $null -eq $evidence.AfterRights) {
+        throw 'The batch-logon setup evidence does not match the exact test account and operation.'
+    }
+    if ($Operation -eq 'grant' -and $evidence.AfterRights -notcontains 'SeBatchLogonRight') {
+        throw 'The explicit batch-logon right did not pass verification.'
+    }
+    return $evidence
+}
+
 function Read-WarningPaths([string[]]$Files) {
     foreach ($file in $Files) {
         foreach ($line in [IO.File]::ReadLines($file)) {
@@ -300,6 +516,37 @@ function Invoke-PureGateSelfTests {
     $root = Join-Path (Split-Path $PSScriptRoot -Parent) ('.broker-pure-tests-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $root | Out-Null
     try {
+        $fixtureSid = 'S-1-5-21-1-2-3-1003'
+        $protected = New-TestAcl $fixtureSid $true
+        Assert-TestAcl $protected (New-TestAcl $fixtureSid $true)
+        Assert-ProtectedParent (New-TestAcl $null $true)
+        $weak = New-TestAcl $fixtureSid $true
+        $weak.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            [Security.Principal.SecurityIdentifier]::new('S-1-5-11'), [Security.AccessControl.FileSystemRights]::Modify,
+            [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+            [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow))
+        Assert-ExpectedFailure { Assert-TestAcl $weak $protected } 'Authenticated Users inherited-write equivalent'
+        Assert-ExpectedFailure { Assert-ProtectedParent $weak } 'writable Program Files parent'
+        $weak = New-TestAcl $fixtureSid $true
+        $weak.SetAccessRuleProtection($false, $false)
+        Assert-ExpectedFailure { Assert-TestAcl $weak $protected } 'enabled inheritance on privileged code'
+        $weak = New-TestAcl $fixtureSid $true
+        $weak.SetOwner([Security.Principal.SecurityIdentifier]::new($fixtureSid))
+        Assert-ExpectedFailure { Assert-TestAcl $weak $protected } 'fixture-owned privileged code'
+        Assert-TestAcl (New-TestAcl $fixtureSid $false) (New-TestAcl $fixtureSid $false)
+        Assert-ExpectedFailure {
+            Assert-TestAcl (New-TestAcl $fixtureSid $false $true) (New-TestAcl $fixtureSid $false)
+        } 'writable managed DLL'
+        Assert-TestAcl (New-TestAcl $fixtureSid $true $true) (New-TestAcl $fixtureSid $true $true)
+        $hashes = @{ 'BrokerUpgradeClient.exe' = 'exe'; 'BrokerUpgradeClient.dll' = 'dll'; 'runtime.dll' = 'runtime' }
+        Assert-ClientHashManifest $hashes $hashes.Clone()
+        $changed = $hashes.Clone()
+        $changed['BrokerUpgradeClient.dll'] = 'replaced'
+        Assert-ExpectedFailure { Assert-ClientHashManifest $hashes $changed } 'replaced elevated-helper managed assembly'
+        $changed = $hashes.Clone()
+        $changed['extra.dll'] = 'injected'
+        Assert-ExpectedFailure { Assert-ClientHashManifest $hashes $changed } 'extra helper dependency'
+
         $prefix = '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal><LogonType>Password</LogonType>'
         $suffix = '</Principal></Principals></Task>'
         Assert-TaskLogonDefinition ([xml]($prefix + $suffix))
@@ -317,6 +564,73 @@ function Invoke-PureGateSelfTests {
         $principal.CimInstanceProperties.RunLevel = [pscustomobject]@{ Value = [uint32]0 }
         $principal.CimInstanceProperties.LogonType.Value = [uint32]2
         Assert-ExpectedFailure { Assert-RegisteredPrincipal $principal } 'non-password CIM logon'
+
+        $instanceId = [guid]::NewGuid().ToString('B')
+        $registered = [pscustomobject]@{
+            Enabled = $true; Definition = [pscustomobject]@{ Settings = [pscustomobject]@{ AllowDemandStart = $true } }
+            InstanceId = $instanceId; RunRequests = 0
+        }
+        $registered | Add-Member -MemberType ScriptMethod -Name Run -Value {
+            param($Parameters)
+            ++$this.RunRequests
+            if ($this.InstanceId) { return [pscustomobject]@{ InstanceGuid = $this.InstanceId } }
+            return $null
+        }
+        $acknowledgement = Start-TaskInstance $registered
+        if ($acknowledgement.InstanceGuid -ne $instanceId -or $registered.RunRequests -ne 1) {
+            throw 'The task start did not retain exactly one instance acknowledgement.'
+        }
+        $registered.InstanceId = $null
+        Assert-ExpectedFailure { Start-TaskInstance $registered } 'missing task start acknowledgement'
+        $registered.InstanceId = 'not-a-guid'
+        Assert-ExpectedFailure { Start-TaskInstance $registered } 'malformed task start acknowledgement'
+        $registered.InstanceId = [guid]::Empty.ToString('B')
+        Assert-ExpectedFailure { Start-TaskInstance $registered } 'empty task start acknowledgement'
+        $registered.Definition.Settings.AllowDemandStart = $false
+        $requests = $registered.RunRequests
+        Assert-ExpectedFailure { Start-TaskInstance $registered } 'on-demand start disabled'
+        if ($registered.RunRequests -ne $requests) { throw 'A task without on-demand permission received a start request.' }
+        $registered.Definition.Settings.AllowDemandStart = $true
+        $registered.Enabled = $false
+        Assert-ExpectedFailure { Start-TaskInstance $registered } 'task disabled before run'
+        if ($registered.RunRequests -ne $requests) { throw 'A disabled task received a start request.' }
+        $registered.Enabled = $true
+        $registered | Add-Member -MemberType ScriptMethod -Name Run -Force -Value { throw 'Synthetic COM Run failure.' }
+        $runError = $null
+        $unexpectedInstance = $null
+        try { $unexpectedInstance = Start-TaskInstance $registered } catch { $runError = $_.Exception.ToString() }
+        if ($unexpectedInstance -or $runError -notlike '*Synthetic COM Run failure.*') {
+            throw 'The original COM Run failure did not propagate.'
+        }
+        $neverRun = [pscustomobject]@{ LastRunTime = [datetime]'1999-11-30T00:00:00Z'; LastTaskResult = 267011 }
+        Assert-TaskStartupProgress $false $neverRun 'Ready' ([TimeSpan]::FromSeconds(2))
+        Assert-TaskStartupProgress $false $neverRun 'Running' ([TimeSpan]::FromSeconds(59))
+        Assert-ExpectedFailure {
+            Assert-TaskStartupProgress $false $neverRun 'Running' ([TimeSpan]::FromSeconds(60))
+        } 'running without a marker at the exact startup boundary'
+        Assert-ExpectedFailure {
+            Assert-TaskStartupProgress $false $neverRun 'Disabled' ([TimeSpan]::Zero)
+        } 'task disabled during startup'
+        Assert-ExpectedFailure {
+            Assert-TaskStartupProgress $false $neverRun 'Ready' ([TimeSpan]::FromMinutes(31))
+        } 'actual never-run timeout snapshot'
+        $logonFailure = [pscustomobject]@{ LastRunTime = $neverRun.LastRunTime; LastTaskResult = 2147943785 }
+        Assert-ExpectedFailure {
+            Assert-TaskStartupProgress $false $logonFailure 'Ready' ([TimeSpan]::Zero)
+        } 'logon failure before LastRunTime changes'
+        Assert-TaskStartupProgress $true $neverRun 'Ready' ([TimeSpan]::FromMinutes(31))
+
+        $rightsFile = Join-Path $root 'batch-right.json'
+        $rightsEvidence = @{
+            Completed = $true; Error = $null; AccountSid = 'fixture-sid'; Operation = 'grant'
+            Right = 'SeBatchLogonRight'; BeforeRights = @(); AfterRights = @('SeBatchLogonRight')
+        }
+        $rightsEvidence | ConvertTo-Json | Set-Content $rightsFile
+        $null = Read-BatchRightEvidence $rightsFile 'fixture-sid' 'grant'
+        Assert-ExpectedFailure { Read-BatchRightEvidence $rightsFile 'other-sid' 'grant' } 'foreign batch-right evidence'
+        $rightsEvidence.AfterRights = @()
+        $rightsEvidence | ConvertTo-Json | Set-Content $rightsFile
+        Assert-ExpectedFailure { Read-BatchRightEvidence $rightsFile 'fixture-sid' 'grant' } 'unverified batch-right grant'
 
         $now = [DateTime]::UtcNow
         $started = [pscustomobject]@{ Nonce = 'run'; ProcessId = 123; ProcessStartUtc = $now }
@@ -414,7 +728,7 @@ function Invoke-PureGateSelfTests {
             throw 'The diagnostic artifact boundary or live-writer copy failed.'
         }
         & (Join-Path $PSScriptRoot 'Build-BrokerUpgradeTests.ps1') -SelfTest
-        Write-Host 'PASS: task XML/CIM, nonce/finality, SCM stop, persisted warning paths, archive publication, and artifact gates.'
+        Write-Host 'PASS: protected ACLs/owners/inheritance, client hashes, task/nonce gates, SCM stop, warning paths, archives, and artifact boundaries.'
     } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 }
 
@@ -476,8 +790,21 @@ $scenarioSucceeded = $false
 $script:ownedProcesses = [Collections.Generic.List[Diagnostics.Process]]::new()
 $script:nativeOutput = [Collections.Generic.List[object]]::new()
 $activeMount = $null
+$scheduler = $null
+$schedulerFolder = $null
+$registeredTask = $null
+$taskInstance = $null
+$taskStartUtc = $null
+$taskEvidenceEnabled = $false
 
 try {
+    $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles).TrimEnd('\')
+    $TestRoot = [IO.Path]::GetFullPath($TestRoot).TrimEnd('\')
+    if ([IO.Path]::GetDirectoryName($TestRoot) -ne $programFiles -or
+        ((Get-Item -LiteralPath $programFiles).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The test root must be a direct child of the protected Program Files directory.'
+    }
+    Assert-ProtectedParent (Get-Acl -LiteralPath $programFiles)
     if ((Test-Path $TestRoot) -or (Test-Path $installRoot) -or (Test-Path $brokerRoot) -or
         (Get-Service 'GVFS.Service' -ErrorAction SilentlyContinue) -or
         (Get-LocalUser -Name $userName -ErrorAction SilentlyContinue) -or
@@ -485,8 +812,14 @@ try {
         throw 'The runner contains existing test or GVFS state. Refuse to change it.'
     }
     $ownsState = $true
-    New-Item -ItemType Directory -Force -Path $logs, $exchange | Out-Null
-    Copy-Item (Join-Path $build '*') $TestRoot -Recurse
+    Copy-ProtectedTree $build $TestRoot
+    $adminDirectoryAcl = New-TestAcl $null $true
+    $null = [IO.FileSystemAclExtensions]::CreateDirectory($adminDirectoryAcl, $logs)
+    $null = [IO.FileSystemAclExtensions]::CreateDirectory($adminDirectoryAcl, $exchange)
+    Assert-TestAcl (Get-Acl -LiteralPath $TestRoot) $adminDirectoryAcl
+    $client = Join-Path $TestRoot 'client\BrokerUpgradeClient.exe'
+    $clientHashes = Get-ClientHashes (Split-Path $client)
+    $clientHashes | ConvertTo-Json | Set-Content (Join-Path $logs 'client-hashes.json')
 
     $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
@@ -518,6 +851,9 @@ try {
         Assert-GitStatus
     }
 
+    Invoke-Checked (Join-Path $env:SystemRoot 'System32\wevtutil.exe') @(
+        'sl', 'Microsoft-Windows-TaskScheduler/Operational', '/e:true') -TimeoutSeconds 30
+    $taskEvidenceEnabled = $true
     $password = 'Gvfs!9aA-' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
     Write-Host "::add-mask::$password"
     $securePassword = ConvertTo-SecureString $password -AsPlainText -Force
@@ -533,10 +869,22 @@ try {
     if (Get-LocalGroupMember $adminGroup | Where-Object { $_.SID.Value -eq $userSid }) {
         throw 'The actual test account belongs to Administrators.'
     }
-    Invoke-Checked 'icacls.exe' @($TestRoot, '/grant', "*${userSid}:(OI)(CI)RX")
-    Invoke-Checked 'icacls.exe' @($exchange, '/grant', "*${userSid}:(OI)(CI)M")
+    $rootAcl = New-TestAcl $userSid $true
+    Set-Acl -LiteralPath $TestRoot -AclObject $rootAcl
+    Assert-TestAcl (Get-Acl -LiteralPath $TestRoot) $rootAcl
+    Set-TestTreeAcl (Split-Path $client) $userSid
+    foreach ($installer in @($oldInstaller, $newInstaller)) {
+        $installerAcl = New-TestAcl $userSid $false
+        Set-Acl -LiteralPath $installer -AclObject $installerAcl
+        Assert-TestAcl (Get-Acl -LiteralPath $installer) $installerAcl
+    }
+    $exchangeAcl = New-TestAcl $userSid $true $true
+    Set-Acl -LiteralPath $exchange -AclObject $exchangeAcl
+    Assert-TestAcl (Get-Acl -LiteralPath $exchange) $exchangeAcl
 
-    $client = Join-Path $TestRoot 'client\BrokerUpgradeClient.exe'
+    $createdRights = Join-Path $logs 'batch-right-created.json'
+    Invoke-AdminBatchRight 'inspect' $createdRights
+    $null = Read-BatchRightEvidence $createdRights $userSid 'inspect'
     $resultFile = Join-Path $exchange 'result.json'
     $startedFile = Join-Path $exchange 'started.json'
     $clientLog = Join-Path $exchange 'client.jsonl'
@@ -552,15 +900,24 @@ try {
     $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Password -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $definition = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
-    Register-ScheduledTask -TaskName $taskName -InputObject $definition -User $account -Password $password | Out-Null
+    Register-ScheduledTask -TaskName $taskName -TaskPath '\' -InputObject $definition -User $account -Password $password | Out-Null
     $password = $null
     [xml]$taskXml = Export-ScheduledTask -TaskName $taskName
     $taskXml.Save((Join-Path $logs 'task.xml'))
     Assert-TaskLogonDefinition $taskXml
     Assert-RegisteredPrincipal (Get-ScheduledTask -TaskName $taskName).Principal
+    $grantEvidence = Join-Path $logs 'batch-right-grant.json'
+    Invoke-AdminBatchRight 'grant' $grantEvidence
+    $null = Read-BatchRightEvidence $grantEvidence $userSid 'grant'
     $taskStartUtc = [DateTime]::UtcNow
-    Start-ScheduledTask -TaskName $taskName
-    $deadline = [DateTime]::UtcNow.AddMinutes(31)
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $schedulerFolder = $scheduler.GetFolder('\')
+    $registeredTask = $schedulerFolder.GetTask($taskName)
+    $startupTimer = [Diagnostics.Stopwatch]::StartNew()
+    $taskInstance = Start-TaskInstance $registeredTask
+    Save-TaskLaunchDiagnostics $registeredTask $taskInstance
+    $deadline = $taskStartUtc.AddMinutes(31)
     $startedRecord = $null
     $resultRecord = $null
     $clientProcess = $null
@@ -585,6 +942,7 @@ try {
             State = $task.State.ToString(); LastRunTime = $taskInfo.LastRunTime
             LastTaskResult = $taskInfo.LastTaskResult
         } | ConvertTo-Json | Set-Content (Join-Path $logs 'task-result.json')
+        Assert-TaskStartupProgress ([bool]$startedRecord) $taskInfo $task.State.ToString() $startupTimer.Elapsed
         if ($clientGenerationChecked -and $resultRecord -and
             (-not $clientProcess -or $clientProcess.WaitForExit(0))) {
             if ($clientProcess -and $clientProcess.ExitCode -ne 0) {
@@ -660,6 +1018,9 @@ try {
         ConvertTo-Json -Depth 5 | Set-Content (Join-Path $logs 'warning-evidence.json')
 
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+    $removeEvidence = Join-Path $logs 'batch-right-remove.json'
+    Invoke-AdminBatchRight 'remove' $removeEvidence $grantEvidence
+    $null = Read-BatchRightEvidence $removeEvidence $userSid 'remove'
     Remove-LocalUser -Name $userName
     Remove-Item $repo -Recurse -Force
     foreach ($process in $script:ownedProcesses) { Wait-ExactProcess $process -TimeoutSeconds 1 }
@@ -668,6 +1029,9 @@ try {
     $scenarioSucceeded = $true
     Write-Host "PASS: The real standard user completed the $Scenario broker upgrade without elevation."
 } catch {
+    if ($ownsState -and $taskEvidenceEnabled) {
+        Save-TaskLaunchDiagnostics $registeredTask $taskInstance -FileName 'task-launch-failure.json'
+    }
     Write-Host "::error::$($_.Exception)"
     if ($ownsState -and (Test-Path $logs)) { $_ | Out-String | Set-Content (Join-Path $logs 'failure.txt') }
     if ($ownsState -and (Test-Path (Join-Path $exchange 'client.jsonl'))) {
@@ -682,4 +1046,10 @@ try {
     if ($registry) { $registry.Dispose() }
     Complete-NativeOutput
     foreach ($process in $script:ownedProcesses) { $process.Dispose() }
+    foreach ($object in @($taskInstance, $registeredTask, $schedulerFolder, $scheduler)) {
+        if ($object -and [Runtime.InteropServices.Marshal]::IsComObject($object)) {
+            try { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($object) }
+            catch { Write-Warning "Task Scheduler interface cleanup failed: $($_.Exception)" -WarningAction Continue }
+        }
+    }
 }

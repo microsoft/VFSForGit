@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -28,6 +29,13 @@ namespace BrokerUpgradeClient
         private const int TokenIntegrityLevelInformation = 25;
         private const int DefaultElevationType = 1;
         private const int MediumIntegrityRid = 8192;
+        private const string BatchRight = "SeBatchLogonRight";
+        private const string FixtureAccount = "GvfsBrokerCi";
+        private const uint PolicyLookupNames = 0x800;
+        private const uint PolicyCreateAccount = 0x10;
+        private const uint StatusObjectNameNotFound = 0xc0000034;
+        private const uint SidTypeUser = 1;
+        private const int ErrorInsufficientBuffer = 122;
         private static StreamWriter log;
 
         private static async Task<int> Main(string[] args)
@@ -35,6 +43,11 @@ namespace BrokerUpgradeClient
             if (args.SequenceEqual(new[] { "--self-test" }))
             {
                 await RunProtocolTests();
+                return 0;
+            }
+            if (args.SequenceEqual(new[] { "--self-test-batch-right" }))
+            {
+                RunBatchRightTests();
                 return 0;
             }
 
@@ -47,6 +60,11 @@ namespace BrokerUpgradeClient
                 }
 
                 options.Add(args[i], args[i + 1]);
+            }
+
+            if (options.ContainsKey("--batch-logon-right"))
+            {
+                return ConfigureBatchLogonRight(options);
             }
 
             string resultPath = options["--result"];
@@ -100,6 +118,229 @@ namespace BrokerUpgradeClient
                     return 1;
                 }
             }
+        }
+
+        private static int ConfigureBatchLogonRight(Dictionary<string, string> options)
+        {
+            string operation = options["--batch-logon-right"];
+            Require(options.Count == (operation == "remove" ? 4 : 3) && options.ContainsKey("--user-sid") &&
+                options.ContainsKey("--evidence") && (operation != "remove" || options.ContainsKey("--grant-evidence")),
+                "Batch-right setup requires --user-sid and --evidence. Removal also requires --grant-evidence.");
+            BatchRightEvidence evidence = new BatchRightEvidence
+            {
+                Operation = options["--batch-logon-right"],
+                AccountSid = options["--user-sid"],
+                AccountName = Environment.MachineName + "\\" + FixtureAccount,
+                Right = BatchRight
+            };
+            string path = options["--evidence"];
+            try
+            {
+                ValidateBatchOperation(evidence.Operation);
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    Require(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator),
+                        "Batch-right setup requires an elevated administrator.");
+                }
+
+                byte[] sid = ValidateBatchAccount(evidence.AccountSid, ResolveFixtureAccountSid());
+                bool removeOwnedRight = operation == "remove" &&
+                    CanRemoveBatchRight(JsonSerializer.Deserialize<BatchRightEvidence>(
+                        File.ReadAllText(options["--grant-evidence"])), evidence.AccountSid, evidence.AccountName);
+                using (BatchRightPolicy policy = new BatchRightPolicy(evidence.Operation == "grant"))
+                {
+                    ApplyBatchRight(evidence.Operation, () => policy.Read(sid),
+                        () => policy.Change(sid, remove: false), () => policy.Change(sid, remove: true),
+                        (before, after) =>
+                        {
+                            evidence.BeforeRights = before;
+                            evidence.AfterRights = after;
+                            evidence.AddedByHelper = operation == "grant" && after != null &&
+                                !before.Contains(BatchRight, StringComparer.Ordinal) && after.Contains(BatchRight, StringComparer.Ordinal);
+                            WriteBatchEvidence(path, evidence);
+                        }, removeOwnedRight);
+                }
+
+                evidence.Completed = true;
+                WriteBatchEvidence(path, evidence);
+                return 0;
+            }
+            catch (Exception error)
+            {
+                evidence.Error = error.ToString();
+                Console.Error.WriteLine(error);
+                try { WriteBatchEvidence(path, evidence); }
+                catch (Exception writeError) { Console.Error.WriteLine("Cannot save batch-right evidence: " + writeError); }
+                return 1;
+            }
+        }
+
+        private static byte[] ValidateBatchAccount(string supplied, string resolvedLocalAccount)
+        {
+            SecurityIdentifier sid = new SecurityIdentifier(supplied);
+            Require(sid.Value == supplied && sid.Value == resolvedLocalAccount &&
+                sid.Value.StartsWith("S-1-5-21-", StringComparison.Ordinal) && sid.BinaryLength == 28,
+                "Batch-right setup requires the exact local GvfsBrokerCi account SID.");
+            byte[] binary = new byte[sid.BinaryLength];
+            sid.GetBinaryForm(binary, 0);
+            Require(BitConverter.ToUInt32(binary, binary.Length - sizeof(uint)) >= 1000,
+                "Batch-right setup refuses built-in accounts.");
+            return binary;
+        }
+
+        private static string ResolveFixtureAccountSid()
+        {
+            uint sidBytes = 0;
+            uint domainChars = 0;
+            string account = Environment.MachineName + "\\" + FixtureAccount;
+            LookupAccountNameW(null, account, null, ref sidBytes, null, ref domainChars, out _);
+            int error = Marshal.GetLastWin32Error();
+            if (error != ErrorInsufficientBuffer) { throw new Win32Exception(error); }
+            byte[] sid = new byte[checked((int)sidBytes)];
+            StringBuilder domain = new StringBuilder(checked((int)domainChars));
+            if (!LookupAccountNameW(null, account, sid, ref sidBytes, domain, ref domainChars, out uint kind))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            ValidateFixtureLookup(kind, domain.ToString(), Environment.MachineName);
+            return new SecurityIdentifier(sid, 0).Value;
+        }
+
+        private static void ValidateFixtureLookup(uint kind, string domain, string machine)
+        {
+            Require(kind == SidTypeUser && string.Equals(domain, machine, StringComparison.OrdinalIgnoreCase),
+                "Batch-right setup requires a local user, not a group or domain account.");
+        }
+
+        private static void ValidateBatchOperation(string operation)
+        {
+            Require(operation == "inspect" || operation == "grant" || operation == "remove",
+                "Batch-right operation must be inspect, grant, or remove.");
+        }
+
+        private static void ApplyBatchRight(string operation, Func<string[]> read, Action grant, Action remove,
+            Action<string[], string[]> checkpoint, bool removeOwnedRight = false)
+        {
+            ValidateBatchOperation(operation);
+            string[] before = read().OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            checkpoint(before, null);
+            if (operation == "grant")
+            {
+                Require(!before.Contains("SeDenyBatchLogonRight", StringComparer.Ordinal),
+                    "The account explicitly denies batch logon. Setup will not remove a deny right.");
+                grant();
+            }
+            else if (operation == "remove" && removeOwnedRight)
+            {
+                remove();
+            }
+
+            string[] after = operation == "inspect" ? before : read().OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            checkpoint(before, after);
+            Require(before.Where(value => value != BatchRight).SequenceEqual(after.Where(value => value != BatchRight)),
+                "An unrelated account right changed during setup.");
+            if (operation != "inspect")
+            {
+                bool expected = operation == "grant" || (!removeOwnedRight && before.Contains(BatchRight, StringComparer.Ordinal));
+                Require(after.Contains(BatchRight, StringComparer.Ordinal) == expected,
+                    "The explicit batch-logon right does not match the requested operation.");
+            }
+        }
+
+        private static bool CanRemoveBatchRight(BatchRightEvidence grant, string sid, string account)
+        {
+            Require(grant != null && grant.Completed && grant.Error == null && grant.Operation == "grant" &&
+                grant.Right == BatchRight && grant.AccountSid == sid &&
+                string.Equals(grant.AccountName, account, StringComparison.OrdinalIgnoreCase) &&
+                grant.BeforeRights != null && grant.AfterRights != null &&
+                grant.AfterRights.Contains(BatchRight, StringComparer.Ordinal),
+                "Batch-right removal requires the completed grant evidence for this exact account.");
+            bool added = !grant.BeforeRights.Contains(BatchRight, StringComparer.Ordinal);
+            Require(grant.AddedByHelper == added, "The grant evidence has inconsistent ownership.");
+            return added;
+        }
+
+        private static void WriteBatchEvidence(string path, BatchRightEvidence evidence)
+        {
+            string json = JsonSerializer.Serialize(evidence);
+            File.WriteAllText(path, json);
+            Console.WriteLine(json);
+        }
+
+        private sealed class BatchRightEvidence
+        {
+            public string Operation { get; set; }
+            public string AccountSid { get; set; }
+            public string AccountName { get; set; }
+            public string Right { get; set; }
+            public string[] BeforeRights { get; set; }
+            public string[] AfterRights { get; set; }
+            public bool Completed { get; set; }
+            public bool AddedByHelper { get; set; }
+            public string Error { get; set; }
+        }
+
+        private sealed class BatchRightPolicy : IDisposable
+        {
+            private readonly LsaPolicyHandle policy;
+
+            public BatchRightPolicy(bool allowCreate)
+            {
+                LsaObjectAttributes attributes = new LsaObjectAttributes { Length = (uint)Marshal.SizeOf<LsaObjectAttributes>() };
+                CheckLsa(LsaOpenPolicy(IntPtr.Zero, ref attributes,
+                    PolicyLookupNames | (allowCreate ? PolicyCreateAccount : 0U), out this.policy));
+            }
+
+            public string[] Read(byte[] sid)
+            {
+                uint status = LsaEnumerateAccountRights(this.policy, sid, out IntPtr rights, out uint count);
+                try
+                {
+                    if (status == StatusObjectNameNotFound) { return Array.Empty<string>(); }
+                    CheckLsa(status);
+                    List<string> names = new List<string>();
+                    for (uint index = 0; index < count; ++index)
+                    {
+                        LsaUnicodeString right = Marshal.PtrToStructure<LsaUnicodeString>(
+                            IntPtr.Add(rights, checked((int)index * Marshal.SizeOf<LsaUnicodeString>())));
+                        names.Add(Marshal.PtrToStringUni(right.Buffer, right.Length / sizeof(char)));
+                    }
+                    return names.ToArray();
+                }
+                finally
+                {
+                    if (rights != IntPtr.Zero) { LsaFreeMemory(rights); }
+                }
+            }
+
+            public void Change(byte[] sid, bool remove)
+            {
+                IntPtr buffer = Marshal.StringToHGlobalUni(BatchRight);
+                try
+                {
+                    LsaUnicodeString right = new LsaUnicodeString
+                    {
+                        Buffer = buffer,
+                        Length = checked((ushort)(BatchRight.Length * sizeof(char))),
+                        MaximumLength = checked((ushort)((BatchRight.Length + 1) * sizeof(char)))
+                    };
+                    uint status = remove
+                        ? LsaRemoveAccountRights(this.policy, sid, false, ref right, 1)
+                        : LsaAddAccountRights(this.policy, sid, ref right, 1);
+                    if (!remove || status != StatusObjectNameNotFound) { CheckLsa(status); }
+                }
+                finally { Marshal.FreeHGlobal(buffer); }
+            }
+
+            public void Dispose()
+            {
+                this.policy.Dispose();
+            }
+        }
+
+        private static void CheckLsa(uint status)
+        {
+            if (status != 0) { throw new Win32Exception(checked((int)LsaNtStatusToWinError(status))); }
         }
 
         private static void PublishRunFile(string path, string nonce, DateTime processStartUtc, object result)
@@ -496,7 +737,90 @@ namespace BrokerUpgradeClient
             }
 
             await RunReconciliationTests();
+            RunBatchRightTests();
             Console.WriteLine("PASS: native token parsing, UTF-8/header/EOF/JSON framing, read timeout, and update reconciliation.");
+        }
+
+        private static void ExpectSynchronousFailure(Action action)
+        {
+            bool rejected = false;
+            try { action(); }
+            catch (InvalidOperationException) { rejected = true; }
+            Require(rejected, "The batch-right negative probe did not fail.");
+        }
+
+        private static void RunBatchRightTests()
+        {
+            string sid = "S-1-5-21-1-2-3-1003";
+            string account = "FIXTURE\\" + FixtureAccount;
+            ValidateBatchAccount(sid, sid);
+            foreach (string invalid in new[] { "S-1-5-32-545", "S-1-5-21-1-2-3-500" })
+            {
+                ExpectSynchronousFailure(() => ValidateBatchAccount(invalid, invalid));
+            }
+            ExpectSynchronousFailure(() => ValidateBatchAccount("S-1-5-21-1-2-3-1004", sid));
+            ValidateFixtureLookup(1, "FIXTURE", "fixture");
+            ExpectSynchronousFailure(() => ValidateFixtureLookup(4, "FIXTURE", "FIXTURE"));
+            ExpectSynchronousFailure(() => ValidateFixtureLookup(1, "DOMAIN", "FIXTURE"));
+
+            HashSet<string> rights = new HashSet<string>(StringComparer.Ordinal) { "UnrelatedRight" };
+            string[] before = null;
+            string[] after = null;
+            int grants = 0;
+            int removals = 0;
+            ApplyBatchRight("grant", () => rights.ToArray(), () =>
+            {
+                Require(before != null && after == null, "The grant preceded the persisted before-rights checkpoint.");
+                ++grants;
+                rights.Add(BatchRight);
+            }, () => ++removals, (prior, next) => { before = prior; after = next; });
+            Require(grants == 1 && removals == 0 && after.Contains(BatchRight) && after.Contains("UnrelatedRight"),
+                "The grant changed an unrelated right or failed verification.");
+            BatchRightEvidence receipt = new BatchRightEvidence
+            {
+                Operation = "grant", AccountSid = sid, AccountName = account, Right = BatchRight,
+                BeforeRights = before, AfterRights = after, Completed = true, AddedByHelper = true
+            };
+            bool owned = CanRemoveBatchRight(
+                JsonSerializer.Deserialize<BatchRightEvidence>(JsonSerializer.Serialize(receipt)), sid, account);
+            ApplyBatchRight("remove", () => rights.ToArray(), () => ++grants,
+                () => { ++removals; rights.Remove(BatchRight); }, (prior, next) => { }, owned);
+            Require(removals == 1 && rights.SetEquals(new[] { "UnrelatedRight" }), "Owned-right cleanup changed the wrong rights.");
+
+            rights.Add(BatchRight);
+            receipt.BeforeRights = rights.ToArray();
+            receipt.AfterRights = rights.ToArray();
+            receipt.AddedByHelper = false;
+            ApplyBatchRight("remove", () => rights.ToArray(), () => ++grants, () => ++removals,
+                (prior, next) => { }, CanRemoveBatchRight(receipt, sid, account));
+            Require(removals == 1 && rights.Contains(BatchRight), "Cleanup removed a preexisting grant.");
+            ApplyBatchRight("inspect", () => rights.ToArray(), () => ++grants, () => ++removals,
+                (prior, next) => { });
+            Require(grants == 1 && removals == 1, "The before-registration inspection changed account rights.");
+            receipt.AddedByHelper = true;
+            ExpectSynchronousFailure(() => CanRemoveBatchRight(receipt, sid, account));
+            receipt.AddedByHelper = false;
+            receipt.Completed = false;
+            ExpectSynchronousFailure(() => CanRemoveBatchRight(receipt, sid, account));
+            receipt.Completed = true;
+            ExpectSynchronousFailure(() => CanRemoveBatchRight(receipt, "S-1-5-21-1-2-3-1004", account));
+            int operations = 0;
+            ExpectSynchronousFailure(() => ApplyBatchRight("SeTcbPrivilege", () => Array.Empty<string>(),
+                () => ++operations, () => ++operations, (prior, next) => { }));
+            ExpectSynchronousFailure(() => ApplyBatchRight("grant", () => new[] { "SeDenyBatchLogonRight" },
+                () => ++operations, () => ++operations, (prior, next) => { }));
+            Require(operations == 0, "Invalid setup changed account rights.");
+            ExpectSynchronousFailure(() => ApplyBatchRight("grant", () => Array.Empty<string>(),
+                () => ++operations, () => ++operations,
+                (prior, next) => { throw new InvalidOperationException("The before-rights evidence could not be saved."); }));
+            Require(operations == 0, "Setup granted a right without the before-rights evidence.");
+            ExpectSynchronousFailure(() => ApplyBatchRight("grant", () => Array.Empty<string>(),
+                () => { }, () => { }, (prior, next) => { }));
+            int reads = 0;
+            ExpectSynchronousFailure(() => ApplyBatchRight("grant",
+                () => ++reads == 1 ? new[] { "UnrelatedRight" } : new[] { BatchRight },
+                () => { }, () => { }, (prior, next) => { }));
+            Console.WriteLine("PASS: exact account pin, before/after grant evidence, single-right verification, deny preservation, and receipt-owned cleanup.");
         }
 
         private static async Task ExpectFailure<T>(Func<Task<JsonElement>> action) where T : Exception
@@ -614,6 +938,68 @@ namespace BrokerUpgradeClient
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetTokenInformation(
             IntPtr token, int informationClass, IntPtr information, int informationLength, out int returnLength);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint LsaOpenPolicy(IntPtr systemName, ref LsaObjectAttributes attributes,
+            uint access, out LsaPolicyHandle policy);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint LsaEnumerateAccountRights(LsaPolicyHandle policy, [In] byte[] sid,
+            out IntPtr rights, out uint count);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint LsaAddAccountRights(LsaPolicyHandle policy, [In] byte[] sid,
+            ref LsaUnicodeString rights, uint count);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint LsaRemoveAccountRights(LsaPolicyHandle policy, [In] byte[] sid,
+            [MarshalAs(UnmanagedType.U1)] bool allRights, ref LsaUnicodeString rights, uint count);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint LsaNtStatusToWinError(uint status);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint LsaFreeMemory(IntPtr memory);
+
+        [DllImport("advapi32.dll")]
+        private static extern uint LsaClose(IntPtr policy);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool LookupAccountNameW(string systemName, string accountName, [Out] byte[] sid,
+            ref uint sidBytes, StringBuilder referencedDomainName, ref uint domainChars, out uint use);
+
+        private sealed class LsaPolicyHandle : SafeHandleZeroOrMinusOneIsInvalid
+        {
+            public LsaPolicyHandle()
+                : base(ownsHandle: true)
+            {
+            }
+
+            protected override bool ReleaseHandle()
+            {
+                return LsaClose(this.handle) == 0;
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LsaObjectAttributes
+        {
+            public uint Length;
+            public IntPtr RootDirectory;
+            public IntPtr ObjectName;
+            public uint Attributes;
+            public IntPtr SecurityDescriptor;
+            public IntPtr SecurityQualityOfService;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LsaUnicodeString
+        {
+            public ushort Length;
+            public ushort MaximumLength;
+            public IntPtr Buffer;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct SidAndAttributes
