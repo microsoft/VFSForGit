@@ -450,7 +450,7 @@ jobs:
     if: inputs.broker_only
     runs-on: windows-2025
     name: Debug broker (${{ matrix.scenario }})
-    timeout-minutes: 75
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -497,11 +497,16 @@ jobs:
         if ($installers.Count -ne 1) { throw 'Expected exactly one x64 Git installer.' }
         $process = Start-Process $installers[0].FullName -PassThru -ArgumentList @(
           '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLOWDOWNGRADE=1', '/LOG=git\install.log')
+        $null = $process.SafeHandle
         if (-not $process.WaitForExit(300000)) {
-          taskkill.exe /PID $process.Id /T /F
-          throw 'The Git installer timed out.'
+          throw 'The Git installer timed out. Leave its exact process and descendants to disposable VM teardown.'
         }
         if ($process.ExitCode -ne 0) { throw "Git installation failed: $($process.ExitCode)" }
+
+    - name: Run safe broker script gate tests
+      if: steps.skip.outputs.result != 'true'
+      shell: pwsh
+      run: src\scripts\Test-BrokerUpgrade.ps1 -SelfTest
 
     - name: Build two distinct Debug installers and the test-only client
       if: steps.skip.outputs.result != 'true'
@@ -513,17 +518,15 @@ jobs:
       shell: pwsh
       run: src\scripts\Test-BrokerUpgrade.ps1 -BuildDirectory out\BrokerUpgrade -Scenario ${{ matrix.scenario }}
 
+    - name: Collect broker diagnostics into the workspace
+      if: always() && steps.skip.outputs.result != 'true'
+      shell: pwsh
+      run: src\scripts\Test-BrokerUpgrade.ps1 -BuildDirectory out\BrokerUpgrade -Scenario ${{ matrix.scenario }} -CollectLogsOnly -LogDirectory broker-logs
+
     - name: Upload broker test logs
       if: always() && steps.skip.outputs.result != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: BrokerUpgradeTest_Logs_${{ matrix.scenario }}
         if-no-files-found: warn
-        path: |
-          out\BrokerUpgrade\versions.json
-          C:\BrokerUpgradeTest\logs\
-          C:\BrokerUpgradeTest\exchange\
-          C:\ProgramData\GVFS\GVFS.Service\Logs\
-          C:\Program Files\GVFS\ProgramData\UpdateBroker\**\*.log
-          C:\Program Files\GVFS\ProgramData\UpdateBroker\**\*.json
-          git\install.log
+        path: broker-logs\

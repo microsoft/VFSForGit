@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\out\BrokerUpgrade'),
-    [switch]$PlanOnly
+    [switch]$PlanOnly,
+    [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,44 @@ function Get-NextPackageVersion([version]$Version) {
         $parts[$index] = 0
     }
     throw "No PE version remains after $Version."
+}
+
+function Assert-DebugFixtureResult([xml]$Result, [string]$Fixture) {
+    $suite = $Result.SelectSingleNode("//test-suite[@type='TestFixture' and @fullname='$Fixture']")
+    if ([int]$Result.'test-run'.passed -le 0 -or [int]$Result.'test-run'.failed -ne 0 -or
+        [int]$Result.'test-run'.skipped -ne 0 -or -not $suite -or $suite.result -ne 'Passed' -or
+        $suite.SelectNodes('.//test-case').Count -eq 0) {
+        throw "The Debug runner did not execute and pass fixture '$Fixture'."
+    }
+    foreach ($case in $Result.SelectNodes('//test-case')) {
+        if ($case.result -ne 'Passed') { throw "The Debug runner skipped, ignored, or failed '$($case.name)'." }
+    }
+    if ($Fixture -eq 'GVFS.UnitTests.Service.UpdateSignatureVerifierTests' -and
+        -not $suite.SelectSingleNode(".//test-case[@name='ExplicitMachineOptInAcceptsUnsignedFileWithWarning' and @result='Passed']")) {
+        throw 'The Debug-only unsigned acceptance sentinel did not execute and pass.'
+    }
+}
+
+if ($SelfTest) {
+    $fixture = 'GVFS.UnitTests.Service.UpdateSignatureVerifierTests'
+    $sentinel = 'ExplicitMachineOptInAcceptsUnsignedFileWithWarning'
+    $passed = "<test-run passed='1' failed='0' skipped='0'><test-suite type='TestFixture' fullname='$fixture' result='Passed'><test-case name='$sentinel' result='Passed'/></test-suite></test-run>"
+    Assert-DebugFixtureResult ([xml]$passed) $fixture
+    foreach ($invalid in @(
+        $passed.Replace("passed='1'", "passed='0'"),
+        $passed.Replace($fixture, 'Other.Fixture'),
+        $passed.Replace($sentinel, 'ReleaseOnlyTest'),
+        $passed.Replace("<test-case name='$sentinel' result='Passed'/>", ''),
+        $passed.Replace("skipped='0'", "skipped='1'"),
+        $passed.Replace("name='$sentinel' result='Passed'", "name='$sentinel' result='Skipped' label='Ignored'"),
+        $passed.Replace('</test-suite>', "<test-case name='IgnoredChild' result='Skipped' label='Ignored'/></test-suite>")
+    )) {
+        $rejected = $false
+        try { Assert-DebugFixtureResult ([xml]$invalid) $fixture } catch { $rejected = $true }
+        if (-not $rejected) { throw 'A negative Debug fixture gate probe passed.' }
+    }
+    Write-Host 'PASS: Debug fixture identity, nonzero execution, Debug-only sentinel, and zero skipped or ignored children.'
+    return
 }
 
 $policy = Get-Content (Join-Path $source 'GVFS\GVFS.Service\Updates\PackageAuthorizationPolicy.cs') -Raw
@@ -68,6 +107,21 @@ foreach ($version in @($oldVersion, $newVersion)) {
         }
     }
     Copy-Item $installer $output
+}
+
+$unitResults = Join-Path $output 'unit-results'
+New-Item -ItemType Directory -Force -Path $unitResults | Out-Null
+$unitRunner = Join-Path $source '..\out\GVFS.UnitTests\bin\Debug\net10.0-windows10.0.17763.0\win-x64\publish\GVFS.UnitTests.exe'
+foreach ($fixture in @(
+    'GVFS.UnitTests.Service.InstallerVerifierTests',
+    'GVFS.UnitTests.Service.UpdatePayloadTests',
+    'GVFS.UnitTests.Service.UpdateSignatureVerifierTests'
+)) {
+    $resultFile = Join-Path $unitResults "$fixture.xml"
+    & $unitRunner "--test=$fixture" "--result=$resultFile"
+    if ($LASTEXITCODE -ne 0) { throw "The Debug fixture '$fixture' failed with exit code $LASTEXITCODE." }
+    [xml]$result = Get-Content $resultFile -Raw
+    Assert-DebugFixtureResult $result $fixture
 }
 
 $clientDirectory = Join-Path $output 'client'

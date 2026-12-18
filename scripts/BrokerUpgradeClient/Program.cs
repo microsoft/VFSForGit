@@ -52,8 +52,16 @@ namespace BrokerUpgradeClient
             string resultPath = options["--result"];
             using (log = new StreamWriter(options["--log"], append: false) { AutoFlush = true })
             {
+                string nonce = options["--nonce"];
+                DateTime processStartUtc;
+                using (Process process = Process.GetCurrentProcess())
+                {
+                    processStartUtc = process.StartTime.ToUniversalTime();
+                }
+
                 try
                 {
+                    PublishRunFile(options["--started"], nonce, processStartUtc, new { Started = true });
                     string sid = options["--user-sid"];
                     string oldVersion = options["--old-version"];
                     string newVersion = options["--new-version"];
@@ -75,65 +83,110 @@ namespace BrokerUpgradeClient
                     Require(stage.GetProperty("AttemptState").GetString() == "Staged", "The package did not reach Staged.");
                     Require(stage.GetProperty("ExpectedVersion").GetString() == newVersion, "The staged version does not match.");
 
-                    JsonElement run = await Send(pipe, sid, "RunUpdateRequest", new { AttemptId = attemptId }, TimeSpan.FromSeconds(30));
-                    AssertSuccess(run);
-                    Require(run.GetProperty("AttemptId").GetString() == attemptId, "The run attempt ID does not match.");
-
-                    Stopwatch timer = Stopwatch.StartNew();
-                    JsonElement finalStatus = default;
-                    while (timer.Elapsed < TimeSpan.FromMinutes(12))
-                    {
-                        JsonElement status;
-                        try
-                        {
-                            status = await Send(pipe, sid, "GetUpdateStatusRequest",
-                                new { AttemptId = attemptId }, TimeSpan.FromSeconds(15));
-                        }
-                        catch (Exception error) when (error is IOException || error is TimeoutException || error is OperationCanceledException)
-                        {
-                            WriteLog("ServiceRestart", new { ElapsedSeconds = timer.Elapsed.TotalSeconds, Error = error.ToString() });
-                            await Task.Delay(TimeSpan.FromSeconds(2));
-                            continue;
-                        }
-
-                        if (status.GetProperty("State").GetInt32() != 1 && status.GetProperty("Retryable").GetBoolean())
-                        {
-                            await Task.Delay(TimeSpan.FromSeconds(2));
-                            continue;
-                        }
-
-                        AssertSuccess(status);
-                        Require(status.GetProperty("AttemptId").GetString() == attemptId, "The status attempt ID does not match.");
-                        Require(status.GetProperty("ExpectedVersion").GetString() == newVersion, "The status version does not match.");
-                        string state = status.GetProperty("AttemptState").GetString();
-                        Require(state != "Failed", "The broker reported a failed update: " + status.GetRawText());
-                        if (state == "Succeeded" && status.GetProperty("CleanupComplete").GetBoolean())
-                        {
-                            Require(status.GetProperty("InstallerExitCode").GetInt32() == 0, "The installer exit code is not zero.");
-                            finalStatus = status;
-                            break;
-                        }
-
-                        Require(new[] { "Staged", "Launching", "Running", "InstallerExited", "Succeeded" }.Contains(state),
-                            "Unexpected update state: " + status.GetRawText());
-                        await Task.Delay(TimeSpan.FromSeconds(2));
-                    }
-
-                    Require(finalStatus.ValueKind != JsonValueKind.Undefined, "The update status did not finish within 12 minutes.");
+                    JsonElement finalStatus = await RunAndPoll(
+                        (header, body, timeout) => Send(pipe, sid, header, body, timeout),
+                        attemptId, newVersion, TimeSpan.FromMinutes(12), TimeSpan.FromSeconds(2));
                     await AssertStageRejected(pipe, sid, newInstaller, newVersion, "already exists");
                     await AssertStageRejected(pipe, sid, oldInstaller, oldVersion, "already exists");
                     AssertStandardUser(sid);
                     AssertRegistryWriteDenied();
-                    File.WriteAllText(resultPath, JsonSerializer.Serialize(new { Success = true, UserSid = sid, FinalStatus = finalStatus }));
+                    PublishRunFile(resultPath, nonce, processStartUtc, new { Success = true, UserSid = sid, FinalStatus = finalStatus });
                     return 0;
                 }
                 catch (Exception error)
                 {
                     WriteLog("Failure", new { Error = error.ToString() });
-                    File.WriteAllText(resultPath, JsonSerializer.Serialize(new { Success = false, Error = error.ToString() }));
+                    PublishRunFile(resultPath, nonce, processStartUtc, new { Success = false, Error = error.ToString() });
                     return 1;
                 }
             }
+        }
+
+        private static void PublishRunFile(string path, string nonce, DateTime processStartUtc, object result)
+        {
+            string pending = path + "." + Guid.NewGuid().ToString("N") + ".pending";
+            try
+            {
+                File.WriteAllText(pending, JsonSerializer.Serialize(new
+                {
+                    Nonce = nonce,
+                    ProcessId = Environment.ProcessId,
+                    ProcessStartUtc = processStartUtc,
+                    Result = result
+                }));
+                File.Move(pending, path);
+            }
+            finally
+            {
+                File.Delete(pending);
+            }
+        }
+
+        private static async Task<JsonElement> RunAndPoll(
+            Func<string, object, TimeSpan, Task<JsonElement>> request,
+            string attemptId, string version, TimeSpan budget, TimeSpan interval)
+        {
+            try
+            {
+                JsonElement run = await request("RunUpdateRequest", new { AttemptId = attemptId }, TimeSpan.FromSeconds(30));
+                AssertSuccess(run);
+                Require(run.GetProperty("AttemptId").GetString() == attemptId, "The run attempt ID does not match.");
+            }
+            catch (Exception error) when (IsTransportFailure(error))
+            {
+                WriteLog("RunAcknowledgementLost", new { AttemptId = attemptId, Error = error.ToString() });
+            }
+
+            Stopwatch timer = Stopwatch.StartNew();
+            string lastStatus = "No status response.";
+            while (timer.Elapsed < budget)
+            {
+                TimeSpan remaining = budget - timer.Elapsed;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                try
+                {
+                    JsonElement status = await request("GetUpdateStatusRequest", new { AttemptId = attemptId },
+                        remaining < TimeSpan.FromSeconds(15) ? remaining : TimeSpan.FromSeconds(15));
+                    lastStatus = status.GetRawText();
+                    if (status.GetProperty("State").GetInt32() == 1 || !status.GetProperty("Retryable").GetBoolean())
+                    {
+                        AssertSuccess(status);
+                        Require(status.GetProperty("AttemptId").GetString() == attemptId, "The status attempt ID does not match.");
+                        Require(status.GetProperty("ExpectedVersion").GetString() == version, "The status version does not match.");
+                        string state = status.GetProperty("AttemptState").GetString();
+                        Require(state != "Failed", "The broker reported a failed update: " + lastStatus);
+                        Require(new[] { "Staged", "Launching", "Running", "InstallerExited", "Succeeded" }.Contains(state),
+                            "Unexpected update state: " + lastStatus);
+                        if (state == "Succeeded" && status.GetProperty("CleanupComplete").GetBoolean())
+                        {
+                            Require(status.GetProperty("InstallerExitCode").GetInt32() == 0, "The installer exit code is not zero.");
+                            return status;
+                        }
+                    }
+                }
+                catch (Exception error) when (IsTransportFailure(error))
+                {
+                    lastStatus = error.ToString();
+                    WriteLog("ServiceRestart", new { AttemptId = attemptId, Error = lastStatus });
+                }
+
+                remaining = budget - timer.Elapsed;
+                if (remaining > TimeSpan.Zero)
+                {
+                    await Task.Delay(remaining < interval ? remaining : interval);
+                }
+            }
+
+            throw new TimeoutException("The update status deadline expired for attempt " + attemptId + ". Last status: " + lastStatus);
+        }
+
+        private static bool IsTransportFailure(Exception error)
+        {
+            return error is IOException || error is TimeoutException || error is OperationCanceledException;
         }
 
         private static async Task AssertStageRejected(string pipe, string sid, string installer, string version, string phrase)
@@ -168,33 +221,38 @@ namespace BrokerUpgradeClient
                 byte[] request = Encoding.UTF8.GetBytes(header + "|" + JsonSerializer.Serialize(body) + "\x03");
                 await stream.WriteAsync(request, cancellation.Token);
                 await stream.FlushAsync(cancellation.Token);
-                using (MemoryStream response = new MemoryStream())
+                return await ReadResponse(stream, header, cancellation.Token);
+            }
+        }
+
+        private static async Task<JsonElement> ReadResponse(Stream stream, string header, CancellationToken cancellation)
+        {
+            using (MemoryStream response = new MemoryStream())
+            {
+                byte[] buffer = new byte[1];
+                while (true)
                 {
-                    byte[] buffer = new byte[1];
-                    while (true)
+                    int count = await stream.ReadAsync(buffer, cancellation);
+                    if (count == 0)
                     {
-                        int count = await stream.ReadAsync(buffer, cancellation.Token);
-                        if (count == 0)
-                        {
-                            throw new IOException("The service closed the pipe before the response terminator.");
-                        }
-
-                        if (buffer[0] == 3)
-                        {
-                            break;
-                        }
-
-                        response.WriteByte(buffer[0]);
-                        Require(response.Length <= 1024 * 1024, "The pipe response exceeds one MiB.");
+                        throw new IOException("The service closed the pipe before the response terminator.");
                     }
 
-                    string wire = Encoding.UTF8.GetString(response.ToArray());
-                    string prefix = header + "Response|";
-                    Require(wire.StartsWith(prefix, StringComparison.Ordinal), "Unexpected response header: " + wire);
-                    using (JsonDocument document = JsonDocument.Parse(wire.Substring(prefix.Length)))
+                    if (buffer[0] == 3)
                     {
-                        return document.RootElement.Clone();
+                        break;
                     }
+
+                    response.WriteByte(buffer[0]);
+                    Require(response.Length <= 1024 * 1024, "The pipe response exceeds one MiB.");
+                }
+
+                string wire = Encoding.UTF8.GetString(response.ToArray());
+                string prefix = header + "Response|";
+                Require(wire.StartsWith(prefix, StringComparison.Ordinal), "Unexpected response header: " + wire);
+                using (JsonDocument document = JsonDocument.Parse(wire.Substring(prefix.Length)))
+                {
+                    return document.RootElement.Clone();
                 }
             }
         }
@@ -282,7 +340,11 @@ namespace BrokerUpgradeClient
         {
             using (RegistryKey machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             {
-                foreach (RegistryRights right in new[] { RegistryRights.SetValue, RegistryRights.CreateSubKey })
+                foreach (RegistryRights right in new[]
+                {
+                    RegistryRights.SetValue, RegistryRights.CreateSubKey, RegistryRights.ChangePermissions,
+                    RegistryRights.TakeOwnership, RegistryRights.Delete
+                })
                 {
                     bool denied = false;
                     try
@@ -362,8 +424,7 @@ namespace BrokerUpgradeClient
             foreach (string response in new[]
             {
                 "StageUpdateRequestResponse|{\"State\":1,\"ErrorMessage\":\"UTF-8: café | value\"}\x03",
-                "WrongHeader|{\"State\":1}\x03",
-                "StageUpdateRequestResponse|{\"State\":1}"
+                "WrongHeader|{\"State\":1}\x03"
             })
             {
                 string pipe = "GVFS.BrokerUpgradeClient.SelfTest." + Guid.NewGuid().ToString("N");
@@ -385,7 +446,6 @@ namespace BrokerUpgradeClient
                     byte[] bytes = Encoding.UTF8.GetBytes(response);
                     await server.WriteAsync(bytes, serverDeadline.Token);
                     await server.FlushAsync(serverDeadline.Token);
-                    server.Disconnect();
                     bool rejected = false;
                     try
                     {
@@ -403,6 +463,16 @@ namespace BrokerUpgradeClient
 
                     Require(rejected == !response.Contains("café", StringComparison.Ordinal), "Incorrect response acceptance.");
                 }
+            }
+
+            using (MemoryStream truncated = new MemoryStream(Encoding.UTF8.GetBytes("StageUpdateRequestResponse|{\"State\":1}")))
+            {
+                await ExpectFailure<IOException>(() => ReadResponse(truncated, "StageUpdateRequest", CancellationToken.None));
+            }
+
+            using (MemoryStream malformed = new MemoryStream(Encoding.UTF8.GetBytes("StageUpdateRequestResponse|{\x03")))
+            {
+                await ExpectFailure<JsonException>(() => ReadResponse(malformed, "StageUpdateRequest", CancellationToken.None));
             }
 
             string silentPipe = "GVFS.BrokerUpgradeClient.SelfTest." + Guid.NewGuid().ToString("N");
@@ -425,7 +495,119 @@ namespace BrokerUpgradeClient
                 Require(timedOut, "The silent pipe did not time out.");
             }
 
-            Console.WriteLine("PASS: native token parsing, UTF-8 framing, response header rejection, incomplete response rejection, and read timeout.");
+            await RunReconciliationTests();
+            Console.WriteLine("PASS: native token parsing, UTF-8/header/EOF/JSON framing, read timeout, and update reconciliation.");
+        }
+
+        private static async Task ExpectFailure<T>(Func<Task<JsonElement>> action) where T : Exception
+        {
+            try
+            {
+                await action();
+            }
+            catch (T)
+            {
+                return;
+            }
+
+            throw new InvalidOperationException("The self-test expected " + typeof(T).Name + ".");
+        }
+
+        private static async Task RunReconciliationTests()
+        {
+            string attempt = Guid.NewGuid().ToString("N");
+            string version = "2.1.1.2";
+            JsonElement success = JsonSerializer.SerializeToElement(new
+            {
+                State = 1, AttemptId = attempt, ExpectedVersion = version,
+                AttemptState = "Succeeded", CleanupComplete = true, InstallerExitCode = 0
+            });
+            int runs = 0;
+            int polls = 0;
+            JsonElement reconciled = await RunAndPoll((header, body, timeout) =>
+            {
+                if (header == "RunUpdateRequest")
+                {
+                    ++runs;
+                    throw new IOException("The helper launched before the acknowledgement.");
+                }
+
+                ++polls;
+                return Task.FromResult(success);
+            }, attempt, version, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(1));
+            Require(runs == 1 && polls == 1 && reconciled.GetProperty("CleanupComplete").GetBoolean(),
+                "A lost acknowledgement did not reconcile with exactly one run request.");
+
+            int rejectedPolls = 0;
+            await ExpectFailure<InvalidOperationException>(() => RunAndPoll((header, body, timeout) =>
+            {
+                if (header != "RunUpdateRequest")
+                {
+                    ++rejectedPolls;
+                }
+
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { State = 2, ErrorMessage = "Explicit rejection." }));
+            }, attempt, version, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(1)));
+            Require(rejectedPolls == 0, "An explicit run rejection did not stop the client.");
+
+            JsonElement[] pending =
+            {
+                JsonSerializer.SerializeToElement(new { State = 2, Retryable = true }),
+                JsonSerializer.SerializeToElement(new
+                {
+                    State = 1, AttemptId = attempt, ExpectedVersion = version,
+                    AttemptState = "Succeeded", CleanupComplete = false, InstallerExitCode = 0
+                }),
+                success
+            };
+            int pendingIndex = 0;
+            await RunAndPoll((header, body, timeout) => Task.FromResult(header == "RunUpdateRequest"
+                ? JsonSerializer.SerializeToElement(new { State = 1, AttemptId = attempt })
+                : pending[pendingIndex++]), attempt, version, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(1));
+            Require(pendingIndex == pending.Length, "The client accepted success before cleanup completed.");
+
+            foreach (JsonElement invalid in new[]
+            {
+                JsonSerializer.SerializeToElement(new { State = 2, Retryable = false }),
+                JsonSerializer.SerializeToElement(new
+                {
+                    State = 1, AttemptId = "wrong", ExpectedVersion = version, AttemptState = "Succeeded"
+                }),
+                JsonSerializer.SerializeToElement(new
+                {
+                    State = 1, AttemptId = attempt, ExpectedVersion = "2.1.1.3", AttemptState = "Succeeded"
+                }),
+                JsonSerializer.SerializeToElement(new
+                {
+                    State = 1, AttemptId = attempt, ExpectedVersion = version, AttemptState = "Failed"
+                }),
+                JsonSerializer.SerializeToElement(new
+                {
+                    State = 1, AttemptId = attempt, ExpectedVersion = version, AttemptState = "Unknown"
+                }),
+                JsonSerializer.SerializeToElement(new
+                {
+                    State = 1, AttemptId = attempt, ExpectedVersion = version,
+                    AttemptState = "Succeeded", CleanupComplete = true, InstallerExitCode = 7
+                })
+            })
+            {
+                await ExpectFailure<InvalidOperationException>(() => RunAndPoll(
+                    (header, body, timeout) => Task.FromResult(header == "RunUpdateRequest"
+                        ? JsonSerializer.SerializeToElement(new { State = 1, AttemptId = attempt })
+                        : invalid),
+                    attempt, version, TimeSpan.FromSeconds(1), TimeSpan.FromMilliseconds(1)));
+            }
+
+            await ExpectFailure<TimeoutException>(() => RunAndPoll((header, body, timeout) =>
+            {
+                if (header == "RunUpdateRequest")
+                {
+                    return Task.FromResult(JsonSerializer.SerializeToElement(new { State = 1, AttemptId = attempt }));
+                }
+
+                throw new IOException("The service did not return.");
+            }, attempt, version, TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(2)));
         }
 
         [DllImport("advapi32.dll", SetLastError = true)]
