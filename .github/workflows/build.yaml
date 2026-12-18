@@ -105,8 +105,8 @@ jobs:
                   })
                   const validationJob = jobsData.jobs.find((j) => j.name === 'Validation')
                   if (!validationJob) {
-                    console.log(`No 'Validation' job found on ${currentRunUrl}; treating as the real run`)
-                    return currentRunUrl
+                    core.warning(`No Validation job found on ${currentRunUrl}; build and tests will run`)
+                    return ''
                   }
 
                   const { data: annotations } = await github.rest.checks.listAnnotations({

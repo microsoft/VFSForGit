@@ -66,7 +66,7 @@ function fixture(options = {}) {
           workflow_runs: options.runs || [successfulRun()],
         }),
         listJobsForWorkflowRun: async ({ run_id }) => respond('jobs', {
-          jobs: [{ name: 'Validation', id: Number(run_id) }],
+          jobs: options.jobs || [{ name: 'Validation', id: Number(run_id) }],
         }, run_id),
       },
       checks: {
@@ -126,6 +126,13 @@ test('a valid earlier run keeps the URL and skip notice', async () => {
   const f = fixture()
   assert.equal(await f.execute(lookup), runUrl(99))
   assert.deepEqual(f.logs.notice, [`Skipping: There already is a successful run: ${runUrl(99)}`])
+})
+
+test('a run without a Validation job cannot prove that real work ran', async () => {
+  const f = fixture({ jobs: [] })
+  assert.equal(await f.execute(lookup), '')
+  assert.ok(f.logs.warning.some((message) => message.includes('No Validation job found')))
+  assert.deepEqual(f.logs.notice, [])
 })
 
 test('a valid skip chain resolves to the actual successful run', async () => {
