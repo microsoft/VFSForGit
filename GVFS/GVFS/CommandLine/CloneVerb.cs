@@ -308,12 +308,9 @@ namespace GVFS.CommandLine
                     }
                     else
                     {
-                        trustPackIndexes = LibGit2Repo.GetConfigBoolOrDefault(
-                            tracer,
-                            enlistment.WorkingDirectoryBackingRoot,
+                        trustPackIndexes = new GitConfigReader(tracer, enlistment).GetBoolOrDefault(
                             GVFSConstants.GitConfig.TrustPackIndexes,
-                            GVFSConstants.GitConfig.TrustPackIndexesDefault,
-                            enlistment.CreateGitProcess(tracer).TryGetBoolFromConfig);
+                            GVFSConstants.GitConfig.TrustPackIndexesDefault);
 
                         if (!this.NoPrefetch && !trustPackIndexes)
                         {
@@ -861,12 +858,9 @@ namespace GVFS.CommandLine
             progress.StartStage(CloneProgress.Stage.PreparingCommitAndTrees);
             string commitId = refs.GetTipCommitId(branch);
             GitProcess git = new GitProcess(enlistment);
-            bool optimisticCheckout = LibGit2Repo.GetConfigBoolOrDefault(
-                tracer,
-                enlistment.WorkingDirectoryBackingRoot,
+            bool optimisticCheckout = gitRepo.ConfigReader.GetBoolOrDefault(
                 GVFSConstants.GitConfig.OptimisticCloneCheckout,
-                GVFSConstants.GitConfig.OptimisticCloneCheckoutDefault,
-                git.TryGetBoolFromConfig);
+                GVFSConstants.GitConfig.OptimisticCloneCheckoutDefault);
             bool usedCachedCommit = optimisticCheckout && gitRepo.CommitAndRootTreeExists(commitId, out _);
             if (usedCachedCommit)
             {

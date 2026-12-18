@@ -326,7 +326,7 @@ namespace GVFS.UnitTests.Common
 
         [TestCase(null)]
         [TestCase("")]
-        [TestCase("gvfs.subsection.value")]
+        [TestCase("gvfs.sub\nsection.value")]
         [TestCase("gvfs.bad\"key")]
         [TestCase("gvfs.bad key")]
         public void UnsupportedRegisteredNamesFailBeforeReading(string? name)

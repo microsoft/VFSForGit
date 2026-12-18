@@ -10,6 +10,7 @@ using GVFS.Virtualization.FileSystem;
 using Microsoft.Windows.ProjFS;
 using NUnit.Framework;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -383,19 +384,31 @@ namespace GVFS.UnitTests.Windows.Virtualization
 
         [TestCase(false)]
         [TestCase(true)]
-        public void PlaceholderWaitConfigReadFailuresWarnAndDisableTheFeature(bool invalidRepository)
+        public void PlaceholderWaitConfigReadFailuresWarnAndDisableTheFeature(bool gitCannotStart)
         {
             MockTracer tracer = (MockTracer)this.Repo.Context.Tracer;
             int previousWarnings = tracer.RelatedWarningEvents.Count;
-            WindowsFileSystemVirtualizer.ReadPlaceholderLockWaitMs(tracer, () =>
-            {
-                if (invalidRepository)
+            GitConfigReader configReader = new GitConfigReader(
+                tracer,
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>> entries, out string error) =>
                 {
-                    throw new InvalidDataException("Config read failure");
-                }
+                    entries = null;
+                    error = "Couldn't open repo";
+                    return false;
+                },
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>> entries, out string error) =>
+                {
+                    if (gitCannotStart)
+                    {
+                        throw new GitConfigProcessException(new System.ComponentModel.Win32Exception(2, "Config read failure"));
+                    }
 
-                throw new LibGit2Exception("Config read failure");
-            }).ShouldEqual(0);
+                    entries = null;
+                    error = "Config read failure";
+                    return false;
+                },
+                new Hashtable());
+            WindowsFileSystemVirtualizer.ReadPlaceholderLockWaitMs(tracer, configReader).ShouldEqual(0);
             (tracer.RelatedWarningEvents.Count - previousWarnings).ShouldEqual(1);
             tracer.RelatedWarningEvents.Last().ShouldContain("Config read failure", "gvfs.placeholder-lock-wait-ms");
         }
@@ -413,8 +426,9 @@ namespace GVFS.UnitTests.Windows.Virtualization
                 File.WriteAllText(Path.Combine(root, ".git", "HEAD"), "ref: refs/heads/main\n");
                 File.WriteAllText(Path.Combine(root, ".git", "config"),
                     "[core]\nrepositoryformatversion = 0\nbare = false\n[gvfs]\n" + config + "\n");
+                using IsolatedLibGit2Config isolatedConfig = new IsolatedLibGit2Config();
                 MockTracer tracer = new MockTracer();
-                WindowsFileSystemVirtualizer.ReadPlaceholderLockWaitMs(tracer, root).ShouldEqual(expectedMs);
+                WindowsFileSystemVirtualizer.ReadPlaceholderLockWaitMs(tracer, TestGitConfigReader.LibGit2Only(tracer, root)).ShouldEqual(expectedMs);
                 tracer.RelatedWarningEvents.Count.ShouldEqual(expectedWarnings);
                 if (expectedWarnings > 0)
                 {

@@ -113,7 +113,8 @@ namespace GVFS.UnitTests.Common
         {
             using RetryConfigTestRepository repo = new RetryConfigTestRepository("[gvfs]\n\tmax-retries = 1\n");
             using MockTracer tracer = new MockTracer();
-            RetryConfig.ConfigStringReader reader = RetryConfig.CreateLibGit2Reader(tracer, repo.WorkingDirectory);
+            GitConfigReader configReader = TestGitConfigReader.LibGit2Only(tracer, repo.WorkingDirectory);
+            RetryConfig.ConfigStringReader reader = configReader.TryGetString;
             using MockGitConfigOptionsMonitor monitor = new MockGitConfigOptionsMonitor(
                 tracer,
                 RetryConfig.LoadFromGitConfig(tracer, reader),

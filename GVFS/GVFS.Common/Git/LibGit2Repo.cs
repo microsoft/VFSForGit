@@ -356,11 +356,6 @@ namespace GVFS.Common.Git
 
         protected virtual string GetConfigStringOnce(string name)
         {
-            return this.ReadRepoConfigString(name, rejectIncludesLibGit2Ignores: false);
-        }
-
-        private string ReadRepoConfigString(string name, bool rejectIncludesLibGit2Ignores)
-        {
             IntPtr configHandle;
             if (Native.Config.GetConfig(out configHandle, this.RepoHandle) != Native.ResultCode.Success)
             {
@@ -368,18 +363,13 @@ namespace GVFS.Common.Git
             }
             try
             {
-                return GetStringFromSnapshot(configHandle, name, rejectIncludesLibGit2Ignores);
+                return ReadConfigSnapshot(configHandle, name, rejectIncludesLibGit2Ignores: false,
+                    snapshot => ReadSnapshotString(snapshot, name));
             }
             finally
             {
                 Native.Config.Free(configHandle);
             }
-        }
-
-        private static string GetStringFromSnapshot(IntPtr configHandle, string name, bool rejectIncludesLibGit2Ignores)
-        {
-            return ReadConfigSnapshot(configHandle, name, rejectIncludesLibGit2Ignores,
-                snapshot => ReadSnapshotString(snapshot, name));
         }
 
         private static TResult ReadConfigSnapshot<TResult>(
@@ -642,89 +632,6 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Reads a single boolean config value for the repo at <paramref name="repoPath"/>. Falls back
-        /// to <paramref name="defaultValue"/> if the key is unset or the read fails for any reason.
-        /// When <see cref="EnvironmentChangesGitConfig()"/> is true, reads the key with
-        /// <paramref name="readBoolWithGit"/>, because libgit2 ignores that environment. Otherwise,
-        /// opens and disposes a transient <see cref="LibGit2Repo"/> at <paramref name="repoPath"/>.
-        /// Prefer this over <see cref="LibGit2RepoInvoker"/> for one-off config reads:
-        /// LibGit2RepoInvoker.InitializeSharedRepo forces the object store to load, which is
-        /// wasted work when all that's needed is a single config value.
-        /// <paramref name="configReadMaxAttempts"/> bounds the libgit2 transient-failure retries
-        /// for latency-sensitive callers.
-        /// </summary>
-        /// <param name="readBoolWithGit">Reads the key with git.exe.</param>
-        public static bool GetConfigBoolOrDefault(
-            ITracer tracer,
-            string repoPath,
-            string key,
-            bool defaultValue,
-            TryReadConfigBoolWithGit readBoolWithGit,
-            int configReadMaxAttempts = GitConfigReadRetry.MaxAttempts)
-        {
-            return GetConfigBoolOrDefault(tracer, repoPath, key, defaultValue, readBoolWithGit, Environment.GetEnvironmentVariables(), configReadMaxAttempts);
-        }
-
-        internal static bool GetConfigBoolOrDefault(
-            ITracer tracer,
-            string repoPath,
-            string key,
-            bool defaultValue,
-            TryReadConfigBoolWithGit readBoolWithGit,
-            IDictionary environment,
-            int configReadMaxAttempts = GitConfigReadRetry.MaxAttempts)
-        {
-            if (EnvironmentChangesGitConfig(environment))
-            {
-                return GetConfigBoolWithGitOrDefault(tracer, key, defaultValue, readBoolWithGit);
-            }
-
-            try
-            {
-                using (LibGit2Repo repo = new LibGit2Repo(tracer, repoPath, GitConfigReadRetry.Delay, configReadMaxAttempts))
-                {
-                    return repo.GetConfigBoolOrDefault(key, defaultValue);
-                }
-            }
-            catch (InvalidDataException)
-            {
-                // The LibGit2Repo constructor already logged a RelatedWarning with the native
-                // failure reason before throwing; avoid logging the same failure twice.
-                return defaultValue;
-            }
-            catch (Exception e)
-            {
-                tracer.RelatedWarning(10141, $"Failed to read {key} config, using default: {e.Message}");
-                return defaultValue;
-            }
-        }
-
-        /// <summary>
-        /// Reads a boolean config value with git.exe through <paramref name="readBoolWithGit"/>.
-        /// Falls back to <paramref name="defaultValue"/> if the key is unset or the read fails.
-        /// </summary>
-        internal static bool GetConfigBoolWithGitOrDefault(ITracer tracer, string key, bool defaultValue, TryReadConfigBoolWithGit readBoolWithGit)
-        {
-            tracer = tracer ?? NullTracer.Instance;
-
-            try
-            {
-                if (readBoolWithGit(key, out bool? value, out string error))
-                {
-                    return value ?? defaultValue;
-                }
-
-                tracer.RelatedWarning(10142, $"Failed to read {key} config, using default: {error}");
-            }
-            catch (Exception e)
-            {
-                tracer.RelatedWarning(10143, $"Failed to read {key} config, using default: {e}");
-            }
-
-            return defaultValue;
-        }
-
-        /// <summary>
         /// The git.exe arguments that read <paramref name="key"/> for <see cref="TryParseConfigBoolOutput"/>.
         /// </summary>
         internal static string GetConfigBoolArguments(string key)
@@ -758,47 +665,13 @@ namespace GVFS.Common.Git
         }
 
         /// <summary>
-        /// Reads a string config value as git.exe would, without loading the object store. Reads
-        /// the repo at <paramref name="repoPath"/>, or the global, XDG, system, and ProgramData
-        /// config when <paramref name="repoPath"/> is null. <paramref name="value"/> is null when
-        /// the key is unset. Fails when the config has an include that libgit2 can evaluate
-        /// differently from git.exe. Callers must also check <see cref="EnvironmentChangesGitConfig()"/>.
+        /// Reads every value of each name from one config snapshot of the repo at
+        /// <paramref name="repoPath"/>, or of the global, XDG, system, and ProgramData config when
+        /// <paramref name="repoPath"/> is null. Fails when the config has an include that libgit2
+        /// can evaluate differently from git.exe, or when libgit2 finds a different global or XDG
+        /// file than git.exe. Does not check the environment: use <c>GitConfigReader</c>.
+        /// The keys of <paramref name="values"/> are the given names, compared ordinally.
         /// </summary>
-        internal static bool TryGetConfigString(ITracer tracer, string repoPath, string name, out string value, out string error)
-        {
-            tracer = tracer ?? NullTracer.Instance;
-            value = null;
-            error = null;
-
-            try
-            {
-                if (repoPath == null)
-                {
-                    value = GetGlobalAndSystemConfigString(tracer, name);
-                }
-                else
-                {
-                    using (LibGit2Repo repo = new LibGit2Repo(tracer, repoPath))
-                    {
-                        value = GitConfigReadRetry.InvokeCatching(
-                            name,
-                            () => repo.ReadRepoConfigString(name, rejectIncludesLibGit2Ignores: true),
-                            GitConfigReadRetry.IsTransientLibGit2Error,
-                            tracer,
-                            repo.configReadDelay,
-                            repo.configReadMaxAttempts);
-                    }
-                }
-
-                return true;
-            }
-            catch (Exception e) when (e is InvalidDataException || e is LibGit2Exception)
-            {
-                error = "Error while reading '" + name + "' from config: " + e.Message;
-                return false;
-            }
-        }
-
         internal static bool TryGetConfigEntries(
             ITracer tracer,
             string repoPath,
@@ -831,7 +704,7 @@ namespace GVFS.Common.Git
                                 return ReadConfigSnapshot(configHandle, "configuration group", true, snapshot =>
                                 {
                                     Dictionary<string, List<string>> entries =
-                                        new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                                        new Dictionary<string, List<string>>(StringComparer.Ordinal);
                                     foreach (string name in names)
                                     {
                                         List<string> configuredValues = GetMultiVarConfigValues(snapshot, name);
@@ -890,39 +763,6 @@ namespace GVFS.Common.Git
             }
 
             return false;
-        }
-
-        private static string GetGlobalAndSystemConfigString(ITracer tracer, string name)
-        {
-            Native.Init();
-            try
-            {
-                return GitConfigReadRetry.InvokeCatching(
-                    name,
-                    () =>
-                    {
-                        if (Native.Config.GetGlobalAndSystemConfig(out IntPtr configHandle) != Native.ResultCode.Success)
-                        {
-                            throw new LibGit2Exception($"Failed to get global and system config handle: {Native.GetLastError()}");
-                        }
-
-                        try
-                        {
-                            return GetStringFromSnapshot(configHandle, name, rejectIncludesLibGit2Ignores: true);
-                        }
-                        finally
-                        {
-                            Native.Config.Free(configHandle);
-                        }
-                    },
-                    GitConfigReadRetry.IsTransientLibGit2Error,
-                    tracer,
-                    GitConfigReadRetry.Delay);
-            }
-            finally
-            {
-                Native.Shutdown();
-            }
         }
 
         public void ForEachMultiVarConfig(string key, MultiVarConfigCallback callback)

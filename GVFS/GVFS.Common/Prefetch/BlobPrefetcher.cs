@@ -404,12 +404,9 @@ namespace GVFS.Common.Prefetch
         {
             sharedCheckerOwner = null;
 
-            bool usePackIdx = LibGit2Repo.GetConfigBoolOrDefault(
-                this.Tracer,
-                this.Enlistment.WorkingDirectoryBackingRoot,
+            bool usePackIdx = new GitConfigReader(this.Tracer, this.Enlistment).GetBoolOrDefault(
                 GVFSConstants.GitConfig.PrefetchUseIdx,
-                GVFSConstants.GitConfig.PrefetchUseIdxDefault,
-                this.Enlistment.CreateGitProcess(this.Tracer).TryGetBoolFromConfig);
+                GVFSConstants.GitConfig.PrefetchUseIdxDefault);
 
             if (usePackIdx)
             {

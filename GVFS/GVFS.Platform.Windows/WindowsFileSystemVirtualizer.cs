@@ -85,7 +85,7 @@ namespace GVFS.Platform.Windows
                   virtualizationInstance: null,
                   numWorkerThreads: FileSystemVirtualizer.DefaultNumWorkerThreads,
                   activeEnumerationOptions: activeEnumerationOptions,
-                  placeholderLockWaitMs: ReadPlaceholderLockWaitMs(context.Tracer, context.Enlistment.WorkingDirectoryRoot))
+                  placeholderLockWaitMs: ReadPlaceholderLockWaitMs(context.Tracer, context.Repository.ConfigReader))
         {
             ArgumentNullException.ThrowIfNull(activeEnumerationOptions);
         }
@@ -155,39 +155,27 @@ namespace GVFS.Platform.Windows
 
         internal Func<uint, NamedPipeMessages.LockData, long?, bool?> IsRequestDescendant { private get; set; }
 
-        internal static int ReadPlaceholderLockWaitMs(ITracer tracer, string repoPath)
+        internal static int ReadPlaceholderLockWaitMs(ITracer tracer, GitConfigReader configReader)
         {
-            return ReadPlaceholderLockWaitMs(tracer, () =>
-            {
-                using (LibGit2Repo repo = new LibGit2Repo(tracer, repoPath))
-                {
-                    string value = repo.GetConfigString(GVFSConstants.GitConfig.PlaceholderLockWaitMs);
-                    // String lookup cannot distinguish an unset key from a valueless key.
-                    return value ?? (repo.GetConfigBool(GVFSConstants.GitConfig.PlaceholderLockWaitMs).HasValue ? string.Empty : null);
-                }
-            });
-        }
-
-        internal static int ReadPlaceholderLockWaitMs(ITracer tracer, Func<string> readConfig)
-        {
-            string rawValue;
-            try
-            {
-                rawValue = readConfig();
-            }
-            catch (Exception e) when (e is InvalidDataException || e is LibGit2Exception)
+            if (!configReader.TryGetString(GVFSConstants.GitConfig.PlaceholderLockWaitMs, out string rawValue, out string error))
             {
                 tracer.RelatedWarning(10464,
                     new EventMetadata
                     {
                         { "Area", ClassName },
                         { "ConfigName", GVFSConstants.GitConfig.PlaceholderLockWaitMs },
-                        { "Exception", e.ToString() },
+                        { "Error", error },
                     },
                     "Cannot read the placeholder lock wait config. Placeholder lock waits remain disabled.");
                 return GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault;
             }
 
+            return ParsePlaceholderLockWaitMs(tracer, rawValue);
+        }
+
+        /// <param name="rawValue">The configured value: null when unset, and empty for a key without a value.</param>
+        internal static int ParsePlaceholderLockWaitMs(ITracer tracer, string rawValue)
+        {
             if (rawValue == null)
             {
                 return GVFSConstants.GitConfig.PlaceholderLockWaitMsDefault;
