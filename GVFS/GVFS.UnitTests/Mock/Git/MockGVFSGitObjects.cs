@@ -128,7 +128,8 @@ namespace GVFS.UnitTests.Mock.Git
         {
         }
 
-        public override bool TryDownloadPrefetchPacks(GitProcess gitProcess, long latestTimestamp, bool trustPackIndexes, out List<string> packIndexes)
+        public override bool TryDownloadPrefetchPacks(
+            GitProcess gitProcess, long latestTimestamp, bool trustPackIndexes, out List<string> packIndexes, bool validatePackContents = false)
         {
             packIndexes = new List<string>();
             return true;

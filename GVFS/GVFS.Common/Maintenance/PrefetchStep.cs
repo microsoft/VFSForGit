@@ -153,9 +153,12 @@ namespace GVFS.Common.Maintenance
                     return false;
                 }
 
-                var trustPackIndexes = this.Context.Repository.GetConfigBoolOrDefault(GVFSConstants.GitConfig.TrustPackIndexes, GVFSConstants.GitConfig.TrustPackIndexesDefault);
+                bool trustPackIndexes = this.Context.Repository.GetConfigBoolOrDefault(
+                    GVFSConstants.GitConfig.TrustPackIndexes, GVFSConstants.GitConfig.TrustPackIndexesDefault);
+                bool validatePackContents = this.Context.Repository.GetConfigBoolOrDefault(
+                    GVFSConstants.GitConfig.ValidatePrefetchPacks, GVFSConstants.GitConfig.ValidatePrefetchPacksDefault);
 
-                if (!this.GitObjects.TryDownloadPrefetchPacks(gitProcess, maxGoodTimeStamp, trustPackIndexes, out packIndexes))
+                if (!this.GitObjects.TryDownloadPrefetchPacks(gitProcess, maxGoodTimeStamp, trustPackIndexes, out packIndexes, validatePackContents))
                 {
                     error = "Failed to download prefetch packs";
                     return false;
@@ -208,7 +211,7 @@ namespace GVFS.Common.Maintenance
             DateTime lastDateTime = EpochConverter.FromUnixEpochSeconds(last);
             DateTime now = DateTime.UtcNow;
 
-            if (now <= lastDateTime + this.timeBetweenPrefetches)
+            if (now - lastDateTime <= this.timeBetweenPrefetches)
             {
                 this.Context.Tracer.RelatedInfo(10259, this.Area + ": Skipping prefetch since most-recent prefetch ({0}) is too close to now ({1})", lastDateTime, now);
                 return;

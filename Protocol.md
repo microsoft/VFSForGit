@@ -144,6 +144,65 @@ num_packs       |          8 | Signed-long pack timestamp in seconds since UTC e
 Packs **MUST** be sent in increasing `timestamp` order. In the case of a failed connection, this allows the 
 client to keep the packs it received successfully and "resume" by sending the highest completed timestamp.
 
+### Client acceptance
+
+The client requires complete headers and the exact finite payload lengths.
+It rejects duplicate or decreasing timestamps, unsupported negative lengths, arithmetic overflow, and bytes after the declared packs.
+Timestamps must fit the UTC range from 1970-01-01 through 9999-12-31.
+The client accepts both `-1` and the legacy value `0` for an absent index.
+An absent index consumes no payload bytes.
+
+For compatibility with existing responses, the client also accepts an EOF-delimited final pack.
+This mode requires `packLength=9223372036854775807` and an absent index (`-1` or `0`).
+The client rejects this length for a nonterminal pack or a pack with a supplied index.
+A positive-count transport read must return zero before the client accepts the payload boundary.
+EOF establishes only this boundary, not pack completeness or content integrity.
+The client always requires successful local `git index-pack` and file completion before it publishes this pack.
+This requirement applies in both trust modes and with content checks disabled.
+Local `git index-pack` rejects truncated packs, checksum errors, and bytes after the pack trailer.
+The receive event reports `PackBytes=-1` and `PackLengthKnown=false` for an EOF-delimited pack.
+`BytesDownloaded` counts bytes from completed copies, not the sentinel value.
+These rules describe client compatibility, not a normative producer specification.
+
+Each download uses fresh staging files.
+The client defers publication until it establishes the response disposition.
+A disordered response publishes no pair and cannot advance an accepted checkpoint.
+Other framing or transfer failures can release only complete accepted predecessor pairs.
+The client publishes accepted pairs in timestamp order.
+Completed pairs remain staged until publication, so they become visible later during prefetch.
+After all completions settle, the client deletes only this attempt's owned unpublished staging files.
+Cleanup errors stop retries.
+Failed partial publications retain their existing incomplete markers and recovery state.
+Conservative marker retention can leave an empty marker after rollback removes the pair.
+An incomplete supplied-index transfer requires a new download of the current pair in both trust modes.
+An abrupt process stop during response parsing can require a new download of complete predecessor pairs.
+
+The configuration `gvfs.validate-prefetch-packs` defaults to `false`.
+This soak gate controls new pack and supplied-index content checks, not the framing requirements.
+Disabled mode does not check pack integrity when the client trusts a supplied index.
+The configuration `gvfs.trust-pack-indexes` retains its existing default of `true`.
+
+With content checks enabled, the client accepts SHA-1 packs with version 2 or 3 headers.
+It checks the header, object-count length bounds, exact received length, and pack trailer hash.
+It accepts supplied SHA-1 v2 indexes only after structural and checksum checks.
+These checks include fanout order, nondecreasing object IDs and their buckets, exact table lengths, large-offset references, and pack-offset bounds.
+The index object count and pack checksum must match the accepted pack.
+An unknown index signature does not establish a valid v1 index.
+An unsupported or invalid complete index requires local index generation from an accepted pack.
+Incomplete framing and local I/O failures do not use that content-error recovery path.
+
+The checks use bounded memory.
+Full pack hashes require a sequential pack read.
+Index structural checks require linear table reads.
+The client checks every large-offset slot, including slots that no offset references.
+The 31-bit references limit this table to `2^31` slots.
+Index checksum checks also require a sequential index read.
+Representative latency measurements remain necessary before default enforcement.
+Checksums and offset bounds do not prove object mappings, object boundaries, or CRC correctness against a server that recomputes checksums.
+The stronger existing mode, `gvfs.trust-pack-indexes=false`, derives the index locally.
+Prefetch index generation and content checks have separate bounded concurrency.
+The incomplete markers do not add a crash-recovery or power-loss guarantee.
+
 # `POST /gvfs/sizes`
 Will return the uncompressed, undeltified length of the requested objects in JSON format.
 

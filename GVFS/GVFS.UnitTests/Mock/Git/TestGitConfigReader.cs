@@ -10,11 +10,39 @@ using System.Threading;
 namespace GVFS.UnitTests.Mock.Git
 {
     /// <summary>
-    /// Creates <see cref="GitConfigReader"/> instances that read with the real libgit2 and an empty
-    /// environment, so that the result does not depend on the GIT_CONFIG* variables of the test process.
+    /// Creates readers with an empty environment, independent of the test process's GIT_CONFIG* variables.
     /// </summary>
     public static class TestGitConfigReader
     {
+        public static GitConfigReader FromValues(ITracer tracer, IReadOnlyDictionary<string, string> values)
+        {
+            return new GitConfigReader(
+                tracer,
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    entries = new Dictionary<string, List<string>>();
+                    foreach (string name in names)
+                    {
+                        if (values.TryGetValue(name, out string? value))
+                        {
+                            entries.Add(name, new List<string> { value });
+                        }
+                    }
+
+                    error = null;
+                    return true;
+                },
+                (string[] names, CancellationToken cancellation, out Dictionary<string, List<string>>? entries, out string? error) =>
+                {
+                    Assert.Fail("The reader must not read with git.exe: " + string.Join(", ", names));
+                    entries = null;
+                    error = null;
+                    return false;
+                },
+                new Hashtable());
+        }
+
         /// <summary>A reader whose git.exe backend fails the test if it runs.</summary>
         public static GitConfigReader LibGit2Only(ITracer tracer, string workingDirectoryRoot)
         {
