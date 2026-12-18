@@ -114,6 +114,10 @@ jobs:
                     repo: context.repo.repo,
                     check_run_id: validationJob.id,
                   })
+                  if (annotations.some((annotation) => annotation.annotation_level === 'failure')) {
+                    core.warning(`Prior-run Validation has an error on ${currentRunUrl}; build and tests will run`)
+                    return ''
+                  }
                   for (const annotation of annotations) {
                     const match = annotation.message && annotation.message.match(SKIP_NOTICE_RE)
                     if (match) {
@@ -122,7 +126,7 @@ jobs:
                     }
                   }
                 } catch (e) {
-                  core.warning(`Prior-run lookup failed for ${currentRunUrl}: ${e.message}; build and tests will run`)
+                  core.warning(`Prior-run lookup failed for ${currentRunUrl}: ${e?.message ?? String(e)}; build and tests will run`)
                   return ''
                 }
 
@@ -131,12 +135,12 @@ jobs:
                   return currentRunUrl
                 }
 
-                console.log(`${currentRunUrl} is a skip-run referencing ${referencedUrl}; following the chain`)
-
                 if (!isRunUrl(referencedUrl)) {
                   core.warning(`Invalid prior-run URL: ${referencedUrl}; build and tests will run`)
                   return ''
                 }
+
+                console.log(`${currentRunUrl} is a skip-run referencing ${referencedUrl}; following the chain`)
 
                 const referencedId = referencedUrl.slice(runUrlPrefix.length)
                 let referencedRun
@@ -148,7 +152,7 @@ jobs:
                   })
                   referencedRun = response.data
                 } catch (e) {
-                  core.warning(`Prior-run lookup failed for ${referencedUrl}: ${e.message}; build and tests will run`)
+                  core.warning(`Prior-run lookup failed for ${referencedUrl}: ${e?.message ?? String(e)}; build and tests will run`)
                   return ''
                 }
 
@@ -214,7 +218,7 @@ jobs:
             core.info('No earlier successful run found; build and tests will run')
             return ''
           } catch (e) {
-            core.warning(`Prior-run lookup failed: ${e.message}; build and tests will run`)
+            core.warning(`Prior-run lookup failed: ${e?.message ?? String(e)}; build and tests will run`)
             return ''
           }
 
