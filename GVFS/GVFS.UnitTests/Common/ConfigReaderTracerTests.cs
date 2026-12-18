@@ -16,15 +16,15 @@ namespace GVFS.UnitTests.Common
     public class ConfigReaderTracerTests
     {
         [TestCase]
-        public void CacheServerResolverCreatesItsGitProcessWithTheTracer()
+        public void CacheServerResolverCreatesItsConfigReadersWithTheTracer()
         {
             MockTracer tracer = new MockTracer();
             TracerCapturingEnlistment enlistment = this.CreateEnlistment();
 
             CacheServerResolver.GetCacheServerFromConfig(enlistment, tracer);
 
-            (enlistment.CapturedTracers.Count > 0).ShouldBeTrue();
-            foreach (ITracer capturedTracer in enlistment.CapturedTracers)
+            (enlistment.CapturedReaderTracers.Count > 0).ShouldBeTrue();
+            foreach (ITracer capturedTracer in enlistment.CapturedReaderTracers)
             {
                 capturedTracer.ShouldBeSameAs(tracer);
             }
@@ -81,10 +81,18 @@ namespace GVFS.UnitTests.Common
 
             public List<ITracer> CapturedTracers { get; } = new List<ITracer>();
 
+            public List<ITracer> CapturedReaderTracers { get; } = new List<ITracer>();
+
             public override GitProcess CreateGitProcess(ITracer tracer)
             {
                 this.CapturedTracers.Add(tracer);
                 return base.CreateGitProcess(tracer);
+            }
+
+            public override GitConfigReader CreateConfigReader(ITracer tracer, bool requiresRepository = true)
+            {
+                this.CapturedReaderTracers.Add(tracer);
+                return base.CreateConfigReader(tracer, requiresRepository);
             }
         }
     }

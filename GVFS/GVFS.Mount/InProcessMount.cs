@@ -2122,8 +2122,11 @@ namespace GVFS.Mount
                 return;
             }
 
-            GitProcess.ConfigResult sharedResult = git.GetFromLocalConfig(GVFSConstants.GitConfig.EnlistmentId);
-            if (!sharedResult.TryParseAsString(out string sharedEnlistmentId, out string readError))
+            if (!TryCheckSharedEnlistmentId(
+                    this.enlistment.CreateConfigReader(this.tracer),
+                    this.primaryEnlistmentId,
+                    out bool matchesPrimary,
+                    out string readError))
             {
                 this.tracer.RelatedWarning(10415,
                     new EventMetadata { { "Error", readError } },
@@ -2132,7 +2135,7 @@ namespace GVFS.Mount
                 return;
             }
 
-            if (string.Equals(sharedEnlistmentId?.Trim(), this.primaryEnlistmentId, StringComparison.Ordinal))
+            if (matchesPrimary)
             {
                 return;
             }
@@ -2145,6 +2148,26 @@ namespace GVFS.Mount
                     "Could not restore the shared enlistment ID of the primary",
                     Keywords.Telemetry);
             }
+        }
+
+        /// <summary>
+        /// Reads the enlistment ID in the shared config, like <c>git config --local gvfs.enlistment-id</c>,
+        /// and compares it with <paramref name="primaryEnlistmentId"/>.
+        /// </summary>
+        internal static bool TryCheckSharedEnlistmentId(
+            GitConfigReader reader,
+            string primaryEnlistmentId,
+            out bool matchesPrimary,
+            out string error)
+        {
+            matchesPrimary = false;
+            if (!reader.TryGetString(GitConfigScope.Local, GVFSConstants.GitConfig.EnlistmentId, out string sharedEnlistmentId, out error))
+            {
+                return false;
+            }
+
+            matchesPrimary = string.Equals(sharedEnlistmentId?.Trim(), primaryEnlistmentId, StringComparison.Ordinal);
+            return true;
         }
 
         private void UnmountAndStopWorkingDirectoryCallbacks(bool willRemountInSameProcess = false, bool disposeTracer = true)

@@ -21,29 +21,14 @@ namespace GVFS.RepairJobs
 
         public override IssueType HasIssue(List<string> messages)
         {
-            GitProcess git = new GitProcess(this.Enlistment);
-            GitProcess.ConfigResult originResult = git.GetOriginUrl();
-            string error;
-            string originUrl;
-            if (!originResult.TryParseAsString(out originUrl, out error))
+            IssueType originIssue = CheckOriginUrl(
+                this.Enlistment.CreateConfigReader(this.Tracer),
+                new GitProcess(this.Enlistment, this.Tracer),
+                messages,
+                out string originUrl);
+            if (originIssue != IssueType.None)
             {
-                if (error.Contains("--local"))
-                {
-                    // example error: '--local can only be used inside a git repository'
-                    // Corrupting the git config does not cause git to not recognize the current folder as "not a git repository".
-                    // This is a symptom of deeper issues such as missing HEAD file or refs folders.
-                    messages.Add("An issue was found that may be a side-effect of other issues. Fix them with 'gvfs repair --confirm' then 'gvfs repair' again.");
-                    return IssueType.CantFix;
-                }
-
-                messages.Add("Could not read origin url: " + error);
-                return IssueType.Fixable;
-            }
-
-            if (originUrl == null)
-            {
-                messages.Add("Remote 'origin' is not configured for this repo. You can fix this by running 'git remote add origin <repourl>'");
-                return IssueType.CantFix;
+                return originIssue;
             }
 
             // We've validated the repo URL, so now make sure we can authenticate
@@ -125,6 +110,48 @@ namespace GVFS.RepairJobs
             messages.Add("If you previously configured a custom cache server, you will need to configure it again.");
 
             return FixResult.ManualStepsRequired;
+        }
+
+        /// <summary>
+        /// Reads remote.origin.url like <c>git config --local remote.origin.url</c>. Returns the issue when
+        /// the value cannot be read or is not set, and <see cref="IssueType.None"/> when the value is set.
+        /// </summary>
+        /// <remarks>
+        /// A fix rewrites the config, so only a failure that git reports for <c>git config --local</c>
+        /// makes the issue fixable. The reader can fail when git does not, for example after a transient
+        /// libgit2 error, and its git.exe fallback does not run <c>git config --local</c>.
+        /// </remarks>
+        internal static IssueType CheckOriginUrl(GitConfigReader reader, GitProcess git, List<string> messages, out string originUrl)
+        {
+            if (!reader.TryGetString(GitConfigScope.Local, GVFSConstants.GitConfig.OriginUrl, out originUrl, out string _))
+            {
+                if (!git.TryListLocalConfig(out Dictionary<string, List<string>> entries, out string error))
+                {
+                    if (error.Contains("--local"))
+                    {
+                        // example error: '--local can only be used inside a git repository'
+                        // Corrupting the git config does not cause git to not recognize the current folder as "not a git repository".
+                        // This is a symptom of deeper issues such as missing HEAD file or refs folders.
+                        messages.Add("An issue was found that may be a side-effect of other issues. Fix them with 'gvfs repair --confirm' then 'gvfs repair' again.");
+                        return IssueType.CantFix;
+                    }
+
+                    messages.Add("Could not read origin url: " + error);
+                    return IssueType.Fixable;
+                }
+
+                originUrl = entries.TryGetValue(GVFSConstants.GitConfig.OriginUrl, out List<string> values)
+                    ? values[values.Count - 1] ?? string.Empty
+                    : null;
+            }
+
+            if (originUrl == null)
+            {
+                messages.Add("Remote 'origin' is not configured for this repo. You can fix this by running 'git remote add origin <repourl>'");
+                return IssueType.CantFix;
+            }
+
+            return IssueType.None;
         }
     }
 }

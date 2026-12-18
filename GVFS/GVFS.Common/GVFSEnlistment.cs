@@ -168,19 +168,7 @@ namespace GVFS.Common
                     string primaryRoot = wtInfo.GetEnlistmentRoot();
                     if (primaryRoot != null)
                     {
-                        // Read origin URL via the shared .git dir (not the worktree's
-                        // .git file) because the base Enlistment constructor runs
-                        // git config before we can override DotGitRoot.
-                        string srcDir = Path.GetDirectoryName(wtInfo.SharedGitDir);
-                        string repoUrl = null;
-                        if (srcDir != null)
-                        {
-                            GitProcess git = new GitProcess(gitBinRoot, srcDir);
-                            GitProcess.ConfigResult urlResult = git.GetOriginUrl();
-                            urlResult.TryParseAsString(out repoUrl, out _);
-                        }
-
-                        return CreateForWorktree(primaryRoot, gitBinRoot, authentication, wtInfo, repoUrl?.Trim());
+                        return CreateForWorktree(primaryRoot, gitBinRoot, authentication, wtInfo);
                     }
                 }
 
@@ -538,10 +526,11 @@ namespace GVFS.Common
 
         private string GetId(string key)
         {
-            GitProcess.ConfigResult configResult = this.CreateGitProcess().GetFromLocalConfig(key);
-            string value;
-            string error;
-            configResult.TryParseAsString(out value, out error, defaultValue: string.Empty);
+            if (!this.CreateConfigReader(tracer: null).TryGetString(GitConfigScope.Local, key, out string value, out _) || value == null)
+            {
+                return string.Empty;
+            }
+
             return value.Trim();
         }
     }

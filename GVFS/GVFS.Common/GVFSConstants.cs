@@ -37,6 +37,7 @@ namespace GVFS.Common
             public const string BlockedProcessesDefault = "";
             public const string MountId = GVFSPrefix + "mount-id";
             public const string EnlistmentId = GVFSPrefix + "enlistment-id";
+            public const string OriginUrl = "remote.origin.url";
             public const string CacheServer = GVFSPrefix + "cache-server";
             public const string PrefetchCacheServer = GVFSPrefix + "prefetch.cache-server";
             public const string GetCacheServer = GVFSPrefix + "get.cache-server";

@@ -36,18 +36,8 @@ namespace GVFS.Common
             }
             else
             {
-                GitProcess.ConfigResult originResult = gitProcess.GetOriginUrl();
-                if (!originResult.TryParseAsString(out string originUrl, out string error))
-                {
-                    throw new InvalidRepoException("Could not get origin url. git error: " + error);
-                }
-
-                if (originUrl == null)
-                {
-                    throw new InvalidRepoException("Could not get origin url. remote 'origin' is not configured for this repo.'");
-                }
-
-                this.RepoUrl = originUrl.Trim();
+                // The constructor must not call a virtual method, such as CreateConfigReader.
+                this.RepoUrl = ReadOriginUrl(GitConfigReader.CreateForEnlistmentConstructor(this));
             }
 
             this.Authentication = authentication ?? new GitAuthentication(gitProcess, this.RepoUrl);
@@ -142,6 +132,26 @@ namespace GVFS.Common
         {
             tracer = tracer ?? NullTracer.Instance;
             return new GitConfigReader(tracer, this, tracer, requiresRepository: requiresRepository);
+        }
+
+        /// <summary>
+        /// Reads remote.origin.url like <c>git config --local remote.origin.url</c>. In a linked
+        /// worktree, this is the value in the shared config.
+        /// </summary>
+        internal static string ReadOriginUrl(GitConfigReader reader)
+        {
+            // The URL can contain credentials, so no message contains the value.
+            if (!reader.TryGetString(GitConfigScope.Local, GVFSConstants.GitConfig.OriginUrl, out string originUrl, out string error))
+            {
+                throw new InvalidRepoException("Could not get origin url. git error: " + error);
+            }
+
+            if (originUrl == null)
+            {
+                throw new InvalidRepoException("Could not get origin url. remote 'origin' is not configured for this repo.'");
+            }
+
+            return originUrl.Trim();
         }
     }
 }

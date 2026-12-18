@@ -20,12 +20,12 @@ namespace GVFS.Common.Http
 
         public static CacheServerInfo GetCacheServerFromConfig(Enlistment enlistment, ITracer tracer = null)
         {
-            GitProcess git = CreateGitProcess(enlistment, tracer);
-            string url = GetUrlFromConfig(enlistment, tracer);
-            string prefetchCacheServerUrl = GetEndpointUrlFromConfig(git, GVFSConstants.GitConfig.PrefetchCacheServer);
-            string getCacheServerUrl = GetEndpointUrlFromConfig(git, GVFSConstants.GitConfig.GetCacheServer);
-            string postCacheServerUrl = GetEndpointUrlFromConfig(git, GVFSConstants.GitConfig.PostCacheServer);
-            string sizesCacheServerUrl = GetEndpointUrlFromConfig(git, GVFSConstants.GitConfig.SizesCacheServer);
+            GitConfigSnapshot localConfig = ReadLocalConfig(enlistment, tracer);
+            string url = GetUrlFromConfig(enlistment, tracer, localConfig);
+            string prefetchCacheServerUrl = GetEndpointUrlFromConfig(localConfig, GVFSConstants.GitConfig.PrefetchCacheServer);
+            string getCacheServerUrl = GetEndpointUrlFromConfig(localConfig, GVFSConstants.GitConfig.GetCacheServer);
+            string postCacheServerUrl = GetEndpointUrlFromConfig(localConfig, GVFSConstants.GitConfig.PostCacheServer);
+            string sizesCacheServerUrl = GetEndpointUrlFromConfig(localConfig, GVFSConstants.GitConfig.SizesCacheServer);
             return new CacheServerInfo(
                 url,
                 url == enlistment.RepoUrl ? CacheServerInfo.ReservedNames.None : null,
@@ -38,13 +38,7 @@ namespace GVFS.Common.Http
 
         public static string GetUrlFromConfig(Enlistment enlistment, ITracer tracer = null)
         {
-            GitProcess git = CreateGitProcess(enlistment, tracer);
-
-            // TODO 1057500: Remove support for encoded-repo-url cache config setting
-            return
-                GetLocalValueFromConfig(git, GVFSConstants.GitConfig.CacheServer)
-                ?? GetMergedValueFromConfig(enlistment, tracer, GetDeprecatedCacheConfigSettingName(enlistment))
-                ?? enlistment.RepoUrl;
+            return GetUrlFromConfig(enlistment, tracer, ReadLocalConfig(enlistment, tracer));
         }
 
         public bool TryResolveUrlFromRemote(
@@ -155,18 +149,6 @@ namespace GVFS.Common.Http
             return true;
         }
 
-        private static string GetLocalValueFromConfig(GitProcess git, string configName)
-        {
-            GitProcess.ConfigResult result = git.GetFromLocalConfig(configName);
-
-            if (!result.TryParseAsString(out string value, out string error))
-            {
-                throw new InvalidRepoException(error);
-            }
-
-            return value;
-        }
-
         private static string GetMergedValueFromConfig(Enlistment enlistment, ITracer tracer, string configName)
         {
             string value;
@@ -191,16 +173,41 @@ namespace GVFS.Common.Http
             throw new InvalidRepoException(lineEnd < 0 ? message : message.Substring(0, lineEnd));
         }
 
-        private static GitProcess CreateGitProcess(Enlistment enlistment, ITracer tracer)
+        /// <summary>
+        /// Lists the local config like <c>git config --local --list</c>, so that one read serves every key.
+        /// </summary>
+        private static GitConfigSnapshot ReadLocalConfig(Enlistment enlistment, ITracer tracer)
         {
-            return tracer == null
-                ? enlistment.CreateGitProcess()
-                : enlistment.CreateGitProcess(tracer);
+            if (!enlistment.CreateConfigReader(tracer).TryList(GitConfigScope.Local, out GitConfigSnapshot snapshot, out string error))
+            {
+                throw new InvalidRepoException("Error while reading the local config: " + error);
+            }
+
+            return snapshot;
         }
 
-        private static string GetEndpointUrlFromConfig(GitProcess git, string configName)
+        private static string GetUrlFromConfig(Enlistment enlistment, ITracer tracer, GitConfigSnapshot localConfig)
         {
-            string url = GetLocalValueFromConfig(git, configName);
+            // TODO 1057500: Remove support for encoded-repo-url cache config setting
+            return
+                GetLocalValue(localConfig, GVFSConstants.GitConfig.CacheServer)
+                ?? GetMergedValueFromConfig(enlistment, tracer, GetDeprecatedCacheConfigSettingName(enlistment))
+                ?? enlistment.RepoUrl;
+        }
+
+        /// <summary>
+        /// Returns the value that <c>git config --local &lt;name&gt;</c> prints, without trailing line feeds.
+        /// </summary>
+        private static string GetLocalValue(GitConfigSnapshot localConfig, string configName)
+        {
+            return localConfig.TryGetValue(configName, out string value)
+                ? (value ?? string.Empty).TrimEnd('\n')
+                : null;
+        }
+
+        private static string GetEndpointUrlFromConfig(GitConfigSnapshot localConfig, string configName)
+        {
+            string url = GetLocalValue(localConfig, configName);
             if (url != null && !CacheServerInfo.IsValidUrl(url))
             {
                 throw new InvalidRepoException($"Invalid value for {configName}: '{url}' is not an absolute URL.");

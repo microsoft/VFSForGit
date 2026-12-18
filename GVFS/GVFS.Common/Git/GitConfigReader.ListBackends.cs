@@ -35,9 +35,21 @@ namespace GVFS.Common.Git
 
         internal static TryListConfigEntries CreateGitListBackend(ITracer tracer, Enlistment enlistment)
         {
+            return CreateGitListBackend(
+                enlistment,
+                () => enlistment.CreateGitProcess(tracer),
+                () => (enlistment as GVFSEnlistment)?.DotGitRoot);
+        }
+
+        /// <param name="getCommonGitDir">
+        /// Returns the common git directory whose config file git lists for the local level, or null to
+        /// let <c>git config --local</c> find it.
+        /// </param>
+        private static TryListConfigEntries CreateGitListBackend(Enlistment enlistment, Func<GitProcess> createGitProcess, Func<string?> getCommonGitDir)
+        {
             return (GitConfigScope? scope, string? configFile, out Dictionary<string, List<string>>? entries, out string? error) =>
             {
-                GitProcess git = enlistment.CreateGitProcess(tracer);
+                GitProcess git = createGitProcess();
                 return TryListLevelOrFile(
                     enlistment,
                     scope,
@@ -46,9 +58,10 @@ namespace GVFS.Common.Git
                     {
                         // git config --local follows an inherited GIT_COMMON_DIR, and libgit2 does not.
                         // A GVFS enlistment knows its common git directory, so list that file.
-                        if (enlistment is GVFSEnlistment gvfsEnlistment)
+                        string? commonGitDir = getCommonGitDir();
+                        if (commonGitDir != null)
                         {
-                            string localConfigPath = Path.Combine(gvfsEnlistment.DotGitRoot, LocalConfigName);
+                            string localConfigPath = Path.Combine(commonGitDir, LocalConfigName);
                             if (!File.Exists(localConfigPath))
                             {
                                 local = null;

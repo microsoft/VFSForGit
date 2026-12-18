@@ -92,6 +92,34 @@ namespace GVFS.UnitTests.Common
         }
 
         [TestCase]
+        public void AWorktreeEnlistmentWithoutAUrlReadsTheSharedOriginUrl()
+        {
+            using (new IsolatedLibGit2Config())
+            {
+                // The git.exe path does not exist, so the read must succeed with libgit2.
+                GVFSEnlistment enlistment = GVFSEnlistment.CreateForWorktree(
+                    this.primaryRoot, @"mock:\git", authentication: null,
+                    GVFSEnlistment.TryGetWorktreeInfo(this.worktreePath));
+
+                enlistment.RepoUrl.ShouldEqual("https://mock/repo");
+            }
+        }
+
+        [TestCase]
+        public void CreateFromDirectoryCreatesAWorktreeEnlistmentThatReadsTheSharedOriginUrl()
+        {
+            using (new IsolatedLibGit2Config())
+            {
+                GVFSEnlistment enlistment = GVFSEnlistment.CreateFromDirectory(this.worktreePath, @"mock:\git", authentication: null);
+
+                enlistment.IsWorktree.ShouldBeTrue();
+                enlistment.PrimaryEnlistmentRoot.ShouldEqual(this.primaryRoot);
+                enlistment.DotGitRoot.ShouldEqual(this.sharedGitDir);
+                enlistment.RepoUrl.ShouldEqual("https://mock/repo");
+            }
+        }
+
+        [TestCase]
         public void WorktreeInfoIsPopulated()
         {
             GVFSEnlistment enlistment = this.CreateWorktreeEnlistment();
