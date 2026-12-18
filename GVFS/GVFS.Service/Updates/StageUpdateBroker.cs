@@ -22,13 +22,13 @@ namespace GVFS.Service.Updates
         private bool stopping;
         private int activeStages;
 
-        public StageUpdateBroker()
-            : this(SecurePackageStaging.GetCurrentInstallRoot())
+        public StageUpdateBroker(ITracer tracer = null)
+            : this(SecurePackageStaging.GetCurrentInstallRoot(), tracer)
         {
         }
 
-        private StageUpdateBroker(string installRoot)
-            : this(installRoot, new UpdateRecordStore(installRoot), new InstallerVerifier(installRoot), null, () => DateTimeOffset.UtcNow)
+        private StageUpdateBroker(string installRoot, ITracer tracer)
+            : this(installRoot, new UpdateRecordStore(installRoot), new InstallerVerifier(installRoot, tracer), null, () => DateTimeOffset.UtcNow)
         {
         }
 

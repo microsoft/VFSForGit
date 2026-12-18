@@ -32,6 +32,7 @@ jobs:
     name: Validation
     outputs:
       skip: ${{ steps.check.outputs.result }}
+      git_version: ${{ env.GIT_VERSION }}
 
     steps:
     - name: Look for prior successful runs
@@ -341,10 +342,19 @@ jobs:
     with:
       skip: ${{ needs.validate.outputs.skip }}
 
+  broker_upgrade_tests:
+    name: Broker Upgrade Tests
+    needs: validate
+    uses: ./.github/workflows/upgrade-tests.yaml
+    with:
+      skip: ${{ needs.validate.outputs.skip }}
+      broker_only: true
+      git_version: ${{ needs.validate.outputs.git_version }}
+
   result:
     runs-on: ubuntu-latest
     name: Build, Unit and Functional Tests Successful
-    needs: [validate, build, functional_tests, upgrade_tests]
+    needs: [validate, build, functional_tests, upgrade_tests, broker_upgrade_tests]
     # Run even when a needed job failed, was cancelled or timed out: a skipped
     # job counts as a *passing* required check, so this job must not be skipped.
     # Jobs in this workflow never skip themselves on purpose (they skip their

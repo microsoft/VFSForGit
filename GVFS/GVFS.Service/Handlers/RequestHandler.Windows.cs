@@ -17,7 +17,7 @@ namespace GVFS.Service.Handlers
             string etwArea,
             RepoRegistry repoRegistry) : base(tracer, etwArea, repoRegistry)
         {
-            this.updateBroker = new StageUpdateBroker();
+            this.updateBroker = new StageUpdateBroker(tracer);
             this.updateCoordinator = new UpdateCoordinator(tracer);
         }
 

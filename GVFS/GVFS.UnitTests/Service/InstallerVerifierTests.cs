@@ -1,5 +1,6 @@
 using GVFS.Service.Updates;
 using GVFS.Platform.Windows;
+using GVFS.UnitTests.Mock.Common;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -229,6 +230,77 @@ namespace GVFS.UnitTests.Service
             Assert.That(File.Exists(path), Is.True);
             this.staging.Discard(id);
         }
+
+#if DEBUG
+        [Test]
+        public void DebugOptInPreservesStagingLeaseAndRechecksTrustOnReopen()
+        {
+            using (MockTracer tracer = new MockTracer())
+            {
+                InstallerVerifier verifier = this.CreateVerifier(package =>
+                {
+                    DebugUpdateTestMode.Verify(package.Path, package.File, tracer, () => 1);
+                    return this.Identity(Candidate);
+                });
+                Guid id;
+                string path;
+                using (AuthorizedPackage package = this.VerifySource(verifier))
+                {
+                    id = package.Id;
+                    path = package.Path;
+                    Assert.Throws<IOException>(() => File.WriteAllText(path, "replacement"));
+                    package.Retain();
+                }
+
+                using (AuthorizedPackage package = verifier.VerifyStaged(id, Candidate))
+                {
+                    Assert.That(package.Identity.Version, Is.EqualTo(Candidate));
+                    package.DeleteOnDispose();
+                }
+
+                Assert.That(tracer.RelatedEventNames, Has.Count.EqualTo(2));
+                Assert.That(File.Exists(path), Is.False);
+            }
+        }
+
+        [TestCase("Other product", "2.1.200.1", "0.0.0.0", "product")]
+        [TestCase("VFS for Git", "2.1.200.2", "0.0.0.0", "requested version")]
+        [TestCase("VFS for Git", "2.1.200.1", "2.1.300.1", "security floor")]
+        public void DebugOptInDoesNotBypassPackagePolicy(string product, string version, string floor, string failure)
+        {
+            this.floors.Ratchet(new Version(floor));
+            using (MockTracer tracer = new MockTracer())
+            {
+                InstallerVerifier verifier = this.CreateVerifier(package =>
+                {
+                    DebugUpdateTestMode.Verify(package.Path, package.File, tracer, () => 1);
+                    return new PackageIdentity(product, new Version(version));
+                });
+
+                InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => this.VerifySource(verifier));
+                Assert.That(error.Message, Does.Contain(failure));
+                Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
+                Assert.That(tracer.RelatedEventNames, Is.EqualTo(new[] { DebugUpdateTestMode.WarningEvent }));
+            }
+        }
+
+        [Test]
+        public void DebugOptInRejectsRealNonGvfsProductMetadata()
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "GVFS.UnitTests.exe"), this.source, true);
+            using (MockTracer tracer = new MockTracer())
+            {
+                InstallerVerifier verifier = this.CreateVerifier(package =>
+                {
+                    DebugUpdateTestMode.Verify(package.Path, package.File, tracer, () => 1);
+                    return InstallerVerifier.ReadIdentity(package);
+                });
+                InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => this.VerifySource(verifier));
+                Assert.That(error.Message, Does.Contain("product"));
+                Assert.That(Directory.GetDirectories(this.root, "package-*"), Is.Empty);
+            }
+        }
+#endif
 
         private AuthorizedPackage VerifySource(InstallerVerifier verifier)
         {

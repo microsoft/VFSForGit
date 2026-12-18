@@ -28,7 +28,7 @@ namespace GVFS.Service.Updates
         public UpdateCoordinator(ITracer tracer)
             : this(
                 new UpdateRecordStore(SecurePackageStaging.GetCurrentInstallRoot()),
-                new WindowsUpdateOperations(SecurePackageStaging.GetCurrentInstallRoot()),
+                new WindowsUpdateOperations(SecurePackageStaging.GetCurrentInstallRoot(), tracer),
                 tracer)
         {
         }

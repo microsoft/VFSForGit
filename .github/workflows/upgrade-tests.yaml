@@ -13,6 +13,16 @@ on:
         required: false
         type: string
         default: ''
+      broker_only:
+        description: 'Build and run independent Debug broker scenarios instead of the Release installer scenarios'
+        required: false
+        type: boolean
+        default: false
+      git_version:
+        description: 'Microsoft Git tag for the independent broker scenarios'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -20,6 +30,7 @@ permissions:
 
 jobs:
   upgrade_test:
+    if: ${{ !inputs.broker_only }}
     runs-on: windows-2025
     name: Upgrade
     timeout-minutes: 30
@@ -434,3 +445,85 @@ jobs:
         path: |
           C:\ProgramData\GVFS\GVFS.Service\Logs\
           C:\temp\gvfs-install-logs\
+
+  broker_upgrade_test:
+    if: inputs.broker_only
+    runs-on: windows-2025
+    name: Debug broker (${{ matrix.scenario }})
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [unmounted, mounted]
+
+    steps:
+    - name: Skip this job if there is a previous successful run
+      if: inputs.skip != ''
+      id: skip
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          core.info(`Skipping: There already is a successful run: ${{ inputs.skip }}`)
+          return true
+
+    - name: Checkout source
+      if: steps.skip.outputs.result != 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: src
+
+    - name: Install .NET SDK
+      if: steps.skip.outputs.result != 'true'
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        global-json-file: src/global.json
+
+    - name: Add MSBuild to PATH
+      if: steps.skip.outputs.result != 'true'
+      uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
+
+    - name: Download and install Microsoft Git independently
+      if: steps.skip.outputs.result != 'true'
+      shell: pwsh
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        GIT_VERSION: ${{ inputs.git_version }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if (-not $env:GIT_VERSION) { throw 'The broker test requires the caller Git version.' }
+        gh release download $env:GIT_VERSION --repo microsoft/git --pattern 'Git*-64-bit.exe' --dir git
+        if ($LASTEXITCODE -ne 0) { throw "Git download failed: $LASTEXITCODE" }
+        $installers = @(Get-ChildItem 'git\Git*-64-bit.exe')
+        if ($installers.Count -ne 1) { throw 'Expected exactly one x64 Git installer.' }
+        $process = Start-Process $installers[0].FullName -PassThru -ArgumentList @(
+          '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLOWDOWNGRADE=1', '/LOG=git\install.log')
+        if (-not $process.WaitForExit(300000)) {
+          taskkill.exe /PID $process.Id /T /F
+          throw 'The Git installer timed out.'
+        }
+        if ($process.ExitCode -ne 0) { throw "Git installation failed: $($process.ExitCode)" }
+
+    - name: Build two distinct Debug installers and the test-only client
+      if: steps.skip.outputs.result != 'true'
+      shell: pwsh
+      run: src\scripts\Build-BrokerUpgradeTests.ps1
+
+    - name: Run real standard-user broker upgrade
+      if: steps.skip.outputs.result != 'true'
+      shell: pwsh
+      run: src\scripts\Test-BrokerUpgrade.ps1 -BuildDirectory out\BrokerUpgrade -Scenario ${{ matrix.scenario }}
+
+    - name: Upload broker test logs
+      if: always() && steps.skip.outputs.result != 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: BrokerUpgradeTest_Logs_${{ matrix.scenario }}
+        if-no-files-found: warn
+        path: |
+          out\BrokerUpgrade\versions.json
+          C:\BrokerUpgradeTest\logs\
+          C:\BrokerUpgradeTest\exchange\
+          C:\ProgramData\GVFS\GVFS.Service\Logs\
+          C:\Program Files\GVFS\ProgramData\UpdateBroker\**\*.log
+          C:\Program Files\GVFS\ProgramData\UpdateBroker\**\*.json
+          git\install.log

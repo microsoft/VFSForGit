@@ -1,5 +1,6 @@
 using GVFS.Service;
 using GVFS.Service.Updates;
+using GVFS.UnitTests.Mock.Common;
 using NUnit.Framework;
 using System;
 using System.IO;
@@ -64,5 +65,35 @@ namespace GVFS.UnitTests.Service
             Assert.Throws<GVFS.Platform.Windows.AuthenticodeVerificationException>(() => WindowsUpdateOperations.VerifyPayload(
                 this.directory, this.version, WindowsUpdateOperations.VerifySignature));
         }
+
+#if DEBUG
+        [Test]
+        public void DebugOptInVerifiesEveryPayloadFileVersionAndWarnsForEachSignature()
+        {
+            using (MockTracer tracer = new MockTracer())
+            {
+                WindowsUpdateOperations.VerifyPayload(
+                    this.directory, this.version,
+                    (path, file) => DebugUpdateTestMode.Verify(path, file, tracer, () => 1));
+                Assert.That(tracer.RelatedEventNames, Has.Count.EqualTo(WindowsUpdateOperations.SignedExecutables.Length));
+                foreach (string name in WindowsUpdateOperations.SignedExecutables)
+                {
+                    Assert.That(tracer.RelatedEventMetadata, Has.One.Matches<GVFS.Common.Tracing.EventMetadata>(
+                        metadata => (string)metadata["Path"] == Path.Combine(this.directory, name)));
+                }
+            }
+        }
+
+        [Test]
+        public void DebugOptInStillRejectsIncorrectPayloadVersion()
+        {
+            using (MockTracer tracer = new MockTracer())
+            {
+                Assert.Throws<InvalidDataException>(() => WindowsUpdateOperations.VerifyPayload(
+                    this.directory, "65535.65535.65535.65535",
+                    (path, file) => DebugUpdateTestMode.Verify(path, file, tracer, () => 1)));
+            }
+        }
+#endif
     }
 }
