@@ -12,7 +12,7 @@ accessed, not all files in the repository.
 Installing
 ----------
 
-* VFS for Git requires Windows 10 Anniversary Update (Windows 10 version 1607) or later
+* The VFS for Git installer requires Windows 10 version 1809 (build 17763) or later
 * Run the latest VFS for Git and Git for Windows installers from https://github.com/Microsoft/VFSForGit/releases
 
 Documentation
