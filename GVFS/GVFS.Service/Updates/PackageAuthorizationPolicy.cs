@@ -42,7 +42,8 @@ namespace GVFS.Service.Updates
             {
                 error = "Package, expected, and security-floor versions must be four-part PE versions.";
             }
-            else if (!string.Equals(identity.ProductName, ExpectedProductName, StringComparison.Ordinal))
+            // Inno Setup leaves ASCII spaces in its fixed-width ProductName resource.
+            else if (!string.Equals(identity.ProductName?.TrimEnd(' '), ExpectedProductName, StringComparison.Ordinal))
             {
                 error = $"The signed package product '{identity.ProductName}' is not '{ExpectedProductName}'.";
             }
